@@ -1,0 +1,116 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+MODE="debug"
+CXX="${CXX:-g++}"
+EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:-}"
+EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
+
+use_sanitizers=0
+use_native=0
+check_only=0
+run_tests=0
+do_clean=0
+targets=()
+
+for arg in "$@"; do
+  case "$arg" in
+    --release) MODE="release" ;;
+    --sanitizers) use_sanitizers=1 ;;
+    --native) use_native=1 ;;
+    --check) check_only=1 ;;
+    test) run_tests=1 ;;
+    clean) do_clean=1 ;;
+    ratsbane|arsenic) targets+=("$arg") ;;
+    *)
+      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--check] [test] [arsenic|ratsbane] [clean]" >&2
+      echo "unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ $do_clean -eq 1 ]]; then
+  rm -rf "$BUILD_DIR"
+  exit 0
+fi
+
+case "$MODE" in
+  debug) mode_flags="-O0 -g3 -DDEBUG" ;;
+  release) mode_flags="-O3 -DNDEBUG" ;;
+esac
+
+feature_flags=""
+if [[ $use_sanitizers -eq 1 ]]; then
+  feature_flags="$feature_flags -fsanitize=address,undefined -fno-omit-frame-pointer"
+fi
+if [[ $use_native -eq 1 ]]; then
+  feature_flags="$feature_flags -march=native"
+fi
+
+CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags $EXTRA_CXXFLAGS"
+LDFLAGS="$feature_flags $EXTRA_LDFLAGS"
+
+export ROOT BUILD_DIR MODE CXX CXXFLAGS LDFLAGS EXTRA_CXXFLAGS EXTRA_LDFLAGS
+
+mkdir -p "$BUILD_DIR"
+ninja_file="$BUILD_DIR/build.ninja"
+
+cat > "$ninja_file" <<EOF
+cxx = $CXX
+cxxflags = $CXXFLAGS
+ldflags = $LDFLAGS
+
+rule cxx
+  command = \$cxx \$cxxflags \$extraflags -MMD -MF \$out.d -c \$in -o \$out
+  depfile = \$out.d
+  deps = gcc
+  description = CXX \$in
+
+rule cxxcheck
+  command = \$cxx \$cxxflags \$extraflags -Werror -fsyntax-only \$in
+  description = CHECK \$in
+
+rule ar
+  command = rm -f \$out && ar rcs \$out \$in
+  description = AR \$out
+
+rule link
+  command = \$cxx \$in \$ldflags \$extraflags -o \$out
+  description = LD \$out
+
+rule run
+  command = \$in
+  description = RUN \$in
+  pool = console
+
+EOF
+
+"$ROOT/libtrioxide/sub-build.sh" >> "$ninja_file"
+"$ROOT/engines/sub-build.sh" >> "$ninja_file"
+
+cat >> "$ninja_file" <<EOF
+
+build all: phony libtrioxide arsenic ratsbane
+build tests: phony libtrioxide-test engines-test
+build syntax-check: phony libtrioxide-syntax-check engines-syntax-check
+default all
+EOF
+
+ninja_targets=()
+if [[ $check_only -eq 1 ]]; then
+  ninja_targets+=("syntax-check")
+fi
+if [[ $run_tests -eq 1 ]]; then
+  ninja_targets+=("tests")
+fi
+if [[ ${#targets[@]} -gt 0 ]]; then
+  ninja_targets+=("${targets[@]}")
+fi
+if [[ ${#ninja_targets[@]} -eq 0 ]]; then
+  ninja_targets+=("all")
+fi
+
+exec ninja -C "$BUILD_DIR" -f build.ninja "${ninja_targets[@]}"
