@@ -1,0 +1,28 @@
+# Arsenic
+
+Chess engine project with two engines sharing one low-level library:
+
+- **libtrioxide** — core library (board, movegen, search, eval, UCI); engines plug in their own values.
+- **Arsenic** — optimized for high-depth, long-time-control play.
+- **Ratsbane** — optimized for blitz/bullet speed.
+
+## Build
+
+`build.sh` generates a Ninja file from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default build mode.
+
+```bash
+./build.sh                # debug build of everything
+./build.sh --release      # release build
+./build.sh --sanitizers   # add AddressSanitizer + UndefinedBehaviorSanitizer
+./build.sh --native       # add -march=native
+./build.sh ratsbane       # build only ratsbane (and libtrioxide)
+./build.sh arsenic        # build only arsenic (and libtrioxide)
+./build.sh --check        # syntax/warning check only, builds nothing
+./build.sh test           # build and run tests
+./build.sh --check test   # check all code, then build and run tests
+./build.sh clean          # remove build/
+```
+
+Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`.
+
+Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`. `EXTRA_CXXFLAGS` / `EXTRA_LDFLAGS` still work for one-off flags, and `CXX=clang++` switches compilers.

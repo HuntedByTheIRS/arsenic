@@ -1,0 +1,93 @@
+# Contributing to Arsenic
+
+Arsenic is a chess engine project with two front ends sharing one core library:
+
+- **libtrioxide** holds the low-level work: board, move generation, search, evaluation, UCI, and supporting structures.
+- **Arsenic** is tuned for high depth and long time controls.
+- **Ratsbane** is tuned for blitz and bullet speed.
+
+Both engines pass their own values into libtrioxide and use the results.
+
+## Getting started
+
+Requirements: bash, Ninja, and a C++23 compiler (g++ or clang++). CMake is not used.
+
+```bash
+./build.sh                # debug build (default)
+./build.sh --release      # release build
+./build.sh --sanitizers   # add ASan + UBSan
+./build.sh --native       # optimize for the host CPU
+./build.sh ratsbane       # build only ratsbane
+./build.sh arsenic        # build only arsenic
+./build.sh --check        # check for warnings/errors, build nothing
+./build.sh test           # build and run tests
+./build.sh --check test   # check code, then build and run tests
+./build.sh clean          # remove build/
+```
+
+Flags combine in any order: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`.
+
+Other overrides:
+
+```bash
+CXX=clang++ ./build.sh
+EXTRA_CXXFLAGS="-fno-exceptions" ./build.sh
+```
+
+Binaries are written to `build/arsenic/arsenic` and `build/ratsbane/ratsbane`.
+
+## Repository layout
+
+```
+build.sh                 top-level build entry point
+libtrioxide/             shared library
+  include/trioxide/      public headers
+  bitboard/ fen/ move/   topic directories
+  ...
+  tests/                 unit tests
+engines/
+  arsenic/               Arsenic engine sources and tests
+    include/arsenic/     Arsenic-specific headers
+  ratsbane/              Ratsbane engine sources and tests
+    include/ratsbane/    Ratsbane-specific headers
+  sub-build.sh           emits Ninja rules for every engine
+STYLEGUIDE.md            code and file conventions
+AGENTS.md                notes for automated agents
+```
+
+## Build system rules
+
+`build.sh` assembles `build/build.ninja` from the sub-builders, then runs Ninja. Source files are discovered automatically, so adding a `.cpp` file under `libtrioxide/` or `engines/<name>/src/` is enough to get it compiled.
+
+`--check` runs every source through the compiler with `-Werror -fsyntax-only` and produces no objects or binaries. `--check test` additionally builds and runs the test binaries.
+
+If a shell builder exceeds 300 lines, split the shell plumbing (flag parsing, shared helpers, repeated sequences) into a `buildstd/` subdirectory and leave the builder as a thin script that sources it. Do not introduce CMake or Meson.
+
+## Making changes
+
+- Add shared functionality to libtrioxide, not to one engine.
+- Put engine-specific tuning and values in that engine's directory.
+- Keep public headers under `libtrioxide/include/trioxide/` and include them as `"trioxide/...hpp"`. Engine headers go under `engines/<name>/include/<name>/`.
+- Follow [STYLEGUIDE.md](STYLEGUIDE.md) for naming and formatting.
+- Write tests for new behavior as a `*.cpp` file in the relevant `tests/` directory. Run them with `./build.sh test`.
+- For move generation changes, include perft results for at least the starting position and a known tricky position, with the expected node counts.
+- Keep the code warning-free under `-Wall -Wextra -Wpedantic`.
+
+## Style
+
+- C++23. Prefer standard library facilities over custom equivalents.
+- Match the existing naming in the directory you are editing.
+- Keep functions small enough to test directly.
+- Do not mix unrelated refactoring into a feature or bugfix change.
+
+## Commits
+
+- Commit changes often, one logical change per commit.
+- A series of commits does not have to compile at every step. Only the last commit in the chain must compile, unless it has a good reason not to.
+- Write plain commit messages: say what changed and why. The writing rules in AGENTS.md apply.
+
+## Submitting changes
+
+Describe what changed, why, and how you verified it (build modes, tests, perft counts, benchmark numbers for speed-sensitive work in Ratsbane). Keep pull requests focused on one change.
+
+By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

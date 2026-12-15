@@ -1,0 +1,69 @@
+# Agent guidelines
+
+## Project layout
+
+- `libtrioxide/` is the shared low-level library. It owns board representation, move generation, search, evaluation, tablebases, UCI plumbing, and other core engine code. Engines pass in their own values and get a struct back.
+- `engines/arsenic/` is the depth and long-time-control engine.
+- `engines/ratsbane/` is the blitz and bullet engine.
+- `build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts and runs Ninja. Do not edit `build/` by hand; it is regenerated on every build.
+
+## Build system
+
+- All builds go through `./build.sh`. Do not add CMake or Meson.
+- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `clean`. Debug is the default mode. Flags combine.
+- `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
+- Sub-builders discover `*.cpp` files automatically, so new source files need no registration.
+- Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags instead of editing rules.
+- If a shell builder (`build.sh`, any `sub-build.sh`, or shell plumbing) grows past 300 lines, move the shell plumbing (flag handling, helpers, anything sizeable) into a `buildstd/` subdirectory and keep the top-level script as a thin entry point.
+- Keep generated files out of git. `build/` is ignored.
+
+## Code conventions
+
+- C++23, compiled with `-Wall -Wextra -Wpedantic`. Fix warnings instead of suppressing them.
+- Put libtrioxide headers under `libtrioxide/include/trioxide/` and include them as `"trioxide/...hpp"`.
+- Put engine headers under `engines/<name>/include/<name>/` and include them as `"<name>/...hpp"`.
+- Engine-specific code lives under that engine's `src/`. Shared logic belongs in libtrioxide.
+- Follow `STYLEGUIDE.md` for naming, formatting, and file layout.
+- Each engine may define `-DARSENIC` or `-DRATSBANE`; use that for engine-specific behavior rather than forking shared code.
+- Keep modules inside their topic directory (`bitboard/`, `movegen/`, `search/`, and so on). Do not create catch-all `misc` files.
+
+## Tests and verification
+
+- Tests are `*.cpp` files in `libtrioxide/tests/` or `engines/<name>/tests/`. Each is built and run by `./build.sh test`.
+- Run `./build.sh --check` and `./build.sh test` before claiming a change works. Check with `./build.sh --sanitizers test` when touching bit arithmetic or memory handling.
+- Perft counts are the ground truth for move generation changes. Report the position and node counts you checked.
+- Use debug builds (the default) when debugging, and `--release --native` when measuring speed for Ratsbane.
+
+## Writing and prose
+
+These rules come from the Humanizer skill and apply to READMEs, docs, comments, commit messages, PR descriptions, and status reports.
+
+- Write plain statements with a subject and verb. Prefer `is`, `are`, and `has` over "serves as", "stands as", "represents", "features", or "boasts".
+- No em dashes. Use commas, colons, or periods.
+- No bold-header bullet lists (`- **Speed:** ...`). Write prose or plain bullets.
+- No emojis, no curly quotes, and no title case in headings. Use sentence case headings.
+- Cut fake depth: `-ing` tails (highlighting, ensuring, reflecting, showcasing), significance claims (pivotal, testament, underscores its importance), and "challenges and future prospects" sections.
+- No promotional language: vibrant, rich, seamless, groundbreaking, powerful, nestled, in the heart of, must-visit, stunning.
+- No vague authorities ("experts argue", "observers have noted", "industry reports"). Name the source, or drop the claim.
+- No negative parallelisms ("It's not just X; it's Y") and no trailing negations ("... no guessing"). Write the clause directly.
+- No rule-of-three padding or synonym cycling. Say the thing once.
+- No signposting ("Let's dive in", "Here's what you need to know", "Now let's look at"). Start with the point.
+- No rhetorical question answered immediately, and no clipped dramatic fragments or poster-slogan closers.
+- No filler ("in order to", "due to the fact that", "at this point in time", "it is important to note"), no stacked hedging ("could potentially be argued"), and no generic upbeat conclusions ("the future looks bright").
+- No chatbot artifacts ("Great question", "I hope this helps", "Let me know if...", "You're absolutely right").
+- No knowledge-cutoff disclaimers ("as of my last update", "based on available information").
+- No reassurance kickers ("And that's okay", "You're not alone").
+- No forced or decorative metaphors. Use literal wording.
+- No adverb sentence openers (Interestingly, Importantly, Notably, Crucially, Essentially, Ultimately) and no habitual "So," "Look," or sentence-initial "And"/"But".
+- Have a real voice: vary sentence length, state opinions and uncertainty plainly, and use specifics (numbers, file paths, measured results) instead of vague adjectives.
+- Before finishing, reread the text and ask what makes it obviously AI-generated. Remove those tells and rewrite once more.
+
+## Commits
+
+- Commit changes often, one logical change per commit.
+- A series of commits does not have to compile at every step. Only the last commit in the chain must compile, unless it has a good reason not to.
+- Do not push or rewrite history unless asked.
+
+## Scope
+
+- Keep changes focused. Do not reformat files you did not otherwise touch.
