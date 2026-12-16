@@ -28,6 +28,7 @@
 - Follow `STYLEGUIDE.md` for naming, formatting, and file layout.
 - Each engine may define `-DARSENIC` or `-DRATSBANE`; use that for engine-specific behavior rather than forking shared code.
 - Keep modules inside their topic directory (`bitboard/`, `movegen/`, `search/`, and so on). Do not create catch-all `misc` files.
+- Use subsystem namespaces: `trioxide::<subsystem>::*` for libtrioxide (for example `trioxide::bitboard`, `trioxide::zobrist`, `trioxide::util`). Shared types live in `trioxide::types`, and non-chess helpers go in `trioxide::util`.
 
 ## Tests and verification
 

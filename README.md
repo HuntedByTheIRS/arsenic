@@ -1,6 +1,6 @@
 # Arsenic
 
-Version: 0.1.1
+Version: 0.1.2
 
 Chess engine project with two engines sharing one low-level library:
 

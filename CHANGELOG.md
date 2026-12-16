@@ -2,7 +2,19 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.1)
+## Unreleased (0.1.2)
+
+### Added
+
+- Zobrist hashing in `zobrist.hpp` and `zobrist/zobrist.cpp` with piece, castling, en passant, and side keys plus `compute_key`, with tests (`a3e6978`).
+- Packed `Move` encoding in `move.hpp` with from, to, promotion, and capture, en passant, castle, and double push flags, with tests (`a3e6978`).
+- `split_fields` and `parse_unsigned` in `util.hpp` and `util/util.cpp`, with tests (`483ed53`).
+
+### Changed
+
+- libtrioxide APIs moved to subsystem namespaces under `trioxide::<subsystem>::*`; shared types live in `trioxide::types` (`483ed53`).
+
+## 0.1.1
 
 ### Added
 

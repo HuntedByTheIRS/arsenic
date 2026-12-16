@@ -90,24 +90,30 @@ enum class Square : std::uint8_t {
 
 ### Namespaces
 
-- Use one lowercase namespace per component: `trioxide`, `arsenic`, `ratsbane`.
-- Nest with the joined form when needed (`namespace trioxide::bitboard {`).
-- No `using namespace` in headers. In `.cpp` files it is acceptable inside an anonymous namespace or a function.
+- Use one namespace per subsystem: `trioxide::types`, `trioxide::bitboard`, `trioxide::position`, `trioxide::fen`, `trioxide::move`, `trioxide::zobrist`, `trioxide::util`. Engine code follows the same shape (`arsenic::eval::...`, `ratsbane::time::...`).
+- Shared core types live in `trioxide::types`.
+- Generic helpers that are not chess-specific go in `trioxide::util`.
+- Nest with the joined form (`namespace trioxide::zobrist {`).
+- No `using namespace` in headers. In `.cpp` files it is acceptable inside an anonymous namespace or a function. Use-declarations (`using trioxide::types::Square;`) are fine in headers.
 - Keep implementation details in `namespace` blocks in the `.cpp` file, not in headers.
-- Do not add catch-all headers like `util.hpp` or `misc.hpp`. Give each concept its own header.
+- Give each subsystem its own header. Generic shared helpers go in `util.hpp`; do not add catch-all headers like `misc.hpp`.
 
 ```cpp
-namespace trioxide {
+namespace trioxide::bitboard {
 
 // Public declarations.
 
-}  // namespace trioxide
+}  // namespace trioxide::bitboard
+
+namespace trioxide::fen {
 
 namespace {
 
 // File-local helpers in .cpp files.
 
 }  // namespace
+
+}  // namespace trioxide::fen
 ```
 
 ## Files

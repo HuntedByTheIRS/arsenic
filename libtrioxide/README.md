@@ -6,27 +6,41 @@ libtrioxide owns the parts that should behave the same everywhere: board represe
 
 ## Status
 
-The build rules, core types, bitboard helpers, position state, and FEN parsing exist. The rest of the topic directories are placeholders waiting for implementation.
+The build rules, core types, bitboard helpers, position state, FEN parsing, zobrist hashing, and move encoding exist. The rest of the topic directories are placeholders waiting for implementation.
+
+All APIs live under `trioxide::<subsystem>::*`; shared types are in `trioxide::types`.
 
 Current headers:
 
-- `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Piece`, `CastlingRight`, `Square`, and square and piece helpers.
-- `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single`.
-- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, and move clocks.
-- `include/trioxide/fen.hpp`: `kStartFen`, `parse_fen`, and `to_fen`.
-- `include/trioxide/version.hpp`: library name and version.
+- `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Piece`, `CastlingRight`, `Square`, and square and piece helpers (namespace `trioxide::types`).
+- `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single` (namespace `trioxide::bitboard`).
+- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, and move clocks (namespace `trioxide::position`).
+- `include/trioxide/fen.hpp`: `kStartFen`, `parse_fen`, and `to_fen` (namespace `trioxide::fen`).
+- `include/trioxide/move.hpp`: packed `Move` encoding, `MoveFlags`, promotion and special move flags (namespace `trioxide::move`).
+- `include/trioxide/zobrist.hpp`: piece, castling, en passant, and side keys plus `compute_key` (namespace `trioxide::zobrist`).
+- `include/trioxide/util.hpp`: `split_fields` and `parse_unsigned` (namespace `trioxide::util`).
+- `include/trioxide/version.hpp`: library name and version (namespace `trioxide::util`).
 
 ## Usage
 
 ```cpp
 #include "trioxide/bitboard.hpp"
+#include "trioxide/fen.hpp"
+#include "trioxide/zobrist.hpp"
 
-using namespace trioxide;
+using namespace trioxide::types;
+using namespace trioxide::bitboard;
+using namespace trioxide::fen;
+using namespace trioxide::zobrist;
 
+const auto position = parse_fen(kStartFen);
 Bitboard occupied = square_bb(Square::E4) | square_bb(Square::D4);
 while (occupied != 0) {
   const Square sq = pop_lsb(occupied);
   // use sq
+}
+if (position.has_value()) {
+  const Key key = compute_key(*position);
 }
 ```
 
