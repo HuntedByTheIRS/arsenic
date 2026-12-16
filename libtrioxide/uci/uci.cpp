@@ -20,7 +20,6 @@
 #include "trioxide/time.hpp"
 #include "trioxide/types.hpp"
 #include "trioxide/util.hpp"
-#include "trioxide/zobrist.hpp"
 
 namespace trioxide::uci {
 
@@ -167,7 +166,7 @@ bool setup_position(const std::vector<std::string_view>& fields,
       if (!move.has_value()) {
         return false;
       }
-      next_history.push_back(zobrist::compute_key(next));
+      next_history.push_back(next.key());
       next.apply_move(*move);
     }
   }

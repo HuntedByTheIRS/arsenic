@@ -16,7 +16,6 @@
 #include "trioxide/movegen.hpp"
 #include "trioxide/tt.hpp"
 #include "trioxide/types.hpp"
-#include "trioxide/zobrist.hpp"
 
 namespace trioxide::search {
 
@@ -413,7 +412,7 @@ class Searcher {
   bool search_root(const position::Position& position, Depth depth,
                    Score alpha, Score beta, move::Move& best_move,
                    Score& out_score) {
-    const types::Key key = zobrist::compute_key(position);
+    const types::Key key = position.key();
     path_keys_[0] = key;
     const tt::Probe entry = tt::probe(key);
     const move::Move tt_move =
@@ -780,7 +779,7 @@ class Searcher {
       return alpha;
     }
 
-    const types::Key key = zobrist::compute_key(position);
+    const types::Key key = position.key();
     for (int ancestor = 0; ancestor < ply; ++ancestor) {
       if (path_keys_[static_cast<std::size_t>(ancestor)] == key) {
         return 0;
