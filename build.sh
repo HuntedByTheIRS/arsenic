@@ -8,6 +8,8 @@ CXX="${CXX:-g++}"
 EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:-}"
 EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
 
+source "$ROOT/buildstd/jobs.sh"
+
 use_sanitizers=0
 use_native=0
 check_only=0
@@ -16,6 +18,9 @@ do_clean=0
 targets=()
 
 for arg in "$@"; do
+  if jobs_parse_flag "$arg"; then
+    continue
+  fi
   case "$arg" in
     --release) MODE="release" ;;
     --sanitizers) use_sanitizers=1 ;;
@@ -25,7 +30,7 @@ for arg in "$@"; do
     clean) do_clean=1 ;;
     ratsbane|arsenic) targets+=("$arg") ;;
     *)
-      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--check] [test] [arsenic|ratsbane] [clean]" >&2
+      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--check] [test] [arsenic|ratsbane] [-jN|--jobs=N] [clean]" >&2
       echo "unknown argument: $arg" >&2
       exit 2
       ;;
@@ -101,18 +106,19 @@ EOF
 
 ninja -C "$BUILD_DIR" -f build.ninja -t compdb cxx > "$BUILD_DIR/compile_commands.json"
 
-ninja_targets=()
+ninja_args=()
+jobs_add_ninja_arg ninja_args
 if [[ $check_only -eq 1 ]]; then
-  ninja_targets+=("syntax-check")
+  ninja_args+=("syntax-check")
 fi
 if [[ $run_tests -eq 1 ]]; then
-  ninja_targets+=("tests")
+  ninja_args+=("tests")
 fi
 if [[ ${#targets[@]} -gt 0 ]]; then
-  ninja_targets+=("${targets[@]}")
+  ninja_args+=("${targets[@]}")
 fi
-if [[ ${#ninja_targets[@]} -eq 0 ]]; then
-  ninja_targets+=("all")
+if [[ ${#ninja_args[@]} -eq 0 ]]; then
+  ninja_args+=("all")
 fi
 
-exec ninja -C "$BUILD_DIR" -f build.ninja "${ninja_targets[@]}"
+exec ninja -C "$BUILD_DIR" -f build.ninja "${ninja_args[@]}"
