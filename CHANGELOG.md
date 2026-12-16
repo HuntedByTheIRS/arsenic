@@ -2,7 +2,15 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.6)
+## Unreleased (0.1.7)
+
+### Added
+
+- Time allocation in `time.hpp` and `time/time.cpp` with `Clock`, configurable `Values`, and `allocate` covering fixed move time, remaining time, increment, and moves to go, with tests (`113e533`).
+- Time limits in `search::Limits` using a monotonic clock, with early termination that keeps the last completed iteration's move and tests (`dfbe5c9`).
+- UCI `go` parsing for `movetime`, `wtime`, `btime`, `winc`, `binc`, and `movestogo`, converting the side-to-move clock into a search time budget (`28a80f3`).
+
+## 0.1.6
 
 ### Added
 
