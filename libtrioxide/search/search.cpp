@@ -375,6 +375,8 @@ class Searcher {
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
       move_buffers_[ply].reserve(kMoveBufferCapacity);
       scored_buffers_[ply].reserve(kMoveBufferCapacity);
+      quiet_buffers_[ply].reserve(kMoveBufferCapacity);
+      losing_buffers_[ply].reserve(kMoveBufferCapacity);
     }
     std::sort(history_keys_.begin(), history_keys_.end());
     history_keys_.erase(std::unique(history_keys_.begin(), history_keys_.end()),
@@ -464,8 +466,7 @@ class Searcher {
         return false;
       }
     }
-    order_moves(position, moves, scored_buffers_[0], tt_move, 0);
-    auto& ordered = scored_buffers_[0];
+    init_picker(position, moves, tt_move, 0);
 
     const Score alpha_orig = alpha;
     Score best = -kInfinity;
@@ -475,25 +476,15 @@ class Searcher {
         attack::is_in_check(position, position.side_to_move())
             ? static_cast<Score>(kUnknownEval)
             : eval_(position);
-    int move_index = 0;
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-      std::size_t best_index = index;
-      for (std::size_t candidate = index + 1; candidate < ordered.size();
-           ++candidate) {
-        if (ordered[candidate].score > ordered[best_index].score ||
-            (ordered[candidate].score == ordered[best_index].score &&
-             ordered[candidate].move.raw() <
-                 ordered[best_index].move.raw())) {
-          best_index = candidate;
-        }
-      }
-      if (best_index != index) {
-        std::swap(ordered[index], ordered[best_index]);
+    for (int move_index = 0;; ++move_index) {
+      move::Move move;
+      int item_score = 0;
+      if (!next_picker_move(0, move, item_score)) {
+        break;
       }
       if (stopped_) {
         return false;
       }
-      const move::Move move = ordered[index].move;
       position::Position next = position;
       next.apply_move(move);
       move_stack_[0] = move;
@@ -520,7 +511,6 @@ class Searcher {
       if (alpha >= beta) {
         break;
       }
-      ++move_index;
     }
     if (best_move_found.is_null()) {
       return false;
@@ -681,6 +671,225 @@ class Searcher {
     }
   }
 
+  struct PickerState {
+    const position::Position* position = nullptr;
+    const std::vector<move::Move>* legal = nullptr;
+    move::Move tt_move{};
+    int phase = 8;
+    std::size_t index = 0;
+    bool wins_ready = false;
+    bool quiets_ready = false;
+    bool losses_ready = false;
+  };
+
+  static bool scored_before(const ScoredMove& a,
+                            const ScoredMove& b) noexcept {
+    if (a.score != b.score) {
+      return a.score > b.score;
+    }
+    return a.move.raw() < b.move.raw();
+  }
+
+  void init_picker(const position::Position& position,
+                   const std::vector<move::Move>& moves,
+                   const move::Move& tt_move, int ply) {
+    PickerState& state = pickers_[static_cast<std::size_t>(ply)];
+    state.position = &position;
+    state.legal = &moves;
+    state.tt_move = tt_move;
+    state.phase = 1;
+    state.index = 0;
+    state.wins_ready = false;
+    state.quiets_ready = false;
+    state.losses_ready = false;
+    scored_buffers_[static_cast<std::size_t>(ply)].clear();
+    quiet_buffers_[static_cast<std::size_t>(ply)].clear();
+    losing_buffers_[static_cast<std::size_t>(ply)].clear();
+  }
+
+  static bool legal_contains(const std::vector<move::Move>& moves,
+                             const move::Move& move) noexcept {
+    return std::find(moves.begin(), moves.end(), move) != moves.end();
+  }
+
+  bool next_picker_move(int ply, move::Move& out, int& out_score) {
+    PickerState& state = pickers_[static_cast<std::size_t>(ply)];
+    const position::Position& position = *state.position;
+    const std::vector<move::Move>& legal = *state.legal;
+    for (;;) {
+      switch (state.phase) {
+        case 1: {
+          state.phase = 2;
+          if (!state.tt_move.is_null() &&
+              legal_contains(legal, state.tt_move)) {
+            out = state.tt_move;
+            out_score = kTtMoveScore;
+            return true;
+          }
+          break;
+        }
+        case 2: {
+          auto& wins = scored_buffers_[static_cast<std::size_t>(ply)];
+          auto& losses = losing_buffers_[static_cast<std::size_t>(ply)];
+          if (!state.wins_ready) {
+            wins.clear();
+            losses.clear();
+            for (const move::Move& move : legal) {
+              if (move == state.tt_move) {
+                continue;
+              }
+              if (!move.is_capture() && !move.is_promotion()) {
+                continue;
+              }
+              const ScoredMove item =
+                  score_move(position, move, move::Move::none(), ply);
+              if (item.score >= kWinningCaptureScore) {
+                wins.push_back(item);
+              } else {
+                losses.push_back(item);
+              }
+            }
+            std::sort(wins.begin(), wins.end(), scored_before);
+            state.wins_ready = true;
+            state.index = 0;
+          }
+          if (state.index < wins.size()) {
+            out = wins[state.index].move;
+            out_score = wins[state.index].score;
+            ++state.index;
+            return true;
+          }
+          state.phase = 3;
+          state.index = 0;
+          break;
+        }
+        case 3: {
+          state.phase = 4;
+          const move::Move killer =
+              killers_[static_cast<std::size_t>(ply)][0];
+          if (!killer.is_null() && killer != state.tt_move &&
+              !killer.is_capture() && !killer.is_promotion() &&
+              legal_contains(legal, killer)) {
+            out = killer;
+            out_score = kKillerScore;
+            return true;
+          }
+          break;
+        }
+        case 4: {
+          state.phase = 5;
+          const move::Move killer =
+              killers_[static_cast<std::size_t>(ply)][1];
+          if (!killer.is_null() && killer != state.tt_move &&
+              killer != killers_[static_cast<std::size_t>(ply)][0] &&
+              !killer.is_capture() && !killer.is_promotion() &&
+              legal_contains(legal, killer)) {
+            out = killer;
+            out_score = kKillerScore - 10000;
+            return true;
+          }
+          break;
+        }
+        case 5: {
+          state.phase = 6;
+          if (ply > 0) {
+            const move::Move previous =
+                move_stack_[static_cast<std::size_t>(ply - 1)];
+            if (!previous.is_null()) {
+              const move::Move counter =
+                  counter_moves_[static_cast<std::size_t>(
+                                     color_index(position.side_to_move()))]
+                                [static_cast<unsigned>(previous.from())]
+                                [static_cast<unsigned>(previous.to())];
+              if (!counter.is_null() && counter != state.tt_move &&
+                  counter !=
+                      killers_[static_cast<std::size_t>(ply)][0] &&
+                  counter !=
+                      killers_[static_cast<std::size_t>(ply)][1] &&
+                  !counter.is_capture() && !counter.is_promotion() &&
+                  legal_contains(legal, counter)) {
+                out = counter;
+                out_score = kCounterMoveScore;
+                return true;
+              }
+            }
+          }
+          break;
+        }
+        case 6: {
+          auto& quiets = quiet_buffers_[static_cast<std::size_t>(ply)];
+          if (!state.quiets_ready) {
+            quiets.clear();
+            const move::Move killer1 =
+                killers_[static_cast<std::size_t>(ply)][0];
+            const move::Move killer2 =
+                killers_[static_cast<std::size_t>(ply)][1];
+            move::Move counter{};
+            if (ply > 0) {
+              const move::Move previous =
+                  move_stack_[static_cast<std::size_t>(ply - 1)];
+              if (!previous.is_null()) {
+                counter =
+                    counter_moves_[static_cast<std::size_t>(
+                                       color_index(position.side_to_move()))]
+                                  [static_cast<unsigned>(previous.from())]
+                                  [static_cast<unsigned>(previous.to())];
+              }
+            }
+            for (const move::Move& move : legal) {
+              if (move == state.tt_move || move == killer1 ||
+                  move == killer2 || move == counter) {
+                continue;
+              }
+              if (move.is_capture() || move.is_promotion()) {
+                continue;
+              }
+              ScoredMove item =
+                  score_move(position, move, move::Move::none(), ply);
+              if (variant_ != 0 && item.score < kCounterMoveScore) {
+                const std::uint32_t mixed =
+                    static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
+                    static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
+                item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
+              }
+              quiets.push_back(item);
+            }
+            std::sort(quiets.begin(), quiets.end(), scored_before);
+            state.quiets_ready = true;
+            state.index = 0;
+          }
+          if (state.index < quiets.size()) {
+            out = quiets[state.index].move;
+            out_score = quiets[state.index].score;
+            ++state.index;
+            return true;
+          }
+          state.phase = 7;
+          state.index = 0;
+          break;
+        }
+        case 7: {
+          auto& losses = losing_buffers_[static_cast<std::size_t>(ply)];
+          if (!state.losses_ready) {
+            std::sort(losses.begin(), losses.end(), scored_before);
+            state.losses_ready = true;
+            state.index = 0;
+          }
+          if (state.index < losses.size()) {
+            out = losses[state.index].move;
+            out_score = losses[state.index].score;
+            ++state.index;
+            return true;
+          }
+          state.phase = 8;
+          return false;
+        }
+        default:
+          return false;
+      }
+    }
+  }
+
   void record_pv(int ply, const move::Move& move) noexcept {
     pv_[ply][0] = move;
     int child_len = pv_length_[ply + 1];
@@ -768,30 +977,19 @@ class Searcher {
         return alpha;
       }
     }
-    order_moves(position, moves, scored_buffers_[ply], move::Move::none(),
-                ply);
-    auto& ordered = scored_buffers_[ply];
+    init_picker(position, moves, move::Move::none(), ply);
 
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-      std::size_t best_index = index;
-      for (std::size_t candidate = index + 1; candidate < ordered.size();
-           ++candidate) {
-        if (ordered[candidate].score > ordered[best_index].score ||
-            (ordered[candidate].score == ordered[best_index].score &&
-             ordered[candidate].move.raw() <
-                 ordered[best_index].move.raw())) {
-          best_index = candidate;
-        }
-      }
-      if (best_index != index) {
-        std::swap(ordered[index], ordered[best_index]);
+    while (true) {
+      move::Move move;
+      int item_score = 0;
+      if (!next_picker_move(ply, move, item_score)) {
+        break;
       }
       if (stopped_) {
         return 0;
       }
-      const move::Move& move = ordered[index].move;
       if (!in_check && !move.is_promotion()) {
-        if (ordered[index].score < kLosingCaptureLimit) {
+        if (item_score < kLosingCaptureLimit) {
           continue;
         }
         const Score gain = static_cast<Score>(victim_value(position, move));
@@ -975,11 +1173,10 @@ class Searcher {
       return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
     }
 
-    order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
-    auto& ordered = scored_buffers_[ply];
-
     if (!in_check && !pv_node && depth >= kProbCutDepth &&
         beta > -kMateBound && beta < kMateBound) {
+      order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
+      const auto& ordered = scored_buffers_[ply];
       const Score prob_beta = beta + kProbCutMargin;
       const Score static_eval = ensure_static_eval();
       for (const ScoredMove& item : ordered) {
@@ -1025,27 +1222,17 @@ class Searcher {
     move::Move best_move = move::Move::none();
     const Depth extension = in_check ? 1 : 0;
     const Depth base_child_depth = depth - 1 + extension;
-    for (std::size_t index = 0; index < ordered.size(); ++index) {
-      std::size_t best_index = index;
-      for (std::size_t candidate = index + 1; candidate < ordered.size();
-           ++candidate) {
-        if (ordered[candidate].score > ordered[best_index].score ||
-            (ordered[candidate].score == ordered[best_index].score &&
-             ordered[candidate].move.raw() <
-                 ordered[best_index].move.raw())) {
-          best_index = candidate;
-        }
-      }
-      if (best_index != index) {
-        std::swap(ordered[index], ordered[best_index]);
+    init_picker(position, moves, tt_move, ply);
+    for (int move_index = 0;; ++move_index) {
+      move::Move move;
+      int item_score = 0;
+      if (!next_picker_move(ply, move, item_score)) {
+        break;
       }
       if (stopped_) {
         return 0;
       }
-      const ScoredMove& item = ordered[index];
-      const move::Move move = item.move;
       const bool quiet = !move.is_capture() && !move.is_promotion();
-      const int move_index = static_cast<int>(index);
 
       const int lmp_base = 4 + depth * depth;
       const int lmp_limit = improving ? (lmp_base * 3) / 2 : lmp_base;
@@ -1079,7 +1266,7 @@ class Searcher {
       if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
         reduction = lmr_reduction(depth, move_index + 1);
         // Killer and counter moves keep full depth even when ordered late.
-        if (item.score >= kCounterMoveScore && reduction > 0) {
+        if (item_score >= kCounterMoveScore && reduction > 0) {
           --reduction;
         }
         const Depth max_reduction =
@@ -1162,6 +1349,11 @@ class Searcher {
       move_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
       scored_buffers_;
+  std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
+      quiet_buffers_;
+  std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
+      losing_buffers_;
+  std::array<PickerState, static_cast<std::size_t>(kMaxPly)> pickers_{};
   const std::vector<move::Move>& search_moves_;
   std::vector<types::Key> history_keys_;
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
