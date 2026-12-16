@@ -1,13 +1,14 @@
 # Roadmap
 
-Goals for the first two milestones:
+Goals for the first three milestones:
 
 - **0.1**: a basic functioning, usable chess engine.
 - **0.2**: beat Stockfish at depth 2.
+- **0.3**: a deeper, faster engine with serious measurement tooling.
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.2.7 complete (milestone 0.2 verified). Next up is planning milestone 0.3.
+Current state: 0.3.4 complete. Milestone 0.3 continues with 0.3.5.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -35,3 +36,13 @@ Arsenic must score a clear match win against Stockfish limited to depth 2. Ratsb
 - 0.2.7 Release 0.2: pass tests and sanitizers, verify the depth-2 match win, and tag the milestone.
 
 Milestone 0.2 verification: all tests pass in debug and sanitizer builds, and Arsenic scored 8 wins, 12 draws, 0 losses (70%, +147 Elo) in 20 games at depth 7 against Stockfish 19 limited to depth 2.
+
+## 0.3 — Stronger engine and measurement
+
+Build on the 0.2 milestone with more search depth, a sharper evaluation, and tooling that makes strength claims measurable.
+
+- 0.3.1 Speed and core state: incremental Zobrist key in Position and check and pin aware legal move generation.
+- 0.3.2 Search quality and speed: allocation-free search buffers, static exchange evaluation, countermove ordering, packed transposition table, tuned late move reductions, and 50-move and insufficient-material draws.
+- 0.3.3 Evaluation depth: pawn-safe mobility, rook files, knight outposts, king attack stacking, passed pawn king support, tempo tuning, and engine-specific weights.
+- 0.3.4 UCI and measurement: `go mate`, `bench`, `go searchmoves`, `go perft`, richer `info` lines, parallel match harness, confidence intervals, SPRT, random opening generator and suite, tactics checker, A/B helper, and CI workflow.
+- 0.3.5 Next: parallel search with a `Threads` option, further strength tuning, and release checks.

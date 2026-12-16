@@ -6,7 +6,7 @@ libtrioxide owns the parts that should behave the same everywhere: board represe
 
 ## Status
 
-The library covers milestone 0.2: board state, FEN parsing and writing, zobrist hashing, move encoding, magic bitboard attack lookup, legal move generation, perft, a 4-way transposition table with bound flags, move ordering with hash move, MVV-LVA, killers, and history, an alpha-beta search with PVS, aspiration windows, null-move pruning, late move reductions, check extensions, repetition awareness, ordered quiescence, and a tapered evaluation with pawn structure, mobility, king safety, bishop pair, and separate middlegame and endgame king tables. The UCI loop runs search on a worker thread, supports pondering, `searchmoves`, `go perft`, options for `Hash` and `Move Overhead`, and a configurable time allocator.
+The library covers milestone 0.3 progress: board state with an incremental Zobrist key, FEN parsing and writing, move encoding, magic bitboard attack lookup, check and pin aware legal move generation, perft, a packed 4-way transposition table with bound flags, move ordering with hash move, MVV-LVA, static exchange evaluation, killers, countermoves, and history, an alpha-beta search with PVS, aspiration windows, null-move pruning, late move reductions and pruning, check extensions, repetition awareness, 50-move and insufficient-material draws, ordered quiescence, and a tapered evaluation with pawn structure, rook files, outposts, mobility, king safety, bishop pair, passed pawn king support, tempo, and separate middlegame and endgame king tables. The UCI loop runs search on a worker thread, supports pondering, `go mate`, `go searchmoves`, `go perft`, `bench`, options for `Hash` and `Move Overhead`, and a configurable time allocator.
 
 All APIs live under `trioxide::<subsystem>::*`; shared types are in `trioxide::types`.
 
@@ -14,14 +14,14 @@ Current headers:
 
 - `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Piece`, `CastlingRight`, `Square`, and square and piece helpers (namespace `trioxide::types`).
 - `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single` (namespace `trioxide::bitboard`).
-- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, move clocks, and `apply_move` (namespace `trioxide::position`).
+- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, move clocks, `apply_move`, and an incrementally maintained `key()` (namespace `trioxide::position`).
 - `include/trioxide/fen.hpp`: `kStartFen`, `parse_fen`, and `to_fen` (namespace `trioxide::fen`).
 - `include/trioxide/move.hpp`: packed `Move` encoding, `MoveFlags`, promotion and special move flags (namespace `trioxide::move`).
 - `include/trioxide/attack.hpp`: pawn, knight, king, bishop, rook, and queen attacks, `attackers_to`, `is_attacked`, and `is_in_check` (namespace `trioxide::attack`).
-- `include/trioxide/movegen.hpp`: `generate_pseudo_legal` and `generate_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
+- `include/trioxide/movegen.hpp`: `generate_pseudo_legal` and check and pin aware `generate_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
 - `include/trioxide/perft.hpp`: `perft` node counter (namespace `trioxide::perft`).
-- `include/trioxide/evaluation.hpp`: `Parameters` for material, piece-square tables, tapered terms, pawn structure, mobility, bishop pair, king shield, king attack weights, and tempo, plus `make_table_from_view`, `default_parameters`, and `evaluate` (namespace `trioxide::evaluation`).
-- `include/trioxide/search.hpp`: `EvalFunction`, `Limits` with depth, node, time, stop flag, ponderhit flag, root `search_moves`, and game `history_keys`, `Info`, `Result`, hash table controls, and iterative deepening search with quiescence and repetition awareness (namespace `trioxide::search`).
+- `include/trioxide/evaluation.hpp`: `TaperedValue`, `Parameters` for material, piece-square tables, rook files, outposts, pawn structure, pawn-safe mobility, bishop pair, king shield, king attack weights, passed pawn terms, and tempo, plus `make_table_from_view`, `default_parameters`, and `evaluate` (namespace `trioxide::evaluation`).
+- `include/trioxide/search.hpp`: `EvalFunction`, `Limits` with depth, node, time, stop flag, ponderhit flag, root `search_moves`, and game `history_keys`, `Info`, `Result`, hash table controls, `evaluate_exchange`, and iterative deepening search with quiescence, SEE ordering, pruning, and draw detection (namespace `trioxide::search`).
 - `include/trioxide/tt.hpp`: transposition table `Bound`, `Probe`, `set_hash_size`, `clear`, `hashfull_permille`, `probe`, and `store` (namespace `trioxide::tt`).
 - `include/trioxide/time.hpp`: `Clock`, `Values` with move overhead, and `allocate` for move-time budgets from remaining time, increment, moves to go, or fixed move time (namespace `trioxide::time`).
 - `include/trioxide/uci.hpp`: `EngineInfo` with per-engine time values, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits, `searchmoves`, `go perft`, options, info lines, and worker-thread search (namespace `trioxide::uci`).

@@ -2,6 +2,22 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.4
+
+Milestone 0.3 progress: incremental hashing, faster move generation, deeper search and evaluation, richer UCI, and measurement tooling.
+
+Verification: all tests pass in debug and sanitizer builds. Combined Wave 4 changes scored +16.5 Elo over Wave 3 in 800 games at depth 5 on a 401-opening paired suite (95% CI -7.6 to +40.6). Against Stockfish 19, 0.3.4 scored 67.5% over 400 games at depth 5 against depth 2 (+127 Elo) and 59.2% over 200 games at depth 5 against depth 3 (+65 Elo).
+
+### Added
+
+- Incremental Zobrist key maintained by Position on every piece and state change, with `key()` and `refresh_key()`, plus exhaustive key equivalence tests (`6e0fbcc`, `3a402ea`).
+- Check and pin aware legal move generation with evasion masks and dangerous-square handling for king moves; perft is about 2.35 times faster (`555793e`, `519f738`).
+- Search upgrades: allocation-free per-ply buffers, static exchange evaluation, countermove ordering, killer and counter LMR exemptions, tuned late move reductions, TT probing at all depths and PV cutoffs, bloom-filtered repetition checks, 50-move and insufficient-material draws, and `evaluate_exchange` (`612ed8d`, `15170a6`, `66c671f`, `f1e6abf`, `ffedb84`, `a1c7794`, `f25a118`).
+- Evaluation terms: rook open, semi-open, and seventh-rank files; knight and bishop outposts; king attack stacking; passed pawn king proximity and enemy king penalties; pawn threats; connected pawns; backward pawns; king open files; pawn-safe mobility; tempo; and engine-specific weights for Arsenic and Ratsbane (`c2c557b`, `17ff9bc`, `b10c2d3`, `e34a3c4`, `0d792c8`, `b5cd892`, `cf4a200`, `60cb0fc`).
+- UCI `go mate`, synchronous `bench [depth]`, `go searchmoves`, `go perft`, `d`, richer `info` lines with seldepth, hashfull, and full PV, and safer command parsing and search handling (`22b2ab2`, `ea00c9d`, `a77c9a3`, `78bc82f`, `1882455`, `e5561f0`, `647157f`).
+- Tools: parallel game execution with `--parallel`, Wilson score and Elo confidence intervals, SPRT early stopping, `tools/ab.py`, clock time controls, Stockfish auto-resolution including the En Croissant engine directory, 55 built-in openings, `tools/openings_random.txt` and `tools/gen_openings.py`, `tools/tactics.py`, `tools/test_tools.py`, and updated documentation (`a9ab583`, `ea812ba`, `ed46f9c`, `7a304a2`, `a61b7e6`, `1641aae`, `7bcdb8a`, `a8f299d`, `02d5392`).
+- GitHub Actions CI workflow running warning checks, debug tests, sanitizer tests, and release builds (`7b290f5`).
+
 ## 0.2.7
 
 Milestone 0.2: beat Stockfish at depth 2. Verified with 8 wins, 12 draws, and 0 losses (70%, +147 Elo) in 20 games at depth 7 against Stockfish 19 limited to depth 2.

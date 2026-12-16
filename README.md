@@ -6,10 +6,10 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.2.7-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.4-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
-[![Milestone](https://img.shields.io/badge/milestone-0.2%20complete-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
+[![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
 [![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
 </div>
@@ -25,26 +25,27 @@ Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a
 
 ## Strength
 
-Arsenic scored **8 wins, 12 draws, and 0 losses (70%, +147 Elo)** in a 20-game match at fixed depth 7 against Stockfish 19 limited to depth 2.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **67.5% (154 wins, 232 draws, 14 losses, +127 Elo)** in 400 games against Stockfish depth 2, and **59.2% (55 wins, 127 draws, 18 losses, +65 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite.
 
 ```
-tools/match.py --a arsenic --b stockfish --games 20 --a-depth 7 --b-depth 2 --seed 11
+tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --openings tools/openings_random.txt
+tools/match.py --a arsenic --b stockfish --games 200 --a-depth 5 --b-depth 3 --openings tools/openings_random.txt
 ```
 
-That is the milestone 0.2 target, verified against the installed Stockfish 19 binary. The same harness also runs at fixed movetime through `tools/bench.sh`, between any two UCI engines, with opening book lines and PGN output.
+At depth 7 it scored 75.5% over 200 games against Stockfish depth 2. The same harness runs fixed depth, movetime, or full clock time controls between any two UCI engines, with parallel games, confidence intervals, SPRT, and PGN output.
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, late move reductions, check extensions, mate distance pruning, ordered quiescence with delta pruning, and repetition awareness.
-- Move ordering with hash move, MVV-LVA captures, promotions, killer moves, and history heuristic.
-- Transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
-- Tapered evaluation with pawn structure (doubled, isolated, passed), mobility, bishop pair, pawn shield, king attack pressure, and separate middlegame and endgame king tables.
-- Magic bitboard sliding attacks, precomputed leaper tables, and perft coverage across standard test positions.
-- Iterative deepening with time and node limits, cooperative stop, and pondering through `go ponder` and `ponderhit`.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions, late move pruning, futility and reverse futility pruning, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
+- Move ordering with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
+- Packed 4-way transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, and tempo, with separate Arsenic and Ratsbane weights.
+- Check and pin aware legal move generation, magic bitboard sliding attacks, precomputed leaper tables, incremental Zobrist hashing, and perft coverage across standard and deeper positions.
+- Iterative deepening with time and node limits, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead.
-- Full legal move generation, FEN parsing and writing, Zobrist hashing, and a UCI loop that answers `isready` during search.
-- AddressSanitizer and UndefinedBehaviorSanitizer builds with one flag.
-- Lichess bot launcher and a local match harness in `tools/`.
+- Full FEN parsing and writing and a UCI loop that answers `isready` during search.
+- AddressSanitizer and UndefinedBehaviorSanitizer builds with one flag, plus a GitHub Actions CI workflow.
+- Lichess bot launcher and a matching, benchmark, tactics, and tuning toolset in `tools/`.
 
 ## Quick start
 
@@ -76,7 +77,7 @@ Options advertised by both engines:
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
-`go` accepts `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`, `ponder`, `searchmoves <moves...>`, and `perft <depth>`. Search `info` lines report `depth`, `score`, `seldepth`, `nodes`, `nps`, `hashfull`, and a principal variation. `bestmove` includes a `ponder` reply when one exists. `go perft` prints divide lines and a total node count.
+`go` accepts `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`, `ponder`, `mate <moves>`, `searchmoves <moves...>`, and `perft <depth>`. The `bench [depth]` command runs a fixed position suite and reports total time and NPS. Search `info` lines report `depth`, `score`, `seldepth`, `nodes`, `nps`, `hashfull`, and a principal variation. `bestmove` includes a `ponder` reply when one exists. `go perft` prints divide lines and a total node count.
 
 ## Build
 
@@ -100,11 +101,14 @@ Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizer
 
 ## Match harness
 
-`tools/match.py` runs UCI games between two engines using only the Python standard library. It handles legality, mate, stalemate, threefold repetition, the fifty-move rule, insufficient material, move limits, crashes, timeouts, and illegal moves, and it reports score and Elo.
+`tools/match.py` runs UCI games between two engines using only the Python standard library. It handles legality, mate, stalemate, threefold repetition, the fifty-move rule, insufficient material, move limits, crashes, timeouts, and illegal moves, and it reports score, Elo, confidence intervals, and optional SPRT decisions. Games can run in parallel, and engines can use fixed depth, movetime, or full UCI clock time controls.
+
+`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, and `tools/test_tools.py` exercises the tooling.
 
 ```bash
-tools/match.py --a arsenic --b stockfish --games 10 --a-movetime 150 --b-depth 2
-tools/match.py --a arsenic --b ratsbane --games 2 --a-movetime 100 --b-movetime 100
+tools/match.py --a arsenic --b stockfish --games 100 --a-depth 5 --b-depth 2 --parallel 8 --openings tools/openings_random.txt
+tools/ab.py --candidate build/arsenic/arsenic --baseline build/ratsbane/ratsbane --games 110 --depth 5
+tools/tactics.py --engine build/arsenic/arsenic
 tools/bench.sh --engine=arsenic --games 10 --movetime 150
 ```
 
@@ -137,7 +141,8 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              blitz and bullet engine
-tools/                   match harness, benchmark, lichess launcher
+tools/                   match harness, benchmarks, tactics, Lichess launcher
+.github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions
 ROADMAP.md               milestones and current progress
 ```
@@ -145,11 +150,11 @@ ROADMAP.md               milestones and current progress
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
-- [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 target of beating Stockfish at depth 2.
+- [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 target and the current 0.3 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
-- [tools/README.md](tools/README.md): match harness, benchmark, and Lichess bot usage.
+- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, and Lichess bot usage.
 
 ## License
 
-BSD3. See [LICENSE](LICENSE).
+BSD 3-Clause. See [LICENSE](LICENSE).
