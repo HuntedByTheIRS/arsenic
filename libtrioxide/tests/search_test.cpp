@@ -1,5 +1,8 @@
+#include <atomic>
+#include <chrono>
 #include <iostream>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "trioxide/evaluation.hpp"
@@ -120,6 +123,25 @@ int main() {
     const auto result = search(start, Limits{.max_depth = 0});
     check(result.best_move.is_null() || is_legal(start, result.best_move),
           "zero depth returns a legal move");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    std::atomic<bool> stop_requested{false};
+    std::thread stopper([&stop_requested]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      stop_requested.store(true, std::memory_order_relaxed);
+    });
+    const auto begin = std::chrono::steady_clock::now();
+    const auto result =
+        search(start, Limits{.max_depth = 128, .stop_flag = &stop_requested});
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - begin)
+                             .count();
+    stopper.join();
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "stop flag still returns a legal move");
+    check(elapsed < 2000, "stop flag ends search promptly");
   }
 
   if (failures != 0) {

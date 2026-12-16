@@ -17,10 +17,12 @@ constexpr Score kInfinity = 32000;
 
 class Searcher {
  public:
-  Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms)
+  Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
+           const std::atomic<bool>* stop_flag)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
+        stop_flag_(stop_flag),
         start_(std::chrono::steady_clock::now()) {}
 
   bool out_of_time() const noexcept {
@@ -68,6 +70,11 @@ class Searcher {
  private:
   void count_node() noexcept {
     ++nodes_;
+    if (stop_flag_ != nullptr &&
+        stop_flag_->load(std::memory_order_relaxed)) {
+      stopped_ = true;
+      return;
+    }
     if (max_nodes_ != 0 && nodes_ >= max_nodes_) {
       stopped_ = true;
       return;
@@ -153,6 +160,7 @@ class Searcher {
   EvalFunction eval_;
   std::uint64_t max_nodes_ = 0;
   std::uint64_t max_time_ms_ = 0;
+  const std::atomic<bool>* stop_flag_ = nullptr;
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
   bool stopped_ = false;
@@ -171,7 +179,8 @@ Result search(const position::Position& position, const Limits& limits,
     return result;
   }
 
-  Searcher searcher(eval, limits.max_nodes, limits.max_time_ms);
+  Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
+                    limits.stop_flag);
   Result result;
   result.best_move = legal.front();
   for (Depth depth = 1; depth <= limits.max_depth; ++depth) {
