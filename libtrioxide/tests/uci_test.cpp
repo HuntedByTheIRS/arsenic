@@ -169,6 +169,23 @@ int main() {
             is_legal_in(*start, limited_moves[1]),
         "go nodes returns a legal bestmove");
 
+  std::istringstream time_script(
+      "position startpos\n"
+      "go movetime 20\n"
+      "go wtime 1000 btime 1000 winc 10 binc 10 movestogo 10\n"
+      "go depth 1 wtime 1000 btime 1000\n"
+      "quit\n");
+  std::ostringstream time_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, time_script, time_output);
+  const std::string time_text = time_output.str();
+  check(contains(time_text, "info depth"), "timed go reports search info");
+  const auto time_moves = bestmoves(time_text);
+  check(time_moves.size() == 3, "three timed bestmove replies");
+  for (const std::string& move : time_moves) {
+    check(start.has_value() && is_legal_in(*start, move),
+          "timed bestmove is legal");
+  }
+
   std::istringstream recovery(
       "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
       "position startpos moves e2e5\n"

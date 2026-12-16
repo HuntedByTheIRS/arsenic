@@ -10,6 +10,7 @@
 #include "trioxide/movegen.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
+#include "trioxide/time.hpp"
 #include "trioxide/types.hpp"
 #include "trioxide/util.hpp"
 
@@ -114,27 +115,68 @@ bool setup_position(const std::vector<std::string_view>& fields,
   return true;
 }
 
-search::Limits parse_limits(const std::vector<std::string_view>& fields) {
-  search::Limits limits;
+struct GoLimits {
+  search::Limits search;
+  time::Clock clock;
+  bool has_depth = false;
+  bool has_nodes = false;
+};
+
+GoLimits parse_go(const std::vector<std::string_view>& fields,
+                  types::Color side_to_move) {
+  GoLimits result;
+  std::uint32_t wtime = 0;
+  std::uint32_t btime = 0;
+  std::uint32_t winc = 0;
+  std::uint32_t binc = 0;
+  std::uint32_t movestogo = 0;
+  std::uint32_t movetime = 0;
   std::size_t index = 1;
   while (index < fields.size()) {
-    if (fields[index] == "depth" && index + 1 < fields.size()) {
+    const std::string_view field = fields[index];
+    if (field == "depth" && index + 1 < fields.size()) {
       std::uint32_t depth = 0;
       if (util::parse_unsigned(fields[index + 1], 1, depth)) {
-        limits.max_depth = static_cast<types::Depth>(depth);
+        result.search.max_depth = static_cast<types::Depth>(depth);
+        result.has_depth = true;
       }
       index += 2;
-    } else if (fields[index] == "nodes" && index + 1 < fields.size()) {
+    } else if (field == "nodes" && index + 1 < fields.size()) {
       std::uint32_t nodes = 0;
       if (util::parse_unsigned(fields[index + 1], 1, nodes)) {
-        limits.max_nodes = nodes;
+        result.search.max_nodes = nodes;
+        result.has_nodes = true;
       }
+      index += 2;
+    } else if (field == "movetime" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 1, movetime);
+      index += 2;
+    } else if (field == "wtime" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 0, wtime);
+      index += 2;
+    } else if (field == "btime" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 0, btime);
+      index += 2;
+    } else if (field == "winc" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 0, winc);
+      index += 2;
+    } else if (field == "binc" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 0, binc);
+      index += 2;
+    } else if (field == "movestogo" && index + 1 < fields.size()) {
+      util::parse_unsigned(fields[index + 1], 1, movestogo);
       index += 2;
     } else {
       ++index;
     }
   }
-  return limits;
+  result.clock.move_time_ms = movetime;
+  if (movetime == 0 && (wtime > 0 || btime > 0)) {
+    result.clock.remaining_ms = side_to_move == types::Color::White ? wtime : btime;
+    result.clock.increment_ms = side_to_move == types::Color::White ? winc : binc;
+    result.clock.moves_to_go = static_cast<int>(movestogo);
+  }
+  return result;
 }
 
 std::string score_text(types::Score score) {
@@ -152,8 +194,17 @@ std::string score_text(types::Score score) {
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
                 std::ostream& output, search::EvalFunction eval) {
+  const GoLimits params = parse_go(fields, position.side_to_move());
+  search::Limits limits = params.search;
+  const std::int64_t time_ms = time::allocate(params.clock);
+  if (time_ms > 0) {
+    limits.max_time_ms = static_cast<std::uint64_t>(time_ms);
+    if (!params.has_depth && !params.has_nodes) {
+      limits.max_depth = 64;
+    }
+  }
   const auto result = search::search(
-      position, parse_limits(fields), eval,
+      position, limits, eval,
       [&output](const search::Info& info) {
         output << "info depth " << info.depth << ' ' << score_text(info.score)
                << " nodes " << info.nodes << " pv "
