@@ -1,6 +1,8 @@
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 #include <string_view>
+#include <thread>
 
 #include "trioxide/move.hpp"
 #include "trioxide/tt.hpp"
@@ -133,6 +135,53 @@ int main() {
     store(key_a, 4, 42, Bound::None, move_a);
     check(hashfull_permille() == 0 && !probe(key_a).found,
           "none bound is not stored");
+  }
+
+  {
+    set_hash_size(1);
+    clear();
+    constexpr int kThreads = 8;
+    constexpr int kIterations = 5000;
+    std::atomic<int> mismatches{0};
+    std::atomic<int> hits{0};
+    std::thread workers[kThreads];
+    for (int thread = 0; thread < kThreads; ++thread) {
+      workers[thread] = std::thread([thread, &mismatches, &hits]() {
+        const Key base = 0x1234567000000000ULL +
+                         static_cast<Key>(thread + 1) * 0x1000000ULL;
+        const Move move(Square::E2, Square::E4, PieceType::None,
+                        MoveFlags::DoublePush);
+        for (int i = 0; i < kIterations; ++i) {
+          const Key key = base + static_cast<Key>(i);
+          const Depth depth = static_cast<Depth>(i % 8 + 1);
+          const Score score = static_cast<Score>((i % 2000) - 1000);
+          const Bound bound = static_cast<Bound>(1 + (i % 3));
+          store(key, depth, score, bound, move);
+          const Probe hit = probe(key);
+          if (hit.found) {
+            hits.fetch_add(1, std::memory_order_relaxed);
+            if (hit.depth != depth || hit.score != score ||
+                hit.bound != bound || hit.best_move != move) {
+              mismatches.fetch_add(1, std::memory_order_relaxed);
+            }
+          }
+          const int other_thread = (thread + 1) % kThreads;
+          const Key other = 0x1234567000000000ULL +
+                            static_cast<Key>(other_thread + 1) * 0x1000000ULL +
+                            static_cast<Key>(i);
+          (void)probe(other);
+        }
+      });
+    }
+    for (std::thread& worker : workers) {
+      worker.join();
+    }
+    check(mismatches.load() == 0,
+          "concurrent probe returns the stored entry fields");
+    check(hits.load() > 0, "concurrent probe finds stored entries");
+    const std::uint64_t full = hashfull_permille();
+    check(full > 0 && full <= 1000,
+          "concurrent stores keep occupancy in range");
   }
 
   if (failures != 0) {

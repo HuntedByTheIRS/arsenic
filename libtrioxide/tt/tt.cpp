@@ -1,11 +1,12 @@
 #include "trioxide/tt.hpp"
 
 #include <algorithm>
-#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <new>
-#include <vector>
+#include <memory>
+#include <mutex>
+#include <thread>
 
 #include "trioxide/move.hpp"
 #include "trioxide/types.hpp"
@@ -80,10 +81,30 @@ Entry make_entry(Key key, std::int16_t depth, Score score, Bound bound,
 }
 
 struct Table {
-  std::vector<Entry> entries;
+  std::unique_ptr<Entry[]> entries;
+  std::unique_ptr<std::atomic_flag[]> locks;
+  std::size_t entries_count = 0;
   std::size_t buckets = 0;
-  std::size_t occupied = 0;
-  bool initialized = false;
+  std::atomic<std::uint64_t> occupied{0};
+  std::atomic<bool> initialized{false};
+  std::mutex init_mutex;
+};
+
+class BucketGuard {
+ public:
+  explicit BucketGuard(std::atomic_flag& flag) noexcept : flag_(&flag) {
+    while (flag_->test_and_set(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+  }
+
+  ~BucketGuard() { flag_->clear(std::memory_order_release); }
+
+  BucketGuard(const BucketGuard&) = delete;
+  BucketGuard& operator=(const BucketGuard&) = delete;
+
+ private:
+  std::atomic_flag* flag_;
 };
 
 Table& table() {
@@ -97,20 +118,43 @@ std::size_t entries_for_megabytes(std::size_t megabytes) noexcept {
   return count - (count % kBucketSize);
 }
 
-void ensure_allocated(Table& t) noexcept {
-  if (!t.initialized) {
-    t.initialized = true;
-    const std::size_t count = entries_for_megabytes(kDefaultSizeMb);
-    try {
-      t.entries.resize(count);
-      t.buckets = count / kBucketSize;
-      t.occupied = 0;
-    } catch (...) {
-      t.entries.clear();
-      t.buckets = 0;
-      t.occupied = 0;
+bool allocate_storage(Table& t, std::size_t count) noexcept {
+  try {
+    std::unique_ptr<Entry[]> entries = std::make_unique<Entry[]>(count);
+    const std::size_t buckets = count / kBucketSize;
+    std::unique_ptr<std::atomic_flag[]> locks;
+    if (buckets > 0) {
+      locks = std::make_unique<std::atomic_flag[]>(buckets);
+      for (std::size_t i = 0; i < buckets; ++i) {
+        locks[i].clear(std::memory_order_relaxed);
+      }
     }
+    t.entries = std::move(entries);
+    t.locks = std::move(locks);
+    t.entries_count = count;
+    t.buckets = buckets;
+    t.occupied.store(0, std::memory_order_relaxed);
+    return true;
+  } catch (...) {
+    t.entries.reset();
+    t.locks.reset();
+    t.entries_count = 0;
+    t.buckets = 0;
+    t.occupied.store(0, std::memory_order_relaxed);
+    return false;
   }
+}
+
+void ensure_allocated(Table& t) noexcept {
+  if (t.initialized.load(std::memory_order_acquire)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(t.init_mutex);
+  if (t.initialized.load(std::memory_order_relaxed)) {
+    return;
+  }
+  allocate_storage(t, entries_for_megabytes(kDefaultSizeMb));
+  t.initialized.store(true, std::memory_order_release);
 }
 
 int entry_value(const Entry& entry) noexcept {
@@ -120,7 +164,7 @@ int entry_value(const Entry& entry) noexcept {
   return static_cast<int>(entry.depth) * 4 + exact + has_move;
 }
 
-std::size_t bucket_of(Table& t, Key key) noexcept {
+std::size_t bucket_of(const Table& t, Key key) noexcept {
   const Key mixed = key * 0x9E3779B97F4A7C15ULL;
   const std::uint32_t high = static_cast<std::uint32_t>(mixed >> 32);
   return static_cast<std::size_t>(
@@ -131,34 +175,29 @@ std::size_t bucket_of(Table& t, Key key) noexcept {
 
 void set_hash_size(std::size_t megabytes) noexcept {
   Table& t = table();
-  t.initialized = true;
-  const std::size_t count = entries_for_megabytes(megabytes);
-  try {
-    std::vector<Entry> fresh(count);
-    t.entries.swap(fresh);
-    t.buckets = count / kBucketSize;
-    t.occupied = 0;
-  } catch (...) {
-    t.entries.clear();
-    t.buckets = 0;
-    t.occupied = 0;
-  }
+  std::lock_guard<std::mutex> lock(t.init_mutex);
+  allocate_storage(t, entries_for_megabytes(megabytes));
+  t.initialized.store(true, std::memory_order_release);
 }
 
 void clear() noexcept {
   Table& t = table();
-  std::fill(t.entries.begin(), t.entries.end(), Entry{});
-  t.occupied = 0;
+  std::lock_guard<std::mutex> lock(t.init_mutex);
+  if (t.entries != nullptr) {
+    std::fill_n(t.entries.get(), t.entries_count, Entry{});
+  }
+  t.occupied.store(0, std::memory_order_relaxed);
 }
 
 std::uint64_t hashfull_permille() noexcept {
   Table& t = table();
-  if (t.entries.empty() || t.occupied == 0) {
+  const std::uint64_t count = t.entries_count;
+  const std::uint64_t occupied = t.occupied.load(std::memory_order_relaxed);
+  if (count == 0 || occupied == 0) {
     return 0;
   }
-  return (static_cast<std::uint64_t>(t.occupied) * 1000ULL +
-          static_cast<std::uint64_t>(t.entries.size()) - 1ULL) /
-         static_cast<std::uint64_t>(t.entries.size());
+  const std::uint64_t permille = (occupied * 1000ULL + count - 1ULL) / count;
+  return std::min<std::uint64_t>(permille, 1000);
 }
 
 Probe probe(Key key) noexcept {
@@ -168,7 +207,9 @@ Probe probe(Key key) noexcept {
   if (t.buckets == 0) {
     return result;
   }
-  const std::size_t base = bucket_of(t, key) * kBucketSize;
+  const std::size_t bucket = bucket_of(t, key);
+  const std::size_t base = bucket * kBucketSize;
+  BucketGuard guard(t.locks[bucket]);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     const Entry& entry = t.entries[base + i];
     const Bound bound = unpack_bound(entry.move_bound);
@@ -194,7 +235,9 @@ void store(Key key, Depth depth, Score score, Bound bound,
   const std::int16_t stored_depth = static_cast<std::int16_t>(
       std::clamp(depth, static_cast<Depth>(-32768), static_cast<Depth>(32767)));
   const Entry candidate = make_entry(key, stored_depth, score, bound, best_move);
-  const std::size_t base = bucket_of(t, key) * kBucketSize;
+  const std::size_t bucket = bucket_of(t, key);
+  const std::size_t base = bucket * kBucketSize;
+  BucketGuard guard(t.locks[bucket]);
 
   std::size_t victim = base;
   int victim_value = entry_value(t.entries[base]);
@@ -202,7 +245,7 @@ void store(Key key, Depth depth, Score score, Bound bound,
     Entry& entry = t.entries[base + i];
     if (unpack_bound(entry.move_bound) == Bound::None) {
       entry = candidate;
-      ++t.occupied;
+      t.occupied.fetch_add(1, std::memory_order_relaxed);
       return;
     }
     if (entry.key == key) {

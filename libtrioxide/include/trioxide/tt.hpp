@@ -23,8 +23,9 @@ struct Probe {
   move::Move best_move;
 };
 
-// The table is a single module-level table. One search thread uses it at a
-// time. Sizes are in megabytes; zero disables storage.
+// The table is a single module-level table. Probes and stores are safe to call
+// from several threads at once. Resizing and clearing expect no active probes
+// or stores. Sizes are in megabytes; zero disables storage.
 void set_hash_size(std::size_t megabytes) noexcept;
 void clear() noexcept;
 std::uint64_t hashfull_permille() noexcept;
