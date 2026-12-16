@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.3.4 complete. Milestone 0.3 continues with 0.3.5.
+Current state: 0.3.5 complete. Milestone 0.3 continues with 0.3.6.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -45,4 +45,5 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 - 0.3.2 Search quality and speed: allocation-free search buffers, static exchange evaluation, countermove ordering, packed transposition table, tuned late move reductions, and 50-move and insufficient-material draws.
 - 0.3.3 Evaluation depth: pawn-safe mobility, rook files, knight outposts, king attack stacking, passed pawn king support, tempo tuning, and engine-specific weights.
 - 0.3.4 UCI and measurement: `go mate`, `bench`, `go searchmoves`, `go perft`, richer `info` lines, parallel match harness, confidence intervals, SPRT, random opening generator and suite, tactics checker, A/B helper, and CI workflow.
-- 0.3.5 Next: parallel search with a `Threads` option, further strength tuning, and release checks.
+- 0.3.5 Parallel search and tuning: thread-safe transposition table, Lazy SMP workers with a `Threads` option, faster bitboard, attack, and move generation paths, further evaluation tuning for Arsenic and Ratsbane, and extended legality and perft tests.
+- 0.3.6 Next: engine improvements inspired by modern engines, including staged move picking, ProbCut, singular extensions, history and correction tables, TT age and evaluation fields, soft time management, and SPSA-style tunables.

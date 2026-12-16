@@ -13,7 +13,7 @@ tests/              engine tests
 
 ## Status
 
-The engine speaks UCI through libtrioxide and searches with principal variation search, aspiration windows, a transposition table, null-move pruning, late move reductions and pruning, check extensions, static exchange ordering, and check and pin aware move generation. Its evaluation halves the placement weights and keeps leaner piece values, while boosting passed pawns and king attack pressure and using pawn-safe mobility for sharp, direct play. Clock values reserve 10 ms of move overhead, split remaining time over 20 moves, and credit the full increment.
+The engine speaks UCI through libtrioxide and searches with principal variation search, aspiration windows, a transposition table, null-move pruning, late move reductions and pruning, check extensions, static exchange ordering, and check and pin aware move generation. It supports Lazy SMP through the `Threads` option. Its evaluation keeps default placement and king-endgame tables, lean piece values, half-strength doubled and isolated pawn penalties, safe mobility, passed-pawn and pawn-threat terms, and heavier king attack weights for sharp, direct play. Clock values reserve 10 ms of move overhead, split remaining time over 20 moves, and credit the full increment.
 
 Search runs on a worker thread, so a GUI or match runner can send `stop` and `isready` while the engine is thinking and use `go infinite` for analysis.
 

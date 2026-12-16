@@ -2,6 +2,25 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.5
+
+Roadmap mini-goal 0.3.5: parallel search, faster move generation, and another round of engine tuning.
+
+Verification: all tests pass in debug, sanitizer, and thread sanitizer builds. Bench depth 8 with Hash 64 MB took 390 ms at Threads 1 and 191 ms at Threads 4. Perft startpos depth 5 ran at 340M NPS against 197M before (CPU-pinned median), and kiwipete depth 4 at 368M against 250M. Arsenic beat the 0.3.4 build by +16.3 Elo across 2404 games at depth 5. Ratsbane beat the 0.3.4 build by +50.7 Elo over 400 games at depth 5 and +66.8 Elo over 800 games at depth 6. Against Stockfish 19 at depth 5, Arsenic scored 67.5% over 400 games against depth 2 (+127 Elo) and 62.7% over 200 games against depth 3 (+91 Elo).
+
+### Added
+
+- Concurrent transposition table probes and stores with per-bucket spinlocks, atomic occupancy, and mutex-guarded lazy allocation, with a multithreaded stress test (`ff3a2cc`).
+- Lazy SMP search workers sharing the table, selected through `Limits.threads`, with variation in starting depth and quiet-move ordering, prompt stop handling, and a `Threads` UCI option advertised as spin 1 to 256 default 1 (`c9d1e48`, `3a669bf`).
+- Shared zero-default `pawn_storm_bonus` and `passed_pawn_blockade_penalty` evaluation terms with unit tests (`9f870fc`).
+- Legality tests for en passant checks, pins, castling, promotions, and double checks, plus a startpos depth 5 perft test using the 4,865,609 node count (`0d1676d`).
+
+### Changed
+
+- Bitboard `lsb` and `square_bb` branch removal, combined magic attack entries with inlined table lookups, and cached board state with bitboard pawn generation in movegen, giving about 1.4x to 1.7x faster perft (`d8b1c0e`, `6144ecd`, `cc5e710`).
+- Arsenic uses unscaled doubled and isolated pawn penalties and a larger bishop pair bonus after A/B matches (`2214745`).
+- Ratsbane restores default placement and king-endgame tables, safe-mobility and passed-pawn scale, and adds a half-strength pawn threat term; time management values stay unchanged (`0e5d37f`).
+
 ## 0.3.4
 
 Milestone 0.3 progress: incremental hashing, faster move generation, deeper search and evaluation, richer UCI, and measurement tooling.

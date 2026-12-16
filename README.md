@@ -6,7 +6,7 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.3.4-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.5-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -25,21 +25,23 @@ Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a
 
 ## Strength
 
-Against Stockfish 19 at fixed depth 5, Arsenic scored **67.5% (154 wins, 232 draws, 14 losses, +127 Elo)** in 400 games against Stockfish depth 2, and **59.2% (55 wins, 127 draws, 18 losses, +65 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **67.5% (159 wins, 222 draws, 19 losses, +127 Elo)** in 400 games against Stockfish depth 2, and **62.7% (64 wins, 123 draws, 13 losses, +91 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **76.5% (110 wins, 86 draws, 4 losses, +205 Elo)** over 200 games against Stockfish depth 2.
 
 ```
 tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --openings tools/openings_random.txt
 tools/match.py --a arsenic --b stockfish --games 200 --a-depth 5 --b-depth 3 --openings tools/openings_random.txt
+tools/match.py --a arsenic --b stockfish --games 200 --a-depth 7 --b-depth 2 --openings tools/openings_random.txt
 ```
 
-At depth 7 it scored 75.5% over 200 games against Stockfish depth 2. The same harness runs fixed depth, movetime, or full clock time controls between any two UCI engines, with parallel games, confidence intervals, SPRT, and PGN output.
+The same harness runs fixed depth, movetime, or full clock time controls between any two UCI engines, with parallel games, confidence intervals, SPRT, and PGN output.
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions, late move pruning, futility and reverse futility pruning, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
 - Move ordering with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
-- Packed 4-way transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, and tempo, with separate Arsenic and Ratsbane weights.
+- Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
+- Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table and per-thread search state.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, tempo, and optional pawn storm and passed pawn blockade terms, with separate Arsenic and Ratsbane weights.
 - Check and pin aware legal move generation, magic bitboard sliding attacks, precomputed leaper tables, incremental Zobrist hashing, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead.
@@ -72,6 +74,7 @@ Options advertised by both engines:
 | Option          | Type  | Default                     | Notes                                                       |
 | --------------- | ----- | --------------------------- | ----------------------------------------------------------- |
 | `Hash`          | spin  | 16                          | Transposition table size in MB, 1 to 4096                   |
+| `Threads`       | spin  | 1                           | Search threads, 1 to 256                                    |
 | `Move Overhead` | spin  | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
 | `Ponder`        | check | false                       | Pondering support                                           |
 
