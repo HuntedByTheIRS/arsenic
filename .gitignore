@@ -2,3 +2,6 @@
 /.omh/
 /tools/lichess-bot/
 /tools/lichess-config.yml
+
+__pycache__/
+*.pyc
