@@ -337,7 +337,8 @@ void run_perft(const position::Position& position, int depth,
   emit("nodes " + std::to_string(total));
 }
 
-void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval) {
+void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval,
+               int threads) {
   search::clear_tables();
   const auto start = std::chrono::steady_clock::now();
   std::uint64_t total_nodes = 0;
@@ -351,6 +352,7 @@ void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval) {
     const auto position_start = std::chrono::steady_clock::now();
     search::Limits limits;
     limits.max_depth = static_cast<types::Depth>(depth);
+    limits.threads = threads;
     const auto result = search::search(*parsed, limits, eval);
     const auto position_end = std::chrono::steady_clock::now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -382,7 +384,7 @@ void run_search(const position::Position& position,
                 time::Values time_values,
                 const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
-                const std::atomic<bool>& ponderhit_requested) {
+                const std::atomic<bool>& ponderhit_requested, int threads) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
   limits.stop_flag = &stop_requested;
@@ -390,6 +392,7 @@ void run_search(const position::Position& position,
     limits.ponderhit_flag = &ponderhit_requested;
   }
   limits.history_keys = history;
+  limits.threads = threads;
   for (std::size_t index = 1; index < fields.size(); ++index) {
     if (fields[index] != "searchmoves") {
       continue;
@@ -432,6 +435,7 @@ void run_search(const position::Position& position,
 
 struct Options {
   std::size_t hash_mb = 16;
+  int threads = 1;
   int move_overhead_ms = 0;
   bool move_overhead_set = false;
   bool ponder = false;
@@ -462,6 +466,14 @@ bool apply_setoption(const std::vector<std::string_view>& fields,
     }
     options.hash_mb = megabytes;
     return true;
+  }
+  if (name == "threads") {
+    std::uint32_t threads = 0;
+    if (!util::parse_unsigned(value, 1, threads) || threads > 256) {
+      return false;
+    }
+    options.threads = static_cast<int>(threads);
+    return false;
   }
   if (name == "move overhead") {
     std::uint32_t milliseconds = 0;
@@ -582,6 +594,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
            std::string(info.version));
       emit("id author " + std::string(info.author));
       emit("option name Hash type spin default 16 min 1 max 4096");
+      emit("option name Threads type spin default 1 min 1 max 256");
       emit("option name Move Overhead type spin default " +
            std::to_string(default_overhead) + " min 0 max 5000");
       emit("option name Ponder type check default false");
@@ -620,7 +633,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
           depth = kMaxBenchDepth;
         }
       }
-      run_bench(static_cast<int>(depth), emit, eval);
+      run_bench(static_cast<int>(depth), emit, eval, options.threads);
     } else if (command == "go") {
       settle_search();
       if (fields.size() >= 2 && fields[1] == "perft") {
@@ -649,10 +662,11 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       }
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
                             search_position, search_history, go_line, eval,
-                            time_values]() {
+                            time_values, search_threads = options.threads]() {
         const auto go_fields = util::split_fields(go_line);
         run_search(search_position, go_fields, emit, eval, time_values,
-                   search_history, stop_requested, ponderhit_requested);
+                   search_history, stop_requested, ponderhit_requested,
+                   search_threads);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);

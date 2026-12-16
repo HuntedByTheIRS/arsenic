@@ -173,6 +173,8 @@ int main() {
   check(contains(text, "id author tester"), "uci id author");
   check(contains(text, "option name Hash type spin default 16 min 1 max 4096"),
         "advertises Hash option");
+  check(contains(text, "option name Threads type spin default 1 min 1 max 256"),
+        "advertises Threads option");
   check(contains(
             text,
             "option name Move Overhead type spin default 30 min 0 max 5000"),
@@ -390,6 +392,29 @@ int main() {
   check(options_moves.size() == 1 && start.has_value() &&
             is_legal_in(*start, options_moves[0]),
         "malformed setoption and unknown commands are ignored safely");
+
+  std::istringstream threads_script(
+      "uci\n"
+      "setoption name Threads value 4\n"
+      "position startpos\n"
+      "go depth 2\n"
+      "setoption name Threads value 0\n"
+      "setoption name Threads value 999\n"
+      "setoption name threads value 2\n"
+      "go depth 2\n"
+      "quit\n");
+  std::ostringstream threads_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, threads_script,
+      threads_output);
+  const std::string threads_text = threads_output.str();
+  check(contains(threads_text,
+                 "option name Threads type spin default 1 min 1 max 256"),
+        "threads script advertises Threads");
+  const auto threads_moves = bestmoves(threads_text);
+  check(threads_moves.size() == 2 && start.has_value() &&
+            is_legal_in(*start, threads_moves[0]) &&
+            is_legal_in(*start, threads_moves[1]),
+        "threads option accepts valid values and ignores invalid ones");
 
   std::istringstream mate_script(
       "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
