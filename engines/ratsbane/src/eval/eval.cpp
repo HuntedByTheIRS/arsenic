@@ -44,6 +44,13 @@ Parameters make_parameters() noexcept {
   for (auto& weight : parameters.king_attack_weight) {
     scale_tapered(weight, 3, 2);
   }
+  // Keep the positional terms light to match the flattened placement weights.
+  scale_tapered(parameters.rook_open_file_bonus, 1, 4);
+  scale_tapered(parameters.rook_semi_open_file_bonus, 1, 4);
+  scale_tapered(parameters.rook_seventh_rank_bonus, 1, 4);
+  scale_tapered(parameters.knight_outpost_bonus, 1, 4);
+  scale_tapered(parameters.king_attack_stack_bonus, 1, 4);
+  scale_tapered(parameters.passed_pawn_king_bonus, 1, 4);
   return parameters;
 }
 

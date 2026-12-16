@@ -43,6 +43,12 @@ Parameters make_parameters() noexcept {
   for (auto& weight : parameters.king_attack_weight) {
     scale_tapered(weight, 5, 4);
   }
+  scale_tapered(parameters.rook_open_file_bonus, 3, 2);
+  scale_tapered(parameters.rook_semi_open_file_bonus, 3, 2);
+  scale_tapered(parameters.king_attack_stack_bonus, 5, 4);
+  // Long games scored better without the seventh-rank bonus, so Arsenic leaves
+  // it off and rewards open files instead.
+  parameters.rook_seventh_rank_bonus = {};
   return parameters;
 }
 
