@@ -9,6 +9,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Cooperative stop flag in `search::Limits` so a search can be interrupted between nodes and still return a legal move, with a test (`5303b3e`).
 - Asynchronous UCI search that keeps reading input while thinking, answers `isready` during a search, handles `go infinite`, and stops promptly on `stop` with a legal `bestmove`, with tests (`69feeab`).
 - `tools/lichess.sh` downloads lichess-bot, builds the chosen engine if needed, writes a private config from `LICHESS_API_KEY`, and runs the bot (`fce9ae0`).
+- `tools/lichess.sh --setup-bot` checks the token's Lichess account, asks for confirmation, and upgrades it to a bot account through the Lichess API (`5b818e1`).
 
 ## 0.1.7
 

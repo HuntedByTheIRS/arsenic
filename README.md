@@ -32,11 +32,12 @@ Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`. `EXTRA_C
 
 ## Lichess bot
 
-`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the engine release binary if it is missing, writes `tools/lichess-config.yml` from the `LICHESS_API_KEY` environment variable, and starts the bot. The generated config and the downloaded repository stay out of git.
+`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the engine release binary if it is missing, writes `tools/lichess-config.yml` from the `LICHESS_API_KEY` environment variable, and starts the bot. `--setup-bot` checks the token's account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and the downloaded repository stay out of git.
 
 ```bash
 export LICHESS_API_KEY=...
 tools/lichess.sh              # Arsenic (default)
 tools/lichess.sh ratsbane     # run Ratsbane instead
 tools/lichess.sh --setup      # prepare files and config without connecting
+tools/lichess.sh --setup-bot  # upgrade the account to a bot account, with confirmation
 ```
