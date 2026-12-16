@@ -572,10 +572,28 @@ Score mobility_score(const position::Position& position, Color color,
   Score total = 0;
   const Bitboard occupied = position.occupancy();
   const Bitboard own_occupied = position.occupancy(color);
+  bool need_safe = false;
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    if (blend(parameters.safe_mobility[index], phase) != 0) {
+      need_safe = true;
+      break;
+    }
+  }
+  Bitboard enemy_pawn_attacks = 0;
+  if (need_safe) {
+    Bitboard enemy_pawns =
+        position.pieces(types::opposite(color), PieceType::Pawn);
+    while (enemy_pawns != 0) {
+      const Square square = bitboard::pop_lsb(enemy_pawns);
+      enemy_pawn_attacks |= attack::pawn_attacks(types::opposite(color), square);
+    }
+  }
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
     const Score weight = blend(parameters.mobility[index], phase);
-    if (weight == 0) {
+    const Score safe_weight = blend(parameters.safe_mobility[index], phase);
+    if (weight == 0 && safe_weight == 0) {
       continue;
     }
     const auto type = static_cast<PieceType>(index);
@@ -583,8 +601,15 @@ Score mobility_score(const position::Position& position, Color color,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks = attack::attacks_from(type, color, square, occupied);
-      const int moves = bitboard::popcount(attacks & ~own_occupied);
-      total += weight * moves;
+      const Bitboard moves = attacks & ~own_occupied;
+      if (weight != 0) {
+        total += weight * static_cast<Score>(bitboard::popcount(moves));
+      }
+      if (safe_weight != 0) {
+        total += safe_weight *
+                 static_cast<Score>(
+                     bitboard::popcount(moves & ~enemy_pawn_attacks));
+      }
     }
   }
   return total;

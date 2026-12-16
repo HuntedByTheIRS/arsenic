@@ -171,6 +171,15 @@ int main() {
   check(score_of("n3k3/8/8/8/4N3/8/8/4K3 w - - 0 1", mobility) == 30,
         "knight mobility scores the difference");
 
+  evaluation::Parameters safe_mobility;
+  safe_mobility.safe_mobility[static_cast<int>(PieceType::Knight)] = {5, 5};
+  check(score_of("4k3/4p3/8/8/4N3/8/8/4K3 w - - 0 1", safe_mobility) == 30,
+        "safe mobility ignores squares attacked by enemy pawns");
+  check(score_of("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1", safe_mobility) == 40,
+        "safe mobility counts all moves without enemy pawn pressure");
+  check(score_of("4k3/8/8/4n3/8/8/4P3/4K3 b - - 0 1", safe_mobility) == 30,
+        "safe mobility is symmetric");
+
   evaluation::Parameters shield;
   shield.pawn_shield_bonus = {10, 10};
   check(score_of("4k3/8/8/8/8/8/3PPP2/4K3 w - - 0 1", shield) == 30,

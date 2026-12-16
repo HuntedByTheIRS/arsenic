@@ -34,6 +34,8 @@ struct Parameters {
   std::array<TaperedValue, 8> passed_pawn_bonus{};
 
   std::array<TaperedValue, 6> mobility{};
+  // Mobility counted only on squares not attacked by an enemy pawn.
+  std::array<TaperedValue, 6> safe_mobility{};
   TaperedValue pawn_shield_bonus{};
   std::array<TaperedValue, 6> king_attack_weight{};
 
