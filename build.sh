@@ -11,6 +11,7 @@ EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:-}"
 EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
 
 source "$ROOT/buildstd/jobs.sh"
+source "$ROOT/buildstd/pgo.sh"
 
 use_sanitizers=0
 use_native=0
@@ -23,6 +24,9 @@ for arg in "$@"; do
   if jobs_parse_flag "$arg"; then
     continue
   fi
+  if pgo_parse_flag "$arg"; then
+    continue
+  fi
   case "$arg" in
     --release) MODE="release" ;;
     --sanitizers) use_sanitizers=1 ;;
@@ -32,7 +36,7 @@ for arg in "$@"; do
     clean) do_clean=1 ;;
     ratsbane|arsenic) targets+=("$arg") ;;
     *)
-      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--check] [test] [arsenic|ratsbane] [-jN|--jobs=N] [clean]" >&2
+      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--pgo] [--check] [test] [arsenic|ratsbane] [-jN|--jobs=N] [clean]" >&2
       echo "unknown argument: $arg" >&2
       exit 2
       ;;
@@ -49,23 +53,28 @@ case "$MODE" in
   release) mode_flags="-O3 -DNDEBUG" ;;
 esac
 
-feature_flags=""
+base_feature_flags=""
 if [[ $use_sanitizers -eq 1 ]]; then
-  feature_flags="$feature_flags -fsanitize=address,undefined -fno-omit-frame-pointer"
+  base_feature_flags="$base_feature_flags -fsanitize=address,undefined -fno-omit-frame-pointer"
 fi
 if [[ $use_native -eq 1 ]]; then
-  feature_flags="$feature_flags -march=native"
+  base_feature_flags="$base_feature_flags -march=native"
 fi
+feature_flags="$base_feature_flags"
 
-CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags -DTRIOXIDE_VERSION=\\\"$VERSION\\\" $EXTRA_CXXFLAGS"
-LDFLAGS="$feature_flags $EXTRA_LDFLAGS"
+export ROOT BUILD_DIR MODE CXX EXTRA_CXXFLAGS EXTRA_LDFLAGS
 
-export ROOT BUILD_DIR MODE CXX CXXFLAGS LDFLAGS EXTRA_CXXFLAGS EXTRA_LDFLAGS
+refresh_flags() {
+  CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags -DTRIOXIDE_VERSION=\\\\\\\"$VERSION\\\\\\\" $EXTRA_CXXFLAGS"
+  LDFLAGS="$feature_flags $EXTRA_LDFLAGS"
+  export CXXFLAGS LDFLAGS
+}
 
 mkdir -p "$BUILD_DIR"
 ninja_file="$BUILD_DIR/build.ninja"
 
-cat > "$ninja_file" <<EOF
+write_ninja() {
+  cat > "$ninja_file" <<EOF
 cxx = $CXX
 cxxflags = $CXXFLAGS
 ldflags = $LDFLAGS
@@ -95,18 +104,17 @@ rule run
 
 EOF
 
-"$ROOT/libtrioxide/sub-build.sh" >> "$ninja_file"
-"$ROOT/engines/sub-build.sh" >> "$ninja_file"
+  "$ROOT/libtrioxide/sub-build.sh" >> "$ninja_file"
+  "$ROOT/engines/sub-build.sh" >> "$ninja_file"
 
-cat >> "$ninja_file" <<EOF
+  cat >> "$ninja_file" <<EOF
 
 build all: phony libtrioxide arsenic ratsbane
 build tests: phony libtrioxide-test engines-test
 build syntax-check: phony libtrioxide-syntax-check engines-syntax-check
 default all
 EOF
-
-ninja -C "$BUILD_DIR" -f build.ninja -t compdb cxx > "$BUILD_DIR/compile_commands.json"
+}
 
 ninja_args=()
 jobs_add_ninja_arg ninja_args
@@ -122,5 +130,27 @@ fi
 if [[ ${#ninja_args[@]} -eq 0 ]]; then
   ninja_args+=("all")
 fi
+
+if [[ $use_pgo -eq 1 && $check_only -eq 0 ]]; then
+  pgo_prepare "$BUILD_DIR"
+  feature_flags="$base_feature_flags $(pgo_generate_flags)"
+  refresh_flags
+  write_ninja
+
+  stage1_args=()
+  jobs_add_ninja_arg stage1_args
+  stage1_args+=("all")
+  ninja -C "$BUILD_DIR" -f build.ninja "${stage1_args[@]}"
+  pgo_train "$BUILD_DIR/arsenic/arsenic"
+
+  feature_flags="$base_feature_flags $(pgo_use_flags)"
+  refresh_flags
+  write_ninja
+else
+  refresh_flags
+  write_ninja
+fi
+
+ninja -C "$BUILD_DIR" -f build.ninja -t compdb cxx > "$BUILD_DIR/compile_commands.json"
 
 exec ninja -C "$BUILD_DIR" -f build.ninja "${ninja_args[@]}"
