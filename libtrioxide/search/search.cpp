@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <thread>
-#include <unordered_set>
 #include <vector>
 
 #include "trioxide/attack.hpp"
@@ -43,9 +42,10 @@ constexpr int kLmrMaxMove = 64;
 constexpr int kMoveBufferCapacity = 256;
 constexpr int kTtMoveScore = 1000000;
 constexpr int kWinningCaptureScore = 600000;
-constexpr int kLosingCaptureScore = 400000;
+constexpr int kLosingCaptureScore = -kHistoryLimit;
 constexpr int kLosingCaptureLimit = 500000;
 constexpr int kKillerScore = 300000;
+constexpr int kCounterMoveScore = 280000;
 
 struct ScoredMove {
   move::Move move;
@@ -364,6 +364,18 @@ class Searcher {
       move_buffers_[ply].reserve(kMoveBufferCapacity);
       scored_buffers_[ply].reserve(kMoveBufferCapacity);
     }
+    std::sort(history_keys_.begin(), history_keys_.end());
+    history_keys_.erase(std::unique(history_keys_.begin(), history_keys_.end()),
+                        history_keys_.end());
+    for (const types::Key history_key : history_keys_) {
+      const std::uint64_t mixed = mix_key(history_key);
+      const std::size_t first = static_cast<std::size_t>(mixed) &
+                                (kHistoryFilterBits - 1);
+      const std::size_t second = static_cast<std::size_t>(mixed >> 32) &
+                                 (kHistoryFilterBits - 1);
+      history_filter_[first / 64] |= std::uint64_t{1} << (first % 64);
+      history_filter_[second / 64] |= std::uint64_t{1} << (second % 64);
+    }
   }
 
   std::uint64_t elapsed_ms() const noexcept {
@@ -460,6 +472,7 @@ class Searcher {
       const move::Move move = ordered[index].move;
       position::Position next = position;
       next.apply_move(move);
+      move_stack_[0] = move;
       Score score = 0;
       if (move_index == 0) {
         score = -negamax(next, depth - 1, -beta, -alpha, 1, true);
@@ -524,6 +537,36 @@ class Searcher {
   }
 
  private:
+  static constexpr std::size_t kHistoryFilterBits = 4096;
+
+  static std::uint64_t mix_key(types::Key key) noexcept {
+    std::uint64_t mixed = key * 0x9E3779B97F4A7C15ULL;
+    mixed ^= mixed >> 29;
+    return mixed;
+  }
+
+  // A Bloom filter rejects nearly every non-history key before the binary
+  // search, which keeps the per-node repetition check off the slow path.
+  bool is_history_key(types::Key key) const noexcept {
+    if (history_keys_.empty()) {
+      return false;
+    }
+    const std::uint64_t mixed = mix_key(key);
+    const std::size_t first =
+        static_cast<std::size_t>(mixed) & (kHistoryFilterBits - 1);
+    if ((history_filter_[first / 64] & (std::uint64_t{1} << (first % 64))) ==
+        0) {
+      return false;
+    }
+    const std::size_t second =
+        static_cast<std::size_t>(mixed >> 32) & (kHistoryFilterBits - 1);
+    if ((history_filter_[second / 64] &
+         (std::uint64_t{1} << (second % 64))) == 0) {
+      return false;
+    }
+    return std::binary_search(history_keys_.begin(), history_keys_.end(), key);
+  }
+
   void count_node() noexcept {
     ++nodes_;
     refresh_ponder_state();
@@ -577,6 +620,19 @@ class Searcher {
         return {move, kKillerScore - 10000};
       }
     }
+    if (ply > 0 && ply < kMaxPly) {
+      const move::Move previous = move_stack_[static_cast<std::size_t>(ply - 1)];
+      if (!previous.is_null()) {
+        const move::Move counter =
+            counter_moves_[static_cast<std::size_t>(
+                               color_index(position.side_to_move()))]
+                          [static_cast<unsigned>(previous.from())]
+                          [static_cast<unsigned>(previous.to())];
+        if (move == counter) {
+          return {move, kCounterMoveScore};
+        }
+      }
+    }
     const int history =
         history_[color_index(position.side_to_move())]
                 [static_cast<unsigned>(move.from())]
@@ -622,6 +678,15 @@ class Searcher {
     value += depth * depth;
     if (value > kHistoryLimit) {
       value = kHistoryLimit;
+    }
+    if (ply > 0) {
+      const move::Move previous =
+          move_stack_[static_cast<std::size_t>(ply - 1)];
+      if (!previous.is_null()) {
+        counter_moves_[static_cast<std::size_t>(color_index(color))]
+                      [static_cast<unsigned>(previous.from())]
+                      [static_cast<unsigned>(previous.to())] = move;
+      }
     }
   }
 
@@ -785,16 +850,13 @@ class Searcher {
         return 0;
       }
     }
-    if (history_keys_.contains(key)) {
+    if (is_history_key(key)) {
       return 0;
     }
     path_keys_[static_cast<std::size_t>(ply)] = key;
     const bool pv_node = (beta - alpha) > 1;
-    tt::Probe entry;
-    if (depth >= 2) {
-      entry = tt::probe(key);
-    }
-    if (entry.found && !pv_node) {
+    const tt::Probe entry = tt::probe(key);
+    if (entry.found) {
       const Score tt_score = score_from_tt(entry.score, ply);
       if (entry.depth >= depth) {
         if (entry.bound == tt::Bound::Exact) {
@@ -834,6 +896,7 @@ class Searcher {
       const Score eval_score = ensure_static_eval();
       if (eval_score >= beta) {
         const Depth reduction = 2 + (depth >= 6 ? 1 : 0);
+        move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
         position::Position null_position = position;
         null_position.set_side_to_move(types::opposite(position.side_to_move()));
         null_position.set_ep_square(Square::None);
@@ -927,6 +990,7 @@ class Searcher {
         }
       }
       const Depth child_depth = base_child_depth - reduction;
+      move_stack_[static_cast<std::size_t>(ply)] = move;
       Score score = 0;
       if (move_index == 0) {
         score = -negamax(next, base_child_depth, -beta, -alpha, ply + 1, true);
@@ -986,6 +1050,8 @@ class Searcher {
   std::array<std::array<move::Move, 2>, static_cast<std::size_t>(kMaxPly)>
       killers_{};
   std::array<std::array<std::array<int, 64>, 64>, 2> history_{};
+  std::array<std::array<std::array<move::Move, 64>, 64>, 2> counter_moves_{};
+  std::array<move::Move, static_cast<std::size_t>(kMaxPly)> move_stack_{};
   std::array<std::array<move::Move, static_cast<std::size_t>(kMaxPly)>,
              static_cast<std::size_t>(kMaxPly)>
       pv_{};
@@ -995,7 +1061,8 @@ class Searcher {
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
       scored_buffers_;
   const std::vector<move::Move>& search_moves_;
-  std::unordered_set<types::Key> history_keys_;
+  std::vector<types::Key> history_keys_;
+  std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
 };
 

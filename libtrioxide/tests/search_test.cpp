@@ -343,6 +343,34 @@ int main() {
   }
 
   {
+    clear_tables();
+    const Position position =
+        must_parse("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    const Move repeat =
+        Move(Square::D1, Square::D2, PieceType::None, MoveFlags::None);
+    Position after = position;
+    after.apply_move(repeat);
+    std::vector<Key> history;
+    history.reserve(301);
+    const Key base_key = position.key() ^ 0x5555555555555555ULL;
+    for (Key i = 0; i < 300; ++i) {
+      history.push_back(base_key + i * 0x9E3779B97F4A7C15ULL);
+    }
+    Limits limits{.max_depth = 2};
+    limits.search_moves = {repeat};
+    limits.history_keys = history;
+    const auto fresh = search(position, limits);
+    check(fresh.score > 0,
+          "unrelated history keys do not trigger repetition");
+    history.push_back(trioxide::zobrist::compute_key(after));
+    limits.history_keys = history;
+    const auto drawn = search(position, limits);
+    check(drawn.best_move == repeat,
+          "repeated position with long history is still legal");
+    check(drawn.score == 0, "long history repetition is detected as a draw");
+  }
+
+  {
     const Position quiet = must_parse("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
     check(evaluate_exchange(
               quiet, Move(Square::E2, Square::E3, PieceType::None,
