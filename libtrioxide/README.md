@@ -21,9 +21,9 @@ Current headers:
 - `include/trioxide/movegen.hpp`: `generate_pseudo_legal` and `generate_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
 - `include/trioxide/perft.hpp`: `perft` node counter (namespace `trioxide::perft`).
 - `include/trioxide/evaluation.hpp`: `Parameters` for piece values and piece-square tables, `make_table_from_view`, `default_parameters`, and `evaluate` returning a side to move score from material and placement terms (namespace `trioxide::evaluation`).
-- `include/trioxide/search.hpp`: `EvalFunction`, `Limits` with depth, node, and time limits, `Info`, `Result`, and iterative deepening alpha-beta search with quiescence (namespace `trioxide::search`).
+- `include/trioxide/search.hpp`: `EvalFunction`, `Limits` with depth, node, time, and stop flag limits, `Info`, `Result`, and iterative deepening alpha-beta search with quiescence (namespace `trioxide::search`).
 - `include/trioxide/time.hpp`: `Clock`, `Values`, and `allocate` for move-time budgets from remaining time, increment, moves to go, or fixed move time (namespace `trioxide::time`).
-- `include/trioxide/uci.hpp`: `EngineInfo`, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits for `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, and `movestogo`, taking an `EvalFunction` so engines supply their evaluation (namespace `trioxide::uci`).
+- `include/trioxide/uci.hpp`: `EngineInfo`, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits for `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `infinite`, running search on a worker thread so `stop` and `isready` are handled during a search, taking an `EvalFunction` so engines supply their evaluation (namespace `trioxide::uci`).
 - `include/trioxide/zobrist.hpp`: piece, castling, en passant, and side keys plus `compute_key` (namespace `trioxide::zobrist`).
 - `include/trioxide/util.hpp`: `split_fields` and `parse_unsigned` (namespace `trioxide::util`).
 - `include/trioxide/version.hpp`: library name and version (namespace `trioxide::util`).

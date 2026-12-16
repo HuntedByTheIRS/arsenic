@@ -17,7 +17,7 @@ tests/              engine tests
 
 ## Status
 
-The engine speaks UCI through libtrioxide and replies to `go` with a searched move using iterative deepening alpha-beta search and quiescence. Its evaluation module supplies Ratsbane values: leaner piece values and flatter piece-square tables. Basic clock handling uses the shared time allocator with `movetime` and `wtime`/`btime`/`movestogo` budgets. The dedicated time, attack, and sacrifice modules will be added next.
+The engine speaks UCI through libtrioxide and replies to `go` with a searched move using iterative deepening alpha-beta search and quiescence. Its evaluation module supplies Ratsbane values: leaner piece values and flatter piece-square tables. Basic clock handling uses the shared time allocator with `movetime` and `wtime`/`btime`/`movestogo` budgets. Search runs on a worker thread, so a GUI or match runner can send `stop` and `isready` while the engine is thinking and use `go infinite` for analysis. The dedicated time, attack, and sacrifice modules will be added next.
 
 ## Build and run
 

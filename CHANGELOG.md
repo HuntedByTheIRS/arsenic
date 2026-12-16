@@ -2,7 +2,14 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.7)
+## Unreleased (0.1.8)
+
+### Added
+
+- Cooperative stop flag in `search::Limits` so a search can be interrupted between nodes and still return a legal move, with a test (`5303b3e`).
+- Asynchronous UCI search that keeps reading input while thinking, answers `isready` during a search, handles `go infinite`, and stops promptly on `stop` with a legal `bestmove`, with tests (`69feeab`).
+
+## 0.1.7
 
 ### Added
 
