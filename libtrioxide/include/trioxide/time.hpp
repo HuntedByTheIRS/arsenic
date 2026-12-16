@@ -15,6 +15,7 @@ struct Values {
   int default_moves = 30;
   int increment_percent = 75;
   std::int64_t safety_margin_ms = 50;
+  std::int64_t move_overhead_ms = 0;
 };
 
 constexpr Values kDefaultValues{};

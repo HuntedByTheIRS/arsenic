@@ -9,6 +9,7 @@
 #include "trioxide/move.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
+#include "trioxide/time.hpp"
 
 namespace trioxide::uci {
 
@@ -16,6 +17,7 @@ struct EngineInfo {
   std::string_view name;
   std::string_view author;
   std::string_view version;
+  time::Values time_values{};
 };
 
 std::string move_to_uci(const move::Move& move);

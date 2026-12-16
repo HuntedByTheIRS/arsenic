@@ -60,6 +60,72 @@ int main() {
     values.default_moves = 10;
     check(allocate(clock, values) == 300, "custom values change allocation");
   }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    Values stable;
+    stable.default_moves = 30;
+    Values aggressive;
+    aggressive.default_moves = 20;
+    check(allocate(clock, stable) == 100,
+          "stable engine values keep default pacing");
+    check(allocate(clock, aggressive) == 150,
+          "aggressive engine values spend more per move");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.moves_to_go = 30;
+    clock.increment_ms = 100;
+    Values aggressive;
+    aggressive.increment_percent = 100;
+    check(allocate(clock, aggressive) == 200,
+          "aggressive engine values use full increment");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 30;
+    clock.moves_to_go = 1;
+    Values values;
+    values.safety_margin_ms = 20;
+    check(allocate(clock, values) == 10,
+          "smaller safety margin leaves more time");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    Values values;
+    values.move_overhead_ms = 30;
+    check(allocate(clock, values) == 99,
+          "move overhead is subtracted from remaining time");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.move_time_ms = 200;
+    Values values;
+    values.move_overhead_ms = 30;
+    check(allocate(clock, values) == 170,
+          "move overhead is subtracted from movetime");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 20;
+    clock.moves_to_go = 1;
+    Values values;
+    values.move_overhead_ms = 30;
+    const std::int64_t budget = allocate(clock, values);
+    check(budget == 1, "overhead larger than clock clamps to one millisecond");
+    check(budget > 0, "overhead never returns non-positive time for a clock");
+  }
+  {
+    Clock clock;
+    clock.move_time_ms = 10;
+    Values values;
+    values.move_overhead_ms = 30;
+    check(allocate(clock, values) == 1,
+          "overhead larger than movetime clamps to one millisecond");
+  }
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
