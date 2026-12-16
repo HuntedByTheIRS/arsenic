@@ -31,6 +31,11 @@ for engine_dir in "$engines_root"/*/; do
   printf '  extraflags =\n'
   printf 'build %s: phony %s\n' "$name" "$bin"
 
+  engine_test_objs=()
+  for obj in "${objs[@]}"; do
+    [[ "$obj" == "$obj_dir/src/main.o" ]] || engine_test_objs+=("$obj")
+  done
+
   if [[ -d "$engine_dir/tests" ]]; then
     while IFS= read -r -d '' src; do
       tname="$(basename "$src" .cpp)"
@@ -42,7 +47,7 @@ for engine_dir in "$engines_root"/*/; do
       printf '  extraflags = -D%s -I%s -I%s\n' "$define" "$engine_dir/src" "$engine_dir/include"
       printf 'build %s: cxxcheck %s\n' "$tchk" "$src"
       printf '  extraflags = -D%s -I%s -I%s\n' "$define" "$engine_dir/src" "$engine_dir/include"
-      printf 'build %s: link %s %s\n' "$tbin" "$tobj" "$BUILD_DIR/libtrioxide/libtrioxide.a"
+      printf 'build %s: link %s %s %s\n' "$tbin" "$tobj" "${engine_test_objs[*]}" "$BUILD_DIR/libtrioxide/libtrioxide.a"
       printf '  extraflags =\n'
       printf 'build run-%s-%s: run %s\n' "$name" "$tname" "$tbin"
       engine_test_deps+=("run-$name-$tname")
