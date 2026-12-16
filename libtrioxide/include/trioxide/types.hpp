@@ -36,6 +36,30 @@ enum class Square : std::uint8_t {
   None = 64,
 };
 
+enum class Piece : std::uint8_t {
+  None = 0,
+  WhitePawn,
+  WhiteKnight,
+  WhiteBishop,
+  WhiteRook,
+  WhiteQueen,
+  WhiteKing,
+  BlackPawn,
+  BlackKnight,
+  BlackBishop,
+  BlackRook,
+  BlackQueen,
+  BlackKing,
+};
+
+enum class CastlingRight : std::uint8_t {
+  None = 0,
+  WhiteKingSide = 1 << 0,
+  WhiteQueenSide = 1 << 1,
+  BlackKingSide = 1 << 2,
+  BlackQueenSide = 1 << 3,
+};
+
 constexpr int file_of(Square sq) noexcept {
   return static_cast<int>(sq) & 7;
 }
@@ -50,6 +74,44 @@ constexpr Square make_square(int file, int rank) noexcept {
 
 constexpr Color opposite(Color color) noexcept {
   return color == Color::White ? Color::Black : Color::White;
+}
+
+constexpr Color color_of(Piece piece) noexcept {
+  if (piece == Piece::None) {
+    return Color::White;
+  }
+  return static_cast<std::uint8_t>(piece) <= static_cast<std::uint8_t>(Piece::WhiteKing)
+             ? Color::White
+             : Color::Black;
+}
+
+constexpr PieceType type_of(Piece piece) noexcept {
+  if (piece == Piece::None) {
+    return PieceType::None;
+  }
+  const auto value = static_cast<std::uint8_t>(piece);
+  const auto offset = value <= static_cast<std::uint8_t>(Piece::WhiteKing) ? value - 1 : value - 7;
+  return static_cast<PieceType>(offset);
+}
+
+constexpr Piece make_piece(Color color, PieceType type) noexcept {
+  if (type == PieceType::None) {
+    return Piece::None;
+  }
+  const int base = color == Color::White ? 1 : 7;
+  return static_cast<Piece>(base + static_cast<int>(type));
+}
+
+constexpr CastlingRight operator|(CastlingRight a, CastlingRight b) noexcept {
+  return static_cast<CastlingRight>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+}
+
+constexpr CastlingRight operator&(CastlingRight a, CastlingRight b) noexcept {
+  return static_cast<CastlingRight>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
+}
+
+constexpr bool has_castling(CastlingRight rights, CastlingRight right) noexcept {
+  return (static_cast<std::uint8_t>(rights) & static_cast<std::uint8_t>(right)) != 0;
 }
 
 }  // namespace trioxide
