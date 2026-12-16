@@ -17,11 +17,11 @@ std::uint64_t count_nodes(position::Position& position, int depth,
   if (depth == 0) {
     return 1;
   }
+  if (depth == 1) {
+    return movegen::count_legal(position);
+  }
   std::vector<Move>& moves = move_stack[static_cast<std::size_t>(depth)];
   movegen::generate_legal(position, moves);
-  if (depth == 1) {
-    return moves.size();
-  }
   std::uint64_t nodes = 0;
   for (const Move& move : moves) {
     position::Position next = position;

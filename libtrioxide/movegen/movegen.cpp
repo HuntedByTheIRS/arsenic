@@ -32,6 +32,25 @@ using move::MoveFlags;
 
 namespace {
 
+struct VectorMoveList {
+  std::vector<Move>& moves;
+
+  void emplace_back(Square from, Square to,
+                    PieceType promotion = PieceType::None,
+                    MoveFlags flags = MoveFlags::None) {
+    moves.emplace_back(from, to, promotion, flags);
+  }
+};
+
+struct CountingMoveList {
+  std::size_t count = 0;
+
+  void emplace_back(Square, Square, PieceType = PieceType::None,
+                    MoveFlags = MoveFlags::None) noexcept {
+    ++count;
+  }
+};
+
 constexpr Bitboard kRank2 = kRank1 << 8;
 constexpr Bitboard kRank7 = kRank1 << 48;
 
@@ -79,7 +98,8 @@ struct BoardState {
   return state;
 }
 
-void add_promotions(std::vector<Move>& moves, Square from, Square to,
+template <typename MoveList>
+void add_promotions(MoveList& moves, Square from, Square to,
                     MoveFlags flags) {
   moves.emplace_back(from, to, PieceType::Queen, flags);
   moves.emplace_back(from, to, PieceType::Rook, flags);
@@ -87,7 +107,8 @@ void add_promotions(std::vector<Move>& moves, Square from, Square to,
   moves.emplace_back(from, to, PieceType::Knight, flags);
 }
 
-inline void add_targets(std::vector<Move>& moves, Square from, Bitboard targets,
+template <typename MoveList>
+inline void add_targets(MoveList& moves, Square from, Bitboard targets,
                         Bitboard enemy) {
   while (targets != 0) {
     const Square to = pop_lsb(targets);
@@ -128,9 +149,9 @@ template <Color Us>
   return ep;
 }
 
-template <Color Us>
+template <Color Us, typename MoveList>
 void generate_pawn_moves(const position::Position& position,
-                         const BoardState& state, std::vector<Move>& moves) {
+                         const BoardState& state, MoveList& moves) {
   if (state.own_pawns == 0) {
     return;
   }
@@ -408,11 +429,11 @@ bool ep_leaves_king_safe(const BoardState& state, Square from, Square to,
           state.enemy_straight) == 0;
 }
 
-template <Color Us, bool Restricted, bool HasEp>
+template <Color Us, bool Restricted, bool HasEp, typename MoveList>
 void generate_legal_pawn_moves_impl(const BoardState& state,
                                     Bitboard allowed_mask,
                                     const PinInfo& pins, const EpInfo& ep,
-                                    std::vector<Move>& moves) {
+                                    MoveList& moves) {
   constexpr bool kWhite = Us == Color::White;
   constexpr Bitboard kStartRank = kWhite ? kRank2 : kRank7;
   constexpr Bitboard kPromotionSource = kWhite ? kRank7 : kRank2;
@@ -480,11 +501,10 @@ void generate_legal_pawn_moves_impl(const BoardState& state,
   }
 }
 
-template <Color Us, bool Restricted>
+template <Color Us, bool Restricted, typename MoveList>
 void generate_legal_pawn_moves(const position::Position& position,
                                const BoardState& state, Bitboard allowed_mask,
-                               const PinInfo& pins,
-                               std::vector<Move>& moves) {
+                               const PinInfo& pins, MoveList& moves) {
   if (state.own_pawns == 0) {
     return;
   }
@@ -498,11 +518,10 @@ void generate_legal_pawn_moves(const position::Position& position,
   }
 }
 
-template <bool Restricted, typename AttackFunction>
+template <bool Restricted, typename AttackFunction, typename MoveList>
 void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
                                Bitboard allowed_mask, const PinInfo& pins,
-                               std::vector<Move>& moves,
-                               AttackFunction&& attacks) {
+                               MoveList& moves, AttackFunction&& attacks) {
   while (pieces != 0) {
     const Square from = pop_lsb(pieces);
     const Bitboard from_bb = square_bb(from);
@@ -519,10 +538,9 @@ void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
   }
 }
 
-template <bool Restricted>
+template <bool Restricted, typename MoveList>
 void generate_legal_piece_moves(const BoardState& state, Bitboard allowed_mask,
-                                const PinInfo& pins,
-                                std::vector<Move>& moves) {
+                                const PinInfo& pins, MoveList& moves) {
   generate_piece_type_moves<Restricted>(
       state, state.own_knights, allowed_mask, pins, moves,
       [](Square square, Bitboard) { return attack::knight_attacks(square); });
@@ -543,8 +561,8 @@ void generate_legal_piece_moves(const BoardState& state, Bitboard allowed_mask,
       });
 }
 
-void generate_legal_king_moves(const BoardState& state,
-                               std::vector<Move>& moves) {
+template <typename MoveList>
+void generate_legal_king_moves(const BoardState& state, MoveList& moves) {
   if (state.king == Square::None) {
     return;
   }
@@ -564,8 +582,9 @@ void generate_legal_king_moves(const BoardState& state,
   }
 }
 
+template <typename MoveList>
 void generate_castling_moves(const BoardState& state, CastlingRight rights,
-                             std::vector<Move>& moves) {
+                             MoveList& moves) {
   const int back_rank = state.us == Color::White ? 0 : 7;
   const Square king_from = make_square(4, back_rank);
   const CastlingRight king_side =
@@ -616,13 +635,11 @@ void generate_castling_moves(const BoardState& state, CastlingRight rights,
 
 }  // namespace
 
-void generate_pseudo_legal(const position::Position& position,
-                           std::vector<Move>& moves) {
-  moves.clear();
-  if (moves.capacity() < 256) {
-    moves.reserve(256);
-  }
+namespace {
 
+template <typename MoveList>
+void generate_pseudo_legal_into(const position::Position& position,
+                                MoveList& moves) {
   const Color us = position.side_to_move();
   const BoardState state = make_board_state(position, us,
                                             position.king_square(us));
@@ -668,18 +685,13 @@ void generate_pseudo_legal(const position::Position& position,
   }
 }
 
-void generate_legal(const position::Position& position,
-                    std::vector<Move>& moves) {
+template <typename MoveList>
+void generate_legal_into(const position::Position& position, MoveList& moves) {
   const Color us = position.side_to_move();
   const Square king = position.king_square(us);
   if (king == Square::None) {
-    generate_pseudo_legal(position, moves);
+    generate_pseudo_legal_into(position, moves);
     return;
-  }
-
-  moves.clear();
-  if (moves.capacity() < 256) {
-    moves.reserve(256);
   }
 
   const BoardState state = make_board_state(position, us, king);
@@ -733,10 +745,38 @@ void generate_legal(const position::Position& position,
   }
 }
 
+}  // namespace
+
+void generate_pseudo_legal(const position::Position& position,
+                           std::vector<Move>& moves) {
+  moves.clear();
+  if (moves.capacity() < 256) {
+    moves.reserve(256);
+  }
+  VectorMoveList list{moves};
+  generate_pseudo_legal_into(position, list);
+}
+
+void generate_legal(const position::Position& position,
+                    std::vector<Move>& moves) {
+  moves.clear();
+  if (moves.capacity() < 256) {
+    moves.reserve(256);
+  }
+  VectorMoveList list{moves};
+  generate_legal_into(position, list);
+}
+
 std::vector<Move> generate_legal(const position::Position& position) {
   std::vector<Move> moves;
   generate_legal(position, moves);
   return moves;
+}
+
+std::size_t count_legal(const position::Position& position) {
+  CountingMoveList list;
+  generate_legal_into(position, list);
+  return list.count;
 }
 
 }  // namespace trioxide::movegen
