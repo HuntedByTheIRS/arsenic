@@ -407,11 +407,12 @@ void run_search(const position::Position& position,
     }
     break;
   }
-  const std::int64_t time_ms = time::allocate(params.clock, time_values);
+  const time::Budget budget = time::allocate_budget(params.clock, time_values);
   if (params.infinite) {
     limits.max_depth = kInfiniteDepth;
-  } else if (time_ms > 0) {
-    limits.max_time_ms = static_cast<std::uint64_t>(time_ms);
+  } else if (budget.hard_ms > 0) {
+    limits.soft_time_ms = static_cast<std::uint64_t>(budget.soft_ms);
+    limits.max_time_ms = static_cast<std::uint64_t>(budget.hard_ms);
     if (!params.has_depth && !params.has_nodes) {
       limits.max_depth = 64;
     }

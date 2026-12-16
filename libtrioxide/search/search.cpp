@@ -56,6 +56,9 @@ constexpr int kLosingCaptureScore = -kHistoryLimit;
 constexpr int kLosingCaptureLimit = 500000;
 constexpr int kKillerScore = 300000;
 constexpr int kCounterMoveScore = 280000;
+constexpr int kSoftScoreChangeLimit = 25;
+constexpr int kSoftBestSharePermille = 500;
+constexpr int kSoftStableIterations = 2;
 
 struct ScoredMove {
   move::Move move;
@@ -448,6 +451,8 @@ class Searcher {
   bool search_root(const position::Position& position, Depth depth,
                    Score alpha, Score beta, move::Move& best_move,
                    Score& out_score) {
+    root_nodes_total_ = 0;
+    root_best_nodes_ = 0;
     const types::Key key = position.key();
     path_keys_[0] = key;
     const tt::Probe entry = tt::probe(key);
@@ -491,6 +496,7 @@ class Searcher {
       position::Position next = position;
       next.apply_move(move);
       move_stack_[0] = move;
+      const std::uint64_t nodes_before = nodes_;
       Score score = 0;
       if (move_index == 0) {
         score = -negamax(next, depth - 1, -beta, -alpha, 1, true);
@@ -503,9 +509,12 @@ class Searcher {
       if (stopped_) {
         return false;
       }
+      const std::uint64_t move_nodes = nodes_ - nodes_before;
+      root_nodes_total_ += move_nodes;
       if (score > best) {
         best = score;
         best_move_found = move;
+        root_best_nodes_ = move_nodes;
       }
       if (score > alpha) {
         alpha = score;
@@ -542,6 +551,15 @@ class Searcher {
 
   Depth seldepth() const noexcept {
     return seldepth_;
+  }
+
+  int root_best_share_permille() const noexcept {
+    if (root_nodes_total_ == 0) {
+      return 0;
+    }
+    const std::uint64_t share =
+        root_best_nodes_ * 1000 / root_nodes_total_;
+    return static_cast<int>(std::min<std::uint64_t>(share, 1000));
   }
 
   std::vector<move::Move> pv() const {
@@ -1391,6 +1409,8 @@ class Searcher {
   int variant_ = 0;
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
+  std::uint64_t root_nodes_total_ = 0;
+  std::uint64_t root_best_nodes_ = 0;
   bool stopped_ = false;
   bool skip_singular_ = false;
   Depth seldepth_ = 0;
@@ -1430,6 +1450,10 @@ Result run_deepening(const position::Position& position, const Limits& limits,
   Result result;
   result.best_move = fallback_best;
   Score prev_score = 0;
+  move::Move previous_best = move::Move::none();
+  Score previous_score = 0;
+  bool have_previous = false;
+  int stable_iterations = 0;
   const Depth start_depth =
       variant == 0
           ? 1
@@ -1484,6 +1508,18 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     result.nodes = searcher.nodes();
     result.nps = searcher.nps();
     result.pv = searcher.pv();
+    const bool same_best = have_previous && best == previous_best;
+    if (same_best) {
+      ++stable_iterations;
+    } else {
+      stable_iterations = 0;
+    }
+    const bool best_stable = stable_iterations >= kSoftStableIterations;
+    const bool score_stable =
+        have_previous && score > -kMateBound && score < kMateBound &&
+        std::abs(score - previous_score) <= kSoftScoreChangeLimit;
+    const bool root_concentrated =
+        searcher.root_best_share_permille() >= kSoftBestSharePermille;
     if (report_info && info) {
       Info entry;
       entry.depth = depth;
@@ -1496,11 +1532,19 @@ Result run_deepening(const position::Position& position, const Limits& limits,
       entry.pv = result.pv;
       info(entry);
     }
+    previous_best = best;
+    previous_score = score;
+    have_previous = true;
     prev_score = score;
     if (score > kMateScore - 1000) {
       break;
     }
     if (!searcher.is_pondering() && searcher.out_of_time()) {
+      break;
+    }
+    if (!searcher.is_pondering() && limits.soft_time_ms > 0 &&
+        searcher.elapsed_ms() >= limits.soft_time_ms && best_stable &&
+        score_stable && root_concentrated) {
       break;
     }
   }

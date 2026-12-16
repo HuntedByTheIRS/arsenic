@@ -20,7 +20,11 @@ inline constexpr types::Score kMateScore = 30000;
 struct Limits {
   types::Depth max_depth = 4;
   std::uint64_t max_nodes = 0;
+  // Hard limit: the search stops mid-iteration once elapsed time reaches it.
   std::uint64_t max_time_ms = 0;
+  // Soft target: after a completed iteration the search may stop early when
+  // the root position looks stable and easy. Zero disables the soft check.
+  std::uint64_t soft_time_ms = 0;
   // Number of search threads. Values below one are treated as one.
   int threads = 1;
   const std::atomic<bool>* stop_flag = nullptr;
