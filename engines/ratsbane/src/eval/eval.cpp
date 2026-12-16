@@ -40,6 +40,9 @@ Parameters make_parameters() noexcept {
   for (auto& weight : parameters.mobility) {
     scale_tapered(weight, 1, 2);
   }
+  // Pawn-safe mobility scored better than raw mobility in A/B matches.
+  parameters.safe_mobility = parameters.mobility;
+  parameters.mobility = {};
   scale_tapered(parameters.pawn_shield_bonus, 1, 2);
   for (auto& weight : parameters.king_attack_weight) {
     scale_tapered(weight, 3, 2);
