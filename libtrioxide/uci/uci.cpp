@@ -1,0 +1,201 @@
+#include "trioxide/uci.hpp"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "trioxide/fen.hpp"
+#include "trioxide/movegen.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/types.hpp"
+#include "trioxide/util.hpp"
+
+namespace trioxide::uci {
+
+using types::PieceType;
+using types::Square;
+using types::file_of;
+using types::make_square;
+using types::rank_of;
+
+namespace {
+
+char promotion_char(PieceType type) noexcept {
+  switch (type) {
+    case PieceType::Queen:
+      return 'q';
+    case PieceType::Rook:
+      return 'r';
+    case PieceType::Bishop:
+      return 'b';
+    case PieceType::Knight:
+      return 'n';
+    default:
+      return '\0';
+  }
+}
+
+PieceType promotion_type(char c) noexcept {
+  switch (c) {
+    case 'q':
+      return PieceType::Queen;
+    case 'r':
+      return PieceType::Rook;
+    case 'b':
+      return PieceType::Bishop;
+    case 'n':
+      return PieceType::Knight;
+    default:
+      return PieceType::None;
+  }
+}
+
+std::optional<Square> parse_square(char file, char rank) noexcept {
+  if (file < 'a' || file > 'h' || rank < '1' || rank > '8') {
+    return std::nullopt;
+  }
+  return make_square(file - 'a', rank - '1');
+}
+
+position::Position start_position() {
+  const auto parsed = fen::parse_fen(fen::kStartFen);
+  return parsed.has_value() ? *parsed : position::Position{};
+}
+
+bool setup_position(const std::vector<std::string_view>& fields,
+                    position::Position& position) {
+  if (fields.size() < 2) {
+    return false;
+  }
+
+  position::Position next;
+  std::size_t index = 2;
+  if (fields[1] == "startpos") {
+    next = start_position();
+  } else if (fields[1] == "fen") {
+    std::string fen_text;
+    while (index < fields.size() && fields[index] != "moves") {
+      if (!fen_text.empty()) {
+        fen_text.push_back(' ');
+      }
+      fen_text.append(fields[index]);
+      ++index;
+    }
+    if (fen_text.empty()) {
+      return false;
+    }
+    const auto parsed = fen::parse_fen(fen_text);
+    if (!parsed.has_value()) {
+      return false;
+    }
+    next = *parsed;
+  } else {
+    return false;
+  }
+
+  if (index < fields.size()) {
+    if (fields[index] != "moves") {
+      return false;
+    }
+    ++index;
+    for (; index < fields.size(); ++index) {
+      const auto move = parse_uci_move(next, fields[index]);
+      if (!move.has_value()) {
+        return false;
+      }
+      next.apply_move(*move);
+    }
+  }
+
+  position = next;
+  return true;
+}
+
+void print_bestmove(const position::Position& position, std::ostream& output) {
+  const auto moves = movegen::generate_legal(position);
+  if (moves.empty()) {
+    output << "bestmove 0000" << std::endl;
+    return;
+  }
+  output << "bestmove " << move_to_uci(moves.front()) << std::endl;
+}
+
+}  // namespace
+
+std::string move_to_uci(const move::Move& move) {
+  if (move.is_null()) {
+    return "0000";
+  }
+  std::string text;
+  text.reserve(5);
+  text.push_back(static_cast<char>('a' + file_of(move.from())));
+  text.push_back(static_cast<char>('1' + rank_of(move.from())));
+  text.push_back(static_cast<char>('a' + file_of(move.to())));
+  text.push_back(static_cast<char>('1' + rank_of(move.to())));
+  if (move.is_promotion()) {
+    text.push_back(promotion_char(move.promotion()));
+  }
+  return text;
+}
+
+std::optional<move::Move> parse_uci_move(const position::Position& position,
+                                         std::string_view text) {
+  if (text.size() != 4 && text.size() != 5) {
+    return std::nullopt;
+  }
+  const auto from = parse_square(text[0], text[1]);
+  const auto to = parse_square(text[2], text[3]);
+  if (!from.has_value() || !to.has_value()) {
+    return std::nullopt;
+  }
+  PieceType promotion = PieceType::None;
+  if (text.size() == 5) {
+    promotion = promotion_type(text[4]);
+    if (promotion == PieceType::None) {
+      return std::nullopt;
+    }
+  }
+
+  for (const move::Move& move : movegen::generate_legal(position)) {
+    if (move.from() == *from && move.to() == *to &&
+        move.promotion() == promotion) {
+      return move;
+    }
+  }
+  return std::nullopt;
+}
+
+void run(const EngineInfo& info, std::istream& input, std::ostream& output) {
+  position::Position position = start_position();
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const auto fields = util::split_fields(line);
+    if (fields.empty()) {
+      continue;
+    }
+
+    const std::string_view command = fields[0];
+    if (command == "uci") {
+      output << "id name " << info.name << ' ' << info.version << '\n';
+      output << "id author " << info.author << '\n';
+      output << "uciok" << std::endl;
+    } else if (command == "isready") {
+      output << "readyok" << std::endl;
+    } else if (command == "ucinewgame") {
+      position = start_position();
+    } else if (command == "position") {
+      setup_position(fields, position);
+    } else if (command == "go") {
+      print_bestmove(position, output);
+    } else if (command == "stop") {
+      continue;
+    } else if (command == "quit") {
+      break;
+    }
+  }
+}
+
+}  // namespace trioxide::uci

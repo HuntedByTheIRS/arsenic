@@ -1,0 +1,185 @@
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "trioxide/fen.hpp"
+#include "trioxide/move.hpp"
+#include "trioxide/movegen.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/uci.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool cond, std::string_view what) {
+  if (!cond) {
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+  }
+}
+
+bool contains(std::string_view text, std::string_view needle) {
+  return text.find(needle) != std::string_view::npos;
+}
+
+std::vector<std::string> bestmoves(std::string_view text) {
+  std::vector<std::string> moves;
+  std::istringstream stream{std::string(text)};
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (line.rfind("bestmove ", 0) == 0) {
+      moves.push_back(line.substr(9));
+    }
+  }
+  return moves;
+}
+
+bool is_legal_in(const trioxide::position::Position& position,
+                 std::string_view text) {
+  return trioxide::uci::parse_uci_move(position, text).has_value();
+}
+
+}  // namespace
+
+int main() {
+  using namespace trioxide::types;
+  using namespace trioxide::move;
+  using namespace trioxide::position;
+  using namespace trioxide::uci;
+
+  check(move_to_uci(Move(Square::E2, Square::E4)) == "e2e4", "move_to_uci quiet");
+  check(move_to_uci(Move(Square::E7, Square::E8, PieceType::Queen)) == "e7e8q",
+        "move_to_uci queen promotion");
+  check(move_to_uci(Move(Square::A7, Square::A8, PieceType::Knight)) == "a7a8n",
+        "move_to_uci knight promotion");
+  check(move_to_uci(Move(Square::H2, Square::H1, PieceType::Bishop)) == "h2h1b",
+        "move_to_uci bishop promotion");
+  check(move_to_uci(Move(Square::E1, Square::G1, PieceType::None,
+                         MoveFlags::Castle)) == "e1g1",
+        "move_to_uci castle");
+  check(move_to_uci(Move::none()) == "0000", "move_to_uci none");
+
+  const auto start = trioxide::fen::parse_fen(trioxide::fen::kStartFen);
+  check(start.has_value(), "parse start");
+  if (start.has_value()) {
+    const auto e2e4 = parse_uci_move(*start, "e2e4");
+    check(e2e4.has_value(), "parse e2e4");
+    check(e2e4 == Move(Square::E2, Square::E4, PieceType::None,
+                       MoveFlags::DoublePush),
+          "parse e2e4 sets double push");
+    check(parse_uci_move(*start, "g1f3") == Move(Square::G1, Square::F3),
+          "parse g1f3");
+    check(!parse_uci_move(*start, "e2e5").has_value(), "reject illegal move");
+    check(!parse_uci_move(*start, "e2e4q").has_value(), "reject bogus promotion");
+    check(!parse_uci_move(*start, "z2e4").has_value(), "reject bad file");
+    check(!parse_uci_move(*start, "e2e").has_value(), "reject short move");
+  }
+
+  const auto promotion =
+      trioxide::fen::parse_fen("1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+  check(promotion.has_value(), "parse promotion");
+  if (promotion.has_value()) {
+    const auto queen = parse_uci_move(*promotion, "a7a8q");
+    check(queen.has_value() && queen->promotion() == PieceType::Queen,
+          "parse promotion queen");
+    const auto capture = parse_uci_move(*promotion, "a7b8n");
+    check(capture.has_value() && capture->is_capture() &&
+              capture->promotion() == PieceType::Knight,
+          "parse capture promotion knight");
+    check(!parse_uci_move(*promotion, "a7a8").has_value(),
+          "reject promotion without piece");
+  }
+
+  const auto castle =
+      trioxide::fen::parse_fen("4k3/8/8/8/8/8/8/4K2R w K - 0 1");
+  check(castle.has_value(), "parse castle");
+  if (castle.has_value()) {
+    const auto move = parse_uci_move(*castle, "e1g1");
+    check(move.has_value() && move->is_castle(), "parse castle move");
+  }
+
+  const auto ep = trioxide::fen::parse_fen(
+      "rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3");
+  check(ep.has_value(), "parse ep");
+  if (ep.has_value()) {
+    const auto move = parse_uci_move(*ep, "d4e3");
+    check(move.has_value() && move->is_en_passant(), "parse en passant move");
+  }
+
+  std::istringstream input(
+      "uci\n"
+      "isready\n"
+      "position startpos\n"
+      "go\n"
+      "position startpos moves e2e4 e7e5 g1f3\n"
+      "go\n"
+      "position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1g1\n"
+      "go\n"
+      "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
+      "go\n"
+      "stop\n"
+      "quit\n");
+  std::ostringstream output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, input, output);
+  const std::string text = output.str();
+  check(contains(text, "id name TestEngine 1.2.3"), "uci id name");
+  check(contains(text, "id author tester"), "uci id author");
+  check(contains(text, "uciok"), "uciok reply");
+  check(contains(text, "readyok"), "readyok reply");
+
+  const std::vector<std::string> replies = bestmoves(text);
+  check(replies.size() == 4, "four bestmove replies");
+  if (replies.size() == 4) {
+    check(start.has_value() && is_legal_in(*start, replies[0]),
+          "start bestmove is legal");
+    Position after_moves = *start;
+    for (const std::string_view move_text :
+         {"e2e4", "e7e5", "g1f3"}) {
+      const auto move = parse_uci_move(after_moves, move_text);
+      check(move.has_value(), "setup move parsed");
+      if (move.has_value()) {
+        after_moves.apply_move(*move);
+      }
+    }
+    check(is_legal_in(after_moves, replies[1]), "after moves bestmove is legal");
+    Position castled = *castle;
+    castled.apply_move(Move(Square::E1, Square::G1, PieceType::None,
+                            MoveFlags::Castle));
+    check(is_legal_in(castled, replies[2]), "castled position bestmove is legal");
+    check(replies[3] == "0000", "checkmate gives 0000");
+  }
+
+  std::istringstream recovery(
+      "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
+      "position startpos moves e2e5\n"
+      "go\n"
+      "quit\n");
+  std::ostringstream recovery_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, recovery, recovery_output);
+  const auto recovery_moves = bestmoves(recovery_output.str());
+  check(recovery_moves.size() == 1 && recovery_moves[0] == "0000",
+        "malformed position command keeps previous position");
+
+  std::istringstream newgame(
+      "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
+      "ucinewgame\n"
+      "go\n"
+      "quit\n");
+  std::ostringstream newgame_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, newgame, newgame_output);
+  const auto newgame_moves = bestmoves(newgame_output.str());
+  check(newgame_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, newgame_moves[0]),
+        "ucinewgame resets to start position");
+
+  if (failures != 0) {
+    std::cerr << failures << " check(s) failed\n";
+    return 1;
+  }
+  std::cout << "uci_test passed\n";
+  return 0;
+}
