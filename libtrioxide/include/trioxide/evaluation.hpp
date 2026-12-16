@@ -65,6 +65,21 @@ struct Parameters {
 
   // Penalty per file beside or under the king that has no own pawn.
   TaperedValue king_open_file_penalty{};
+
+  // Bishop on relative rank 4 to 6, defended by an own pawn, and not attacked
+  // by an enemy pawn.
+  TaperedValue bishop_outpost_bonus{};
+
+  // Penalty per own pawn with no friendly pawn on an adjacent file on the
+  // same rank or behind, and whose advance square an enemy pawn attacks.
+  TaperedValue backward_pawn_penalty{};
+
+  // Penalty per own passed pawn scaled by the enemy king's closeness, from 4
+  // times the weight when adjacent down to zero at distance 5 or more.
+  TaperedValue passed_pawn_enemy_king_penalty{};
+
+  // Bonus per own pawn on the central four files from relative rank 4 up.
+  TaperedValue central_pawn_bonus{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,

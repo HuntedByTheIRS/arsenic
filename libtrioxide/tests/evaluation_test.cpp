@@ -236,6 +236,52 @@ int main() {
   check(score_of("4k3/4p3/8/8/8/8/3PPP2/4K3 b - - 0 1", king_open) == -20,
         "black king open file penalty is symmetric");
 
+  evaluation::Parameters bishop_outpost;
+  bishop_outpost.bishop_outpost_bonus = {20, 20};
+  check(score_of("4k3/8/8/4B3/3P4/8/8/4K3 w - - 0 1", bishop_outpost) == 20,
+        "supported bishop on an outpost scores");
+  check(score_of("4k3/8/8/4B3/8/8/8/4K3 w - - 0 1", bishop_outpost) == 0,
+        "undefended bishop gets no outpost bonus");
+  check(score_of("4k3/8/3p4/4B3/3P4/8/8/4K3 w - - 0 1", bishop_outpost) == 0,
+        "enemy pawn attacking the bishop denies the outpost");
+  check(score_of("4k3/8/8/8/8/3B4/2P5/4K3 w - - 0 1", bishop_outpost) == 0,
+        "bishop below rank four gets no outpost bonus");
+  check(score_of("4k3/8/8/3p4/4b3/8/8/4K3 b - - 0 1", bishop_outpost) == 20,
+        "black bishop outpost is symmetric");
+
+  evaluation::Parameters backward;
+  backward.backward_pawn_penalty = {10, 10};
+  check(score_of("4k3/8/2p5/4P3/3P4/8/8/4K3 w - - 0 1", backward) == -10,
+        "backward pawn takes a penalty");
+  check(score_of("4k3/8/2p5/8/3PP3/8/8/4K3 w - - 0 1", backward) == 0,
+        "same-rank neighboring pawn supports the advance");
+  check(score_of("4k3/2p5/8/4P3/3P4/8/8/4K3 w - - 0 1", backward) == 0,
+        "unattacked advance square is not backward");
+  check(score_of("4k3/8/2p5/8/3P4/8/8/4K3 w - - 0 1", backward) == 0,
+        "isolated pawn gets no separate backward penalty");
+  check(score_of("4k3/8/8/3p4/4p3/2P5/8/4K3 b - - 0 1", backward) == -10,
+        "black backward pawn is symmetric");
+
+  evaluation::Parameters passed_enemy_king;
+  passed_enemy_king.passed_pawn_enemy_king_penalty = {0, 10};
+  check(score_of("8/4k3/8/4P3/8/8/8/4K3 w - - 0 1", passed_enemy_king) == -30,
+        "enemy king close to a passed pawn takes a penalty");
+  check(score_of("7k/P7/8/8/8/8/8/4K3 w - - 0 1", passed_enemy_king) == 0,
+        "distant enemy king leaves no passed pawn penalty");
+  check(score_of("4k3/8/8/4P3/8/8/8/3QK3 w - - 0 1", passed_enemy_king) == -16,
+        "passed pawn enemy king penalty blends by phase");
+
+  evaluation::Parameters central;
+  central.central_pawn_bonus = {10, 10};
+  check(score_of("4k3/8/8/8/3P4/8/8/4K3 w - - 0 1", central) == 10,
+        "central pawn on the fourth rank scores");
+  check(score_of("4k3/8/8/8/P7/8/8/4K3 w - - 0 1", central) == 0,
+        "wing pawn gets no central pawn bonus");
+  check(score_of("4k3/8/8/8/8/3P4/8/4K3 w - - 0 1", central) == 0,
+        "unadvanced central pawn gets no bonus");
+  check(score_of("4k3/8/8/4p3/8/8/8/4K3 b - - 0 1", central) == 10,
+        "black central pawn bonus is symmetric");
+
   evaluation::Parameters taper;
   taper.king_endgame_weight = 1;
   const int king_index = static_cast<int>(PieceType::King);
