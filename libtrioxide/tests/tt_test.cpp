@@ -112,6 +112,29 @@ int main() {
     check(sample.found, "recent entry survives replacement");
   }
 
+  {
+    set_hash_size(1);
+    clear();
+    const Move promo_capture(Square::A7, Square::B8, PieceType::Queen,
+                             MoveFlags::Capture);
+    store(key_a, 3, 30099, Bound::Lower, promo_capture);
+    const Probe promo_hit = probe(key_a);
+    check(promo_hit.found && promo_hit.best_move == promo_capture,
+          "promotion capture move round-trips through packed entry");
+    check(promo_hit.score == 30099, "high score round-trips through packed entry");
+    check(hashfull_permille() > 0, "occupied packed entry shows in hashfull");
+
+    store(key_a, 3, -30000, Bound::Upper, move_b);
+    const Probe negative_hit = probe(key_a);
+    check(negative_hit.found && negative_hit.score == -30000,
+          "negative score round-trips through packed entry");
+
+    clear();
+    store(key_a, 4, 42, Bound::None, move_a);
+    check(hashfull_permille() == 0 && !probe(key_a).found,
+          "none bound is not stored");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

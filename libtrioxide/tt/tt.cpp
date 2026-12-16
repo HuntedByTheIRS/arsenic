@@ -23,11 +23,61 @@ constexpr std::size_t kBucketSize = 4;
 
 struct Entry {
   Key key = 0;
-  Score score = 0;
-  move::Move best_move;
+  std::int16_t score = 0;
   std::int16_t depth = 0;
-  Bound bound = Bound::None;
+  std::uint32_t move_bound = 0;
 };
+
+static_assert(sizeof(Entry) == 16);
+
+constexpr std::uint32_t kMoveMask = 0x00FFFFFFu;
+constexpr int kBoundShift = 24;
+
+std::uint32_t pack_move_bound(move::Move best_move, Bound bound) noexcept {
+  return (best_move.raw() & kMoveMask) |
+         (static_cast<std::uint32_t>(bound) << kBoundShift);
+}
+
+Bound unpack_bound(std::uint32_t move_bound) noexcept {
+  return static_cast<Bound>((move_bound >> kBoundShift) & 0x03u);
+}
+
+move::Move unpack_move(std::uint32_t move_bound) noexcept {
+  const std::uint32_t raw = move_bound & kMoveMask;
+  const auto from = static_cast<types::Square>(raw & 0x3Fu);
+  const auto to = static_cast<types::Square>((raw >> 6) & 0x3Fu);
+  types::PieceType promotion = types::PieceType::None;
+  switch ((raw >> 12) & 0x07u) {
+    case 1:
+      promotion = types::PieceType::Knight;
+      break;
+    case 2:
+      promotion = types::PieceType::Bishop;
+      break;
+    case 3:
+      promotion = types::PieceType::Rook;
+      break;
+    case 4:
+      promotion = types::PieceType::Queen;
+      break;
+    default:
+      break;
+  }
+  const auto flags = static_cast<move::MoveFlags>((raw >> 16) & 0xFFu);
+  return move::Move(from, to, promotion, flags);
+}
+
+Entry make_entry(Key key, std::int16_t depth, Score score, Bound bound,
+                 move::Move best_move) noexcept {
+  Entry entry;
+  entry.key = key;
+  entry.score = static_cast<std::int16_t>(
+      std::clamp<Score>(score, static_cast<Score>(-32768),
+                        static_cast<Score>(32767)));
+  entry.depth = depth;
+  entry.move_bound = pack_move_bound(best_move, bound);
+  return entry;
+}
 
 struct Table {
   std::vector<Entry> entries;
@@ -64,15 +114,17 @@ void ensure_allocated(Table& t) noexcept {
 }
 
 int entry_value(const Entry& entry) noexcept {
-  const int exact = entry.bound == Bound::Exact ? 2 : 0;
-  const int has_move = entry.best_move.is_null() ? 0 : 1;
+  const Bound bound = unpack_bound(entry.move_bound);
+  const int exact = bound == Bound::Exact ? 2 : 0;
+  const int has_move = (entry.move_bound & kMoveMask) == 0 ? 0 : 1;
   return static_cast<int>(entry.depth) * 4 + exact + has_move;
 }
 
 std::size_t bucket_of(Table& t, Key key) noexcept {
-  const std::uint64_t mixed =
-      key ^ (key >> 29) ^ (key >> 43);
-  return static_cast<std::size_t>(mixed & 0xFFFFFFFFULL) % t.buckets;
+  const Key mixed = key * 0x9E3779B97F4A7C15ULL;
+  const std::uint32_t high = static_cast<std::uint32_t>(mixed >> 32);
+  return static_cast<std::size_t>(
+      (static_cast<std::uint64_t>(high) * t.buckets) >> 32);
 }
 
 }  // namespace
@@ -101,10 +153,11 @@ void clear() noexcept {
 
 std::uint64_t hashfull_permille() noexcept {
   Table& t = table();
-  if (t.entries.empty()) {
+  if (t.entries.empty() || t.occupied == 0) {
     return 0;
   }
-  return static_cast<std::uint64_t>(t.occupied) * 1000ULL /
+  return (static_cast<std::uint64_t>(t.occupied) * 1000ULL +
+          static_cast<std::uint64_t>(t.entries.size()) - 1ULL) /
          static_cast<std::uint64_t>(t.entries.size());
 }
 
@@ -118,12 +171,13 @@ Probe probe(Key key) noexcept {
   const std::size_t base = bucket_of(t, key) * kBucketSize;
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     const Entry& entry = t.entries[base + i];
-    if (entry.bound != Bound::None && entry.key == key) {
+    const Bound bound = unpack_bound(entry.move_bound);
+    if (bound != Bound::None && entry.key == key) {
       result.found = true;
       result.score = entry.score;
       result.depth = static_cast<Depth>(entry.depth);
-      result.bound = entry.bound;
-      result.best_move = entry.best_move;
+      result.bound = bound;
+      result.best_move = unpack_move(entry.move_bound);
       return result;
     }
   }
@@ -139,23 +193,19 @@ void store(Key key, Depth depth, Score score, Bound bound,
   }
   const std::int16_t stored_depth = static_cast<std::int16_t>(
       std::clamp(depth, static_cast<Depth>(-32768), static_cast<Depth>(32767)));
+  const Entry candidate = make_entry(key, stored_depth, score, bound, best_move);
   const std::size_t base = bucket_of(t, key) * kBucketSize;
 
   std::size_t victim = base;
   int victim_value = entry_value(t.entries[base]);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     Entry& entry = t.entries[base + i];
-    if (entry.bound == Bound::None) {
-      entry.key = key;
-      entry.score = score;
-      entry.best_move = best_move;
-      entry.depth = stored_depth;
-      entry.bound = bound;
+    if (unpack_bound(entry.move_bound) == Bound::None) {
+      entry = candidate;
       ++t.occupied;
       return;
     }
     if (entry.key == key) {
-      const Entry candidate{key, score, best_move, stored_depth, bound};
       if (entry_value(candidate) >= entry_value(entry)) {
         entry = candidate;
       }
@@ -168,7 +218,6 @@ void store(Key key, Depth depth, Score score, Bound bound,
     }
   }
 
-  const Entry candidate{key, score, best_move, stored_depth, bound};
   if (entry_value(candidate) >= victim_value) {
     t.entries[victim] = candidate;
   }
