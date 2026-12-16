@@ -2,7 +2,16 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.2)
+## Unreleased (0.1.3)
+
+### Added
+
+- Attack lookups in `attack.hpp` and `attack/attack.cpp` for pawns, knights, kings, bishops, rooks, and queens, with `attackers_to`, `is_attacked`, and `is_in_check`, plus tests (`546770e`).
+- `Position::apply_move` in `position/position.cpp` to update placement, castling rights, en passant square, and move clocks (`329b0fa`).
+- Pseudo-legal and legal move generation in `movegen.hpp` and `movegen/movegen.cpp`, covering quiet moves, captures, castling, en passant, and promotions, with tests (`329b0fa`).
+- Perft node counting in `perft.hpp` and `perft/perft.cpp`, validated against the start position, Kiwipete, and standard positions 3 through 6, with tests (`3ea2b3f`).
+
+## 0.1.2
 
 ### Added
 

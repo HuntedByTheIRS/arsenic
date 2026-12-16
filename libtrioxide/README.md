@@ -6,7 +6,7 @@ libtrioxide owns the parts that should behave the same everywhere: board represe
 
 ## Status
 
-The build rules, core types, bitboard helpers, position state, FEN parsing, zobrist hashing, and move encoding exist. The rest of the topic directories are placeholders waiting for implementation.
+The build rules, core types, bitboard helpers, position state, FEN parsing, zobrist hashing, move encoding, attack lookups, move generation, and perft exist. The rest of the topic directories are placeholders waiting for implementation.
 
 All APIs live under `trioxide::<subsystem>::*`; shared types are in `trioxide::types`.
 
@@ -14,9 +14,12 @@ Current headers:
 
 - `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Piece`, `CastlingRight`, `Square`, and square and piece helpers (namespace `trioxide::types`).
 - `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single` (namespace `trioxide::bitboard`).
-- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, and move clocks (namespace `trioxide::position`).
+- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, move clocks, and `apply_move` (namespace `trioxide::position`).
 - `include/trioxide/fen.hpp`: `kStartFen`, `parse_fen`, and `to_fen` (namespace `trioxide::fen`).
 - `include/trioxide/move.hpp`: packed `Move` encoding, `MoveFlags`, promotion and special move flags (namespace `trioxide::move`).
+- `include/trioxide/attack.hpp`: pawn, knight, king, bishop, rook, and queen attacks, `attackers_to`, `is_attacked`, and `is_in_check` (namespace `trioxide::attack`).
+- `include/trioxide/movegen.hpp`: `generate_pseudo_legal` and `generate_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
+- `include/trioxide/perft.hpp`: `perft` node counter (namespace `trioxide::perft`).
 - `include/trioxide/zobrist.hpp`: piece, castling, en passant, and side keys plus `compute_key` (namespace `trioxide::zobrist`).
 - `include/trioxide/util.hpp`: `split_fields` and `parse_unsigned` (namespace `trioxide::util`).
 - `include/trioxide/version.hpp`: library name and version (namespace `trioxide::util`).

@@ -7,7 +7,7 @@ Goals for the first two milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.1.2 complete (zobrist hashing and move encoding). Next up is 0.1.3.
+Current state: 0.1.3 complete (move generation and perft). Next up is 0.1.4.
 
 ## 0.1 — Basic functioning usable engine
 
