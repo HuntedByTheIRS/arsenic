@@ -1,2 +1,4 @@
 /build/
 /.omh/
+/tools/lichess-bot/
+/tools/lichess-config.yml
