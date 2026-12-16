@@ -19,8 +19,8 @@ usage() {
   echo "Use --tc SEC+INC (for example --tc 10+0.1) for clock time controls instead"
   echo "of the default movetime and depth."
   echo
-  echo "Extra arguments are passed to tools/match.py (for example --seed 7 or"
-  echo "--openings tools/openings.txt)."
+  echo "Extra arguments are passed to tools/match.py (for example --seed 7,"
+  echo "--parallel 4, or --openings tools/openings.txt)."
 }
 
 require_value() {
