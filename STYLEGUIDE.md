@@ -11,13 +11,104 @@ Short version: follow the code already in `libtrioxide/`. The rules below exist 
 
 ## Naming
 
-- Types and scoped enum types: `PascalCase` (`Bitboard`, `PieceType`, `Square`).
-- Scoped enum values: `PascalCase` (`Square::E4`, `PieceType::Pawn`).
-- Functions: `snake_case`, with `_of` for accessors (`file_of`, `rank_of`, `popcount`).
+- Types: `UpperCamelCase` (`Bitboard`, `Position`, `Move`).
 - Variables and parameters: `snake_case`.
-- Constants: `k` followed by `PascalCase` (`kFileA`, `kAllSquares`, `kVersion`).
-- Namespaces: lowercase (`trioxide`, `arsenic`, `ratsbane`).
-- Private member variables end with `_`.
+- Constants: `k` followed by `UpperCamelCase` (`kFileA`, `kAllSquares`, `kVersion`).
+- File names: lowercase `snake_case`; headers are always `.hpp`, sources always `.cpp`.
+- Avoid macros for constants. Use `inline constexpr`.
+
+### Functions
+
+- Use `snake_case` and start with a verb (`make_move`, `clear`, `generate_legal`).
+- Accessors end in `_of` or read as a noun phrase (`file_of`, `rank_of`, `popcount`).
+- Predicates start with `is_`, `has_`, or `can_` (`is_in_check`, `has_king`, `can_castle`).
+- Mutators say what changes (`apply_move`, `clear_square`, `set_ep_square`).
+- Conversions use `to_` or `make_` (`to_string`, `make_square`).
+- Free functions make up most of the API. Member functions use the same rules.
+
+```cpp
+constexpr int file_of(Square sq) noexcept;
+constexpr Square make_square(int file, int rank) noexcept;
+bool is_attacked(Square sq, Color by, const Position& pos);
+Bitboard attackers_to(Square sq, Bitboard occupied) const noexcept;
+void do_move(Move move);
+```
+
+### Structs and classes
+
+- Use `UpperCamelCase` (`Move`, `Position`, `SearchStack`).
+- Plain data structs have public `snake_case` members, no trailing underscore, and support aggregate initialization.
+- Classes that maintain an invariant keep members private with a trailing underscore. Constructors establish the invariant, and public methods change state.
+- Static class constants follow the `k` rule (`Position::kMaxMoves`). Static mutable state is not allowed.
+- Prefer free functions over classes. Use inheritance only for small interfaces; follow the rule of zero.
+- Do not write trivial getter and setter pairs. Expose the data or a single operation that does the work.
+
+```cpp
+struct Move {
+  Square from;
+  Square to;
+  PieceType promotion;
+};
+
+class Position {
+ public:
+  explicit Position(std::string_view fen);
+
+  Color side_to_move() const noexcept;
+  bool is_in_check() const noexcept;
+  void apply_move(Move move) noexcept;
+
+ private:
+  Bitboard pieces_[2][6];
+  Color side_to_move_ = Color::White;
+};
+```
+
+### Enums
+
+- Use `enum class` with an `UpperCamelCase` type name. Do not add unscoped enums.
+- Enumerators are `UpperCamelCase` (`Square::E4`, `PieceType::Pawn`).
+- Give the underlying type explicitly as `std::uint8_t` for small value enums so structs stay compact.
+- Put a `None` sentinel last when one is needed.
+
+```cpp
+enum class PieceType : std::uint8_t {
+  Pawn,
+  Knight,
+  Bishop,
+  Rook,
+  Queen,
+  King,
+  None,
+};
+
+enum class Square : std::uint8_t {
+  A1, B1, /* ... */ H8 = 63,
+  None = 64,
+};
+```
+
+### Namespaces
+
+- Use one lowercase namespace per component: `trioxide`, `arsenic`, `ratsbane`.
+- Nest with the joined form when needed (`namespace trioxide::bitboard {`).
+- No `using namespace` in headers. In `.cpp` files it is acceptable inside an anonymous namespace or a function.
+- Keep implementation details in `namespace` blocks in the `.cpp` file, not in headers.
+- Do not add catch-all headers like `util.hpp` or `misc.hpp`. Give each concept its own header.
+
+```cpp
+namespace trioxide {
+
+// Public declarations.
+
+}  // namespace trioxide
+
+namespace {
+
+// File-local helpers in .cpp files.
+
+}  // namespace
+```
 
 ## Files
 
@@ -33,12 +124,6 @@ Short version: follow the code already in `libtrioxide/`. The rules below exist 
 - Keep lines under 100 columns where practical.
 - Always brace single-line `if`, `for`, and `while` bodies.
 - Use `nullptr`, `constexpr`, `enum class`, and fixed-width integer types from `<cstdint>`.
-
-## Namespaces and names
-
-- No `using namespace` in headers. In `.cpp` files it is acceptable inside an anonymous namespace or a function.
-- Keep implementation details in `namespace` blocks in the `.cpp` file, not in headers.
-- Do not add catch-all headers like `util.hpp` or `misc.hpp`. Give each concept its own header.
 
 ## Functions and data
 
