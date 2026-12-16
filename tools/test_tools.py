@@ -10,6 +10,8 @@ The match tests use a small fake UCI engine written to a temporary directory.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -216,6 +218,98 @@ class ToolsSmokeTests(unittest.TestCase):
             self.assertTrue(item["uci_moves"][0] in ("e2e4", "d2d4"))
         bad = self.run_tool("gen_openings.py", ["--first-move", "z9z9"])
         self.assertNotEqual(bad.returncode, 0)
+
+    def test_openings_to_epd_cli(self) -> None:
+        source = self.temp / "openings_mixed.txt"
+        source.write_text(
+            "\n".join(
+                [
+                    "# mixed opening formats",
+                    "",
+                    "named: e2e4 e7e5 g1f3",
+                    "e2e4 e7e5",
+                    "startpos moves d2d4 d7d5",
+                    "4k3/8/8/8/8/8/8/4K3 w - - 5 10",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out1 = self.temp / "mixed1.epd"
+        out2 = self.temp / "mixed2.epd"
+        first = self.run_tool(
+            "openings_to_epd.py",
+            ["--input", str(source), "--output", str(out1)],
+        )
+        second = self.run_tool(
+            "openings_to_epd.py",
+            ["--input", str(source), "--output", str(out2)],
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(out1.read_text(), out2.read_text())
+        lines = out1.read_text().splitlines()
+        self.assertEqual(
+            lines,
+            [
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2",
+                "rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq d6 0 2",
+                "4k3/8/8/8/8/8/8/4K3 w - - 5 10",
+            ],
+        )
+
+    def test_openings_to_epd_random_suite(self) -> None:
+        output = self.temp / "random.epd"
+        proc = self.run_tool(
+            "openings_to_epd.py",
+            [
+                "--input",
+                str(TOOLS / "openings_random.txt"),
+                "--output",
+                str(output),
+            ],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = output.read_text()
+        lines = text.splitlines()
+        self.assertEqual(len(lines), 400)
+        self.assertTrue(text.endswith("\n"))
+        self.assertEqual(
+            hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "63667b4c5c6d3573a9c9ea94d5b7e5a760be37435d5687d3611f8b40af5a9a5f",
+        )
+        positions = set()
+        for line in lines:
+            board = match.Board.from_fen(line)
+            self.assertTrue(board.legal_moves())
+            positions.add(board.position_key())
+        self.assertEqual(len(positions), 400)
+
+    def test_openings_to_epd_errors(self) -> None:
+        bad_move = self.temp / "bad_move.txt"
+        bad_move.write_text("e2e4 e7e5 e1e1\n", encoding="utf-8")
+        proc = self.run_tool("openings_to_epd.py", ["--input", str(bad_move)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error:", proc.stderr)
+        self.assertIn("illegal move", proc.stderr)
+
+        bad_fen = self.temp / "bad_fen.txt"
+        bad_fen.write_text("8/8/8/8/8/8/8/8 x - - 0 1\n", encoding="utf-8")
+        proc = self.run_tool("openings_to_epd.py", ["--input", str(bad_fen)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error:", proc.stderr)
+
+        empty = self.temp / "empty.txt"
+        empty.write_text("# only a comment\n\n", encoding="utf-8")
+        proc = self.run_tool("openings_to_epd.py", ["--input", str(empty)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("no openings", proc.stderr)
+
+        missing = self.temp / "does_not_exist.txt"
+        proc = self.run_tool("openings_to_epd.py", ["--input", str(missing)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error:", proc.stderr)
 
     def test_parallel_sprt_self_play_continues(self) -> None:
         proc = self.run_tool(

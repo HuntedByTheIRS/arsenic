@@ -56,6 +56,22 @@ pass a comma-separated list. `--out FILE` writes to a file instead of standard
 output. `tools/openings_random.txt` is the committed 400-line suite generated
 with `--count 400 --plies 6 --seed 20261216`.
 
+`tools/openings_to_epd.py` converts any opening file in the format above into
+EPD for fastchess. Each opening is validated with the same board rules as
+`tools/match.py` and becomes one final-position FEN line, in input order, with
+no comments or extra fields. The output is deterministic for a given input.
+
+```bash
+tools/openings_to_epd.py --input tools/openings_random.txt --output /tmp/openings.epd
+tools/openings_to_epd.py --input tools/openings.txt
+```
+
+`--output FILE` creates parent directories when needed and writes the FEN
+lines to that file. Without `--output` the lines go to standard output. Named
+move lines, plain move lines, `startpos moves ...` lines, and FEN lines are
+accepted. Illegal moves, malformed FENs, missing files, and files with no
+openings exit with status 1 and an `error:` message on standard error.
+
 Search controls are per engine. Choose one of `--a-movetime MS` or
 `--a-depth N` or `--a-tc SECONDS+INCREMENT`, and one of the matching `--b-*`
 options. Combining two controls for the same engine is an error. Defaults are
