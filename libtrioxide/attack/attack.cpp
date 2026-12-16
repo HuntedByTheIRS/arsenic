@@ -1,5 +1,9 @@
 #include "trioxide/attack.hpp"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
 namespace trioxide::attack {
 
 using types::Color;
@@ -9,52 +13,30 @@ using types::file_of;
 using types::make_square;
 using types::opposite;
 using types::rank_of;
+using bitboard::popcount;
 using bitboard::square_bb;
 
 namespace {
 
-constexpr int kKnightDeltas[8][2] = {
-    {1, 2},  {2, 1},   {2, -1},  {1, -2},
-    {-1, -2}, {-2, -1}, {-2, 1}, {-1, 2},
-};
-
-constexpr int kKingDeltas[8][2] = {
-    {1, 0},  {1, 1},   {0, 1},  {-1, 1},
-    {-1, 0}, {-1, -1}, {0, -1}, {1, -1},
+constexpr int kRookDeltas[4][2] = {
+    {1, 0}, {-1, 0}, {0, 1}, {0, -1},
 };
 
 constexpr int kBishopDeltas[4][2] = {
     {1, 1}, {-1, 1}, {-1, -1}, {1, -1},
 };
 
-constexpr int kRookDeltas[4][2] = {
-    {1, 0}, {-1, 0}, {0, 1}, {0, -1},
-};
-
 constexpr bool is_on_board(int file, int rank) noexcept {
   return file >= 0 && file < 8 && rank >= 0 && rank < 8;
 }
 
-Bitboard step_attacks(Square square, const int deltas[][2], int count) noexcept {
-  Bitboard attacks = 0;
-  const int file = file_of(square);
-  const int rank = rank_of(square);
-  for (int i = 0; i < count; ++i) {
-    const int target_file = file + deltas[i][0];
-    const int target_rank = rank + deltas[i][1];
-    if (is_on_board(target_file, target_rank)) {
-      attacks |= square_bb(make_square(target_file, target_rank));
-    }
-  }
-  return attacks;
-}
-
-Bitboard ray_attacks(Square square, const int deltas[][2], int count,
-                     Bitboard occupied) noexcept {
+// Reference ray walk used to build the lookup tables at compile time.
+constexpr Bitboard sliding_attacks(Square square, const int (&deltas)[4][2],
+                                   Bitboard occupied) noexcept {
   Bitboard attacks = 0;
   const int start_file = file_of(square);
   const int start_rank = rank_of(square);
-  for (int i = 0; i < count; ++i) {
+  for (int i = 0; i < 4; ++i) {
     int file = start_file + deltas[i][0];
     int rank = start_rank + deltas[i][1];
     while (is_on_board(file, rank)) {
@@ -70,52 +52,276 @@ Bitboard ray_attacks(Square square, const int deltas[][2], int count,
   return attacks;
 }
 
+constexpr std::array<std::array<Bitboard, 64>, 2> make_pawn_table() noexcept {
+  std::array<std::array<Bitboard, 64>, 2> table{};
+  for (int color = 0; color < 2; ++color) {
+    const int rank_step = color == 0 ? 1 : -1;
+    for (int i = 0; i < 64; ++i) {
+      const int file = i & 7;
+      const int rank = i >> 3;
+      const int target_rank = rank + rank_step;
+      Bitboard attacks = 0;
+      if (target_rank >= 0 && target_rank < 8) {
+        if (file > 0) {
+          attacks |= square_bb(make_square(file - 1, target_rank));
+        }
+        if (file < 7) {
+          attacks |= square_bb(make_square(file + 1, target_rank));
+        }
+      }
+      table[static_cast<std::size_t>(color)][static_cast<std::size_t>(i)] =
+          attacks;
+    }
+  }
+  return table;
+}
+
+constexpr std::array<Bitboard, 64> make_knight_table() noexcept {
+  std::array<Bitboard, 64> table{};
+  for (int i = 0; i < 64; ++i) {
+    const int file = i & 7;
+    const int rank = i >> 3;
+    Bitboard attacks = 0;
+    constexpr int kDeltas[8][2] = {
+        {1, 2},  {2, 1},   {2, -1},  {1, -2},
+        {-1, -2}, {-2, -1}, {-2, 1},  {-1, 2},
+    };
+    for (const auto& delta : kDeltas) {
+      const int target_file = file + delta[0];
+      const int target_rank = rank + delta[1];
+      if (is_on_board(target_file, target_rank)) {
+        attacks |= square_bb(make_square(target_file, target_rank));
+      }
+    }
+    table[static_cast<std::size_t>(i)] = attacks;
+  }
+  return table;
+}
+
+constexpr std::array<Bitboard, 64> make_king_table() noexcept {
+  std::array<Bitboard, 64> table{};
+  for (int i = 0; i < 64; ++i) {
+    const int file = i & 7;
+    const int rank = i >> 3;
+    Bitboard attacks = 0;
+    for (int df = -1; df <= 1; ++df) {
+      for (int dr = -1; dr <= 1; ++dr) {
+        if (df == 0 && dr == 0) {
+          continue;
+        }
+        const int target_file = file + df;
+        const int target_rank = rank + dr;
+        if (is_on_board(target_file, target_rank)) {
+          attacks |= square_bb(make_square(target_file, target_rank));
+        }
+      }
+    }
+    table[static_cast<std::size_t>(i)] = attacks;
+  }
+  return table;
+}
+
+constexpr std::array<Bitboard, 64> make_masks(const int (&deltas)[4][2]) noexcept {
+  std::array<Bitboard, 64> masks{};
+  for (int i = 0; i < 64; ++i) {
+    const Square square = static_cast<Square>(i);
+    Bitboard mask = 0;
+    const int start_file = file_of(square);
+    const int start_rank = rank_of(square);
+    for (int d = 0; d < 4; ++d) {
+      int file = start_file + deltas[d][0];
+      int rank = start_rank + deltas[d][1];
+      while (is_on_board(file, rank)) {
+        const int next_file = file + deltas[d][0];
+        const int next_rank = rank + deltas[d][1];
+        if (is_on_board(next_file, next_rank)) {
+          mask |= square_bb(make_square(file, rank));
+        }
+        file = next_file;
+        rank = next_rank;
+      }
+    }
+    masks[static_cast<std::size_t>(i)] = mask;
+  }
+  return masks;
+}
+
+constexpr std::array<std::uint32_t, 65> make_offsets(
+    const std::array<Bitboard, 64>& masks) noexcept {
+  std::array<std::uint32_t, 65> offsets{};
+  for (std::size_t i = 0; i < 64; ++i) {
+    offsets[i + 1] =
+        offsets[i] + (std::uint32_t{1} << popcount(masks[i]));
+  }
+  return offsets;
+}
+
+constexpr std::array<std::uint8_t, 64> make_shifts(
+    const std::array<Bitboard, 64>& masks) noexcept {
+  std::array<std::uint8_t, 64> shifts{};
+  for (std::size_t i = 0; i < 64; ++i) {
+    shifts[i] = static_cast<std::uint8_t>(64 - popcount(masks[i]));
+  }
+  return shifts;
+}
+
+template <std::size_t Size>
+std::array<Bitboard, Size> make_sliding_table(
+    const std::array<Bitboard, 64>& masks,
+    const std::array<Bitboard, 64>& magics,
+    const std::array<std::uint8_t, 64>& shifts,
+    const std::array<std::uint32_t, 65>& offsets,
+    const int (&deltas)[4][2]) noexcept {
+  std::array<Bitboard, Size> table{};
+  for (std::size_t i = 0; i < 64; ++i) {
+    const Square square = static_cast<Square>(i);
+    const Bitboard mask = masks[i];
+    const Bitboard magic = magics[i];
+    const std::uint8_t shift = shifts[i];
+    const std::uint32_t offset = offsets[i];
+    Bitboard subset = 0;
+    do {
+      const Bitboard index =
+          ((subset & mask) * magic) >> shift;
+      table[static_cast<std::size_t>(offset) +
+            static_cast<std::size_t>(index)] =
+          sliding_attacks(square, deltas, subset);
+      subset = (subset - mask) & mask;
+    } while (subset != 0);
+  }
+  return table;
+}
+
+constexpr std::array<std::array<Bitboard, 64>, 2> kPawnAttacks =
+    make_pawn_table();
+constexpr std::array<Bitboard, 64> kKnightAttacks = make_knight_table();
+constexpr std::array<Bitboard, 64> kKingAttacks = make_king_table();
+
+constexpr std::array<Bitboard, 64> kRookMagics = {
+    0x1080004008801020ULL, 0x0840092002c03000ULL, 0x1900200010400900ULL,
+    0x0880100008000480ULL, 0x4200100420080200ULL, 0x8100020100080400ULL,
+    0x0200040110886200ULL, 0x0200008040220411ULL, 0x0404800084400220ULL,
+    0x0000401000402000ULL, 0x0086001081220440ULL, 0x0408800800100280ULL,
+    0x000a001201040820ULL, 0x8848800200840080ULL, 0x4001000100040200ULL,
+    0x0442000102105084ULL, 0x9080010020804100ULL, 0x0040404000201009ULL,
+    0x0000808010002009ULL, 0x2200090021d00100ULL, 0x0008008008040080ULL,
+    0x0004004002010040ULL, 0x0011040008015042ULL, 0x00000a0001768104ULL,
+    0x0000800080204009ULL, 0x2010004140002001ULL, 0x9800200280100080ULL,
+    0x1000100080080080ULL, 0x0050500500080100ULL, 0x0000020080040080ULL,
+    0x0c10010400420810ULL, 0x1040008200005104ULL, 0x01808240088004a0ULL,
+    0x0882804004802000ULL, 0x0880402001001100ULL, 0x2000210409001000ULL,
+    0x2000480131001500ULL, 0x0000800400800200ULL, 0x000002380c001003ULL,
+    0x4600084882000431ULL, 0x0080002000504000ULL, 0x0300500020004002ULL,
+    0x0040408200220011ULL, 0x0010040008004040ULL, 0x0000080004008080ULL,
+    0x0010040002008080ULL, 0x2012004881020004ULL, 0x8300842444820011ULL,
+    0x0088403882010200ULL, 0x0820400080210100ULL, 0x0110910040a00300ULL,
+    0x0801100280080480ULL, 0x0242009008200600ULL, 0x1002000489500200ULL,
+    0x0040800200010080ULL, 0x0091800041000080ULL, 0x0000209300488001ULL,
+    0x04c1002414824001ULL, 0x020020000b001041ULL, 0x7000100004200901ULL,
+    0x8002002004100802ULL, 0x30010002084c0007ULL, 0x0888221800813004ULL,
+    0x4000002840840112ULL,
+};
+
+constexpr std::array<Bitboard, 64> kBishopMagics = {
+    0x20c0090901061081ULL, 0x0024040094030104ULL, 0x8210810200290200ULL,
+    0x0011040484620000ULL, 0x0081104002221000ULL, 0x0009012011001350ULL,
+    0x0081010802400380ULL, 0x0000420210010408ULL, 0x0008105002280050ULL,
+    0x0001028484040044ULL, 0x2a00880810408804ULL, 0x7020022282000100ULL,
+    0x0084040420100a50ULL, 0x000401010840e000ULL, 0x2020020210420888ULL,
+    0x0008084202012010ULL, 0x2010400810018800ULL, 0x0445122008020840ULL,
+    0x0804100808002008ULL, 0x0008002104110100ULL, 0x0061005820080800ULL,
+    0x2001000200820100ULL, 0x480c210084010800ULL, 0x3004442500480420ULL,
+    0x1010102240048100ULL, 0x00182009084220a3ULL, 0x8803090a10004205ULL,
+    0x0208080040202020ULL, 0x000c044084010040ULL, 0x00a1010002004106ULL,
+    0x6008210020640202ULL, 0x1600902112860801ULL, 0x00042008c1220200ULL,
+    0x010c042002440140ULL, 0x5022080200040820ULL, 0x0402004042940100ULL,
+    0x0860108400008020ULL, 0x000c080022021000ULL, 0x0264080652822100ULL,
+    0x4005031221010401ULL, 0x0004502410008400ULL, 0x000500b010a20400ULL,
+    0x0415094050080800ULL, 0x080000201800a104ULL, 0x4022a80304000110ULL,
+    0x4012140802028020ULL, 0x40200104010100a0ULL, 0x12810806008b0c41ULL,
+    0x0020441008080000ULL, 0x2002120084045420ULL, 0x0704020062080002ULL,
+    0x0000001084040001ULL, 0x0322200891240200ULL, 0xf040200210024800ULL,
+    0x0140824832008042ULL, 0x000210020a004602ULL, 0x0083042805141020ULL,
+    0x002c12009a011000ULL, 0x0041a00044140400ULL, 0x00004004020a0202ULL,
+    0x0000140010020210ULL, 0x2864160811012200ULL, 0x2060080841082a17ULL,
+    0xa010041108003100ULL,
+};
+
+constexpr std::array<Bitboard, 64> kRookMasks = make_masks(kRookDeltas);
+constexpr std::array<Bitboard, 64> kBishopMasks = make_masks(kBishopDeltas);
+constexpr std::array<std::uint8_t, 64> kRookShifts = make_shifts(kRookMasks);
+constexpr std::array<std::uint8_t, 64> kBishopShifts =
+    make_shifts(kBishopMasks);
+constexpr std::array<std::uint32_t, 65> kRookOffsets =
+    make_offsets(kRookMasks);
+constexpr std::array<std::uint32_t, 65> kBishopOffsets =
+    make_offsets(kBishopMasks);
+
+constexpr std::uint32_t kRookTableSize = kRookOffsets[64];
+constexpr std::uint32_t kBishopTableSize = kBishopOffsets[64];
+
+// Built once during static initialization and immutable afterwards, so
+// lookups need no synchronization.
+const std::array<Bitboard, kRookTableSize> kRookTable =
+    make_sliding_table<kRookTableSize>(kRookMasks, kRookMagics, kRookShifts,
+                                      kRookOffsets, kRookDeltas);
+const std::array<Bitboard, kBishopTableSize> kBishopTable =
+    make_sliding_table<kBishopTableSize>(kBishopMasks, kBishopMagics,
+                                        kBishopShifts, kBishopOffsets,
+                                        kBishopDeltas);
+
+template <std::size_t Size>
+Bitboard lookup_sliding(Square square, Bitboard occupied,
+                        const std::array<Bitboard, 64>& masks,
+                        const std::array<Bitboard, 64>& magics,
+                        const std::array<std::uint8_t, 64>& shifts,
+                        const std::array<std::uint32_t, 65>& offsets,
+                        const std::array<Bitboard, Size>& table) noexcept {
+  const auto index = static_cast<std::size_t>(square);
+  const Bitboard relevant = occupied & masks[index];
+  const auto slot = static_cast<std::size_t>(
+      (relevant * magics[index]) >> shifts[index]);
+  return table[static_cast<std::size_t>(offsets[index]) + slot];
+}
+
 }  // namespace
 
 Bitboard pawn_attacks(Color color, Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  const int file = file_of(square);
-  const int rank = rank_of(square) + (color == Color::White ? 1 : -1);
-  Bitboard attacks = 0;
-  if (rank >= 0 && rank < 8) {
-    if (file > 0) {
-      attacks |= square_bb(make_square(file - 1, rank));
-    }
-    if (file < 7) {
-      attacks |= square_bb(make_square(file + 1, rank));
-    }
-  }
-  return attacks;
+  const std::size_t color_index = color == Color::White ? 0 : 1;
+  return kPawnAttacks[color_index][static_cast<std::size_t>(square)];
 }
 
 Bitboard knight_attacks(Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return step_attacks(square, kKnightDeltas, 8);
+  return kKnightAttacks[static_cast<std::size_t>(square)];
 }
 
 Bitboard king_attacks(Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return step_attacks(square, kKingDeltas, 8);
+  return kKingAttacks[static_cast<std::size_t>(square)];
 }
 
 Bitboard bishop_attacks(Square square, Bitboard occupied) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return ray_attacks(square, kBishopDeltas, 4, occupied);
+  return lookup_sliding(square, occupied, kBishopMasks, kBishopMagics,
+                        kBishopShifts, kBishopOffsets, kBishopTable);
 }
 
 Bitboard rook_attacks(Square square, Bitboard occupied) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return ray_attacks(square, kRookDeltas, 4, occupied);
+  return lookup_sliding(square, occupied, kRookMasks, kRookMagics, kRookShifts,
+                        kRookOffsets, kRookTable);
 }
 
 Bitboard queen_attacks(Square square, Bitboard occupied) noexcept {
@@ -168,7 +374,28 @@ Bitboard attackers_to(const position::Position& position, Square square,
 
 bool is_attacked(const position::Position& position, Square square,
                  Color by) noexcept {
-  return attackers_to(position, square, by) != 0;
+  if (square == Square::None) {
+    return false;
+  }
+  if ((pawn_attacks(opposite(by), square) &
+       position.pieces(by, PieceType::Pawn)) != 0) {
+    return true;
+  }
+  if ((knight_attacks(square) & position.pieces(by, PieceType::Knight)) != 0) {
+    return true;
+  }
+  if ((king_attacks(square) & position.pieces(by, PieceType::King)) != 0) {
+    return true;
+  }
+  const Bitboard occupied = position.occupancy();
+  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) |
+                            position.pieces(by, PieceType::Queen);
+  if ((bishop_attacks(square, occupied) & diagonal) != 0) {
+    return true;
+  }
+  const Bitboard straight = position.pieces(by, PieceType::Rook) |
+                            position.pieces(by, PieceType::Queen);
+  return (rook_attacks(square, occupied) & straight) != 0;
 }
 
 bool is_in_check(const position::Position& position, Color color) noexcept {
