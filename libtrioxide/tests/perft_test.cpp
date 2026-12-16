@@ -35,6 +35,7 @@ int main() {
   check_perft("start", trioxide::fen::kStartFen, 2, 400);
   check_perft("start", trioxide::fen::kStartFen, 3, 8902);
   check_perft("start", trioxide::fen::kStartFen, 4, 197281);
+  check_perft("start", trioxide::fen::kStartFen, 5, 4865609);
 
   check_perft("kiwipete",
               "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",

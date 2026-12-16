@@ -2,6 +2,7 @@
 #include <optional>
 #include <string_view>
 
+#include "trioxide/attack.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/move.hpp"
 #include "trioxide/movegen.hpp"
@@ -184,6 +185,24 @@ int main() {
     check(has_move(legal, ep), "unpinned en passant is legal");
   }
 
+  const auto ep_diagonal_pin =
+      parse("k6b/8/8/3pP3/8/8/8/K7 w - d6 0 1");
+  check(ep_diagonal_pin.has_value(), "parse diagonal en passant pin position");
+  if (ep_diagonal_pin.has_value()) {
+    const Move ep(Square::E5, Square::D6, PieceType::None,
+                  MoveFlags::Capture | MoveFlags::EnPassant);
+    std::vector<Move> pseudo;
+    generate_pseudo_legal(*ep_diagonal_pin, pseudo);
+    check(has_move(pseudo, ep), "pseudo generates diagonal pinned en passant");
+    const auto legal = generate_legal(*ep_diagonal_pin);
+    check(!has_move(legal, ep),
+          "en passant exposing a bishop check is illegal");
+    check(!has_move(legal, Move(Square::E5, Square::E6)),
+          "pawn cannot vacate the diagonal and expose a bishop check");
+    check(has_move(legal, Move(Square::A1, Square::B1)),
+          "king can step away while the bishop is blocked");
+  }
+
   const auto castle_in_check =
       parse("4r1k1/8/8/8/8/8/8/4K2R w K - 0 1");
   check(castle_in_check.has_value(), "parse castle in check position");
@@ -361,6 +380,20 @@ int main() {
           "pinned pawn can double push along the pin");
   }
 
+  const auto pinned_pawn_capture =
+      parse("k3r3/8/8/8/8/3b4/4P3/4K3 w - - 0 1");
+  check(pinned_pawn_capture.has_value(),
+        "parse pinned pawn capture position");
+  if (pinned_pawn_capture.has_value()) {
+    const Move capture(Square::E2, Square::D3, PieceType::None,
+                       MoveFlags::Capture);
+    const auto legal = generate_legal(*pinned_pawn_capture);
+    check(!has_move(legal, capture),
+          "pinned pawn cannot capture off the pin line");
+    check(has_move(legal, Move(Square::E2, Square::E3)),
+          "pinned pawn still pushes along the pin");
+  }
+
   const auto double_check_capture =
       parse("4k3/8/8/8/8/8/2n1r3/4K3 w - - 0 1");
   check(double_check_capture.has_value(), "parse double check capture position");
@@ -476,6 +509,48 @@ int main() {
     check(!has_move(legal, Move(Square::E1, Square::C1, PieceType::None,
                                 MoveFlags::Castle)),
           "white cannot castle queenside through attacked D1");
+  }
+
+  const auto castle_destination_attacked =
+      parse("4k3/8/8/8/8/8/6r1/4K2R w K - 0 1");
+  check(castle_destination_attacked.has_value(),
+        "parse castle destination attacked position");
+  if (castle_destination_attacked.has_value()) {
+    const auto legal = generate_legal(*castle_destination_attacked);
+    check(!has_move(legal, Move(Square::E1, Square::G1, PieceType::None,
+                                MoveFlags::Castle)),
+          "cannot castle into an attacked G1");
+  }
+
+  const auto knight_promotion_check =
+      parse("8/3k1P2/8/8/8/8/8/4K3 w - - 0 1");
+  check(knight_promotion_check.has_value(),
+        "parse knight promotion check position");
+  if (knight_promotion_check.has_value()) {
+    const Move promote_knight(Square::F7, Square::F8, PieceType::Knight,
+                              MoveFlags::None);
+    const auto legal = generate_legal(*knight_promotion_check);
+    check(has_move(legal, promote_knight),
+          "knight promotion giving check is generated");
+    Position after = *knight_promotion_check;
+    after.apply_move(promote_knight);
+    check(trioxide::attack::is_in_check(after, Color::Black),
+          "knight promotion checks the black king");
+  }
+
+  const auto king_adjacent =
+      parse("8/8/8/4k3/8/4K3/8/8 w - - 0 1");
+  check(king_adjacent.has_value(), "parse adjacent kings position");
+  if (king_adjacent.has_value()) {
+    const auto legal = generate_legal(*king_adjacent);
+    check(!has_move(legal, Move(Square::E3, Square::E4)),
+          "king cannot step next to the enemy king on the file");
+    check(!has_move(legal, Move(Square::E3, Square::D4)),
+          "king cannot step next to the enemy king on the left diagonal");
+    check(!has_move(legal, Move(Square::E3, Square::F4)),
+          "king cannot step next to the enemy king on the right diagonal");
+    check(has_move(legal, Move(Square::E3, Square::D3)),
+          "king can step away from the enemy king");
   }
 
   const auto castle_missing_rook =
