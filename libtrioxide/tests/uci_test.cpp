@@ -181,6 +181,9 @@ int main() {
         "advertises Move Overhead option");
   check(contains(text, "option name Ponder type check default false"),
         "advertises Ponder option");
+  check(contains(text, "option name UCI_ShowWDL type check default false"),
+        "advertises UCI_ShowWDL option");
+  check(!contains(text, " wdl "), "wdl is hidden by default");
   check(contains(text, "uciok"), "uciok reply");
   check(contains(text, "readyok"), "readyok reply");
 
@@ -331,6 +334,33 @@ int main() {
   check(ponder_stop_moves.size() == 1 && start.has_value() &&
             is_legal_in(*start, ponder_stop_moves[0]),
         "stop ends pondering with a legal bestmove");
+
+  std::istringstream wdl_script(
+      "uci\n"
+      "setoption name UCI_ShowWDL value true\n"
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "setoption name uci_showwdl value false\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream wdl_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, wdl_script, wdl_output);
+  const std::string wdl_text = wdl_output.str();
+  const auto wdl_pos = wdl_text.find(" wdl ");
+  check(wdl_pos != std::string::npos, "UCI_ShowWDL adds wdl to info lines");
+  if (wdl_pos != std::string::npos) {
+    const std::string_view tail =
+        std::string_view(wdl_text).substr(wdl_pos + 5);
+    check(tail.rfind("1000 0 0 ", 0) == 0,
+          "winning mate reports certain win in wdl");
+  }
+  const auto second_info = wdl_text.rfind("info depth 1");
+  check(second_info != std::string::npos &&
+            wdl_text.find(" wdl ", second_info) == std::string::npos,
+        "turning UCI_ShowWDL off hides wdl again");
 
   std::istringstream perft_script(
       "position startpos\n"

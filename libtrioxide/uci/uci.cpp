@@ -1,8 +1,10 @@
 #include "trioxide/uci.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -291,6 +293,34 @@ std::string score_text(types::Score score) {
   return "score cp " + std::to_string(score);
 }
 
+// Map a centipawn score to win/draw/loss permille with a logistic model.
+// The expected score follows the standard logistic curve
+// 1 / (1 + exp(-0.00368208 * cp)), which maps +100 cp to about 59% expected
+// score. The draw share shrinks as the expected score leaves even:
+// draw = 0.5 * (1 - (2 * expected - 1)^2). Win and loss split the rest around
+// the expected score, win = expected - draw / 2 and loss = 1 - expected -
+// draw / 2. Scores clamp to +/-4000 cp so mate scores report as certain.
+std::string wdl_text(types::Score score) {
+  constexpr double kLogisticSlope = 0.00368208;
+  constexpr double kMaxDraw = 0.5;
+  constexpr double kMaxCp = 4000.0;
+  const double cp = std::clamp(static_cast<double>(score), -kMaxCp, kMaxCp);
+  const double expected = 1.0 / (1.0 + std::exp(-kLogisticSlope * cp));
+  const double edge = 2.0 * expected - 1.0;
+  const double draw = kMaxDraw * (1.0 - edge * edge);
+  const double win = std::clamp(expected - 0.5 * draw, 0.0, 1.0);
+  const double loss = std::clamp(1.0 - expected - 0.5 * draw, 0.0, 1.0);
+  const int win_permille =
+      static_cast<int>(std::lround(win * 1000.0));
+  const int loss_permille =
+      static_cast<int>(std::lround(loss * 1000.0));
+  const int draw_permille =
+      std::max(0, 1000 - win_permille - loss_permille);
+  return " wdl " + std::to_string(win_permille) + ' ' +
+         std::to_string(draw_permille) + ' ' +
+         std::to_string(loss_permille);
+}
+
 std::string pv_text(const search::Info& info) {
   if (info.pv.empty()) {
     return move_to_uci(info.best_move);
@@ -307,16 +337,19 @@ std::string pv_text(const search::Info& info) {
 
 using EmitFunction = std::function<void(std::string_view)>;
 
-void emit_info(const search::Info& info, const EmitFunction& emit) {
+void emit_info(const search::Info& info, bool show_wdl,
+               const EmitFunction& emit) {
   const types::Depth seldepth =
       info.seldepth > 0 ? info.seldepth : info.depth;
-  const std::string line = "info depth " + std::to_string(info.depth) + ' ' +
-                           score_text(info.score) + " seldepth " +
-                           std::to_string(seldepth) + " nodes " +
-                           std::to_string(info.nodes) + " nps " +
-                           std::to_string(info.nps) + " hashfull " +
-                           std::to_string(info.hashfull) + " pv " +
-                           pv_text(info);
+  std::string line = "info depth " + std::to_string(info.depth) + ' ' +
+                     score_text(info.score);
+  if (show_wdl) {
+    line += wdl_text(info.score);
+  }
+  line += " seldepth " + std::to_string(seldepth) + " nodes " +
+          std::to_string(info.nodes) + " nps " +
+          std::to_string(info.nps) + " hashfull " +
+          std::to_string(info.hashfull) + " pv " + pv_text(info);
   emit(line);
 }
 
@@ -384,7 +417,8 @@ void run_search(const position::Position& position,
                 time::Values time_values,
                 const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
-                const std::atomic<bool>& ponderhit_requested, int threads) {
+                const std::atomic<bool>& ponderhit_requested, int threads,
+                bool show_wdl) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
   limits.stop_flag = &stop_requested;
@@ -419,7 +453,9 @@ void run_search(const position::Position& position,
   }
   const auto result = search::search(
       position, limits, eval,
-      [&emit](const search::Info& info) { emit_info(info, emit); });
+      [&emit, show_wdl](const search::Info& info) {
+        emit_info(info, show_wdl, emit);
+      });
   if (result.best_move.is_null()) {
     emit("bestmove 0000");
     return;
@@ -440,6 +476,7 @@ struct Options {
   int move_overhead_ms = 0;
   bool move_overhead_set = false;
   bool ponder = false;
+  bool show_wdl = false;
 };
 
 bool apply_setoption(const std::vector<std::string_view>& fields,
@@ -491,6 +528,14 @@ bool apply_setoption(const std::vector<std::string_view>& fields,
       options.ponder = true;
     } else if (lowered == "false" || lowered == "0") {
       options.ponder = false;
+    }
+  }
+  if (name == "uci_showwdl") {
+    const std::string lowered = to_lower(value);
+    if (lowered == "true" || lowered == "1") {
+      options.show_wdl = true;
+    } else if (lowered == "false" || lowered == "0") {
+      options.show_wdl = false;
     }
   }
   return false;
@@ -599,6 +644,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       emit("option name Move Overhead type spin default " +
            std::to_string(default_overhead) + " min 0 max 5000");
       emit("option name Ponder type check default false");
+      emit("option name UCI_ShowWDL type check default false");
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
@@ -663,11 +709,12 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       }
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
                             search_position, search_history, go_line, eval,
-                            time_values, search_threads = options.threads]() {
+                            time_values, search_threads = options.threads,
+                            show_wdl = options.show_wdl]() {
         const auto go_fields = util::split_fields(go_line);
         run_search(search_position, go_fields, emit, eval, time_values,
                    search_history, stop_requested, ponderhit_requested,
-                   search_threads);
+                   search_threads, show_wdl);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);
