@@ -1871,11 +1871,10 @@ def main(argv: list[str] | None = None) -> int:
                         finished.add(game_no)
                         continue
                     try:
-                        result = future.result()
+                        future.result()
                     except (GameAborted, concurrent.futures.CancelledError):
-                        finished.add(game_no)
-                    else:
-                        record_result(game_no, result)
+                        pass
+                    finished.add(game_no)
                 running.clear()
                 flush_games()
             pool.shutdown(wait=True, cancel_futures=True)
