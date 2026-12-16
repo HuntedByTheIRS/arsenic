@@ -121,11 +121,47 @@ tools/match.py --a arsenic --b stockfish --games 400 \
   --openings tools/openings_random.txt --sprt 0 10 --alpha 0.05 --beta 0.05
 ```
 
+## fastchess runner
+
+`tools/fastchess_ab.py` wraps fastchess alpha for paired candidate and baseline
+matches. It resolves engines like `tools/match.py`, builds the fastchess command
+with `-engine` options, `-each depth` or `-each tc`, an EPD opening book, and
+`-repeat` so each round plays the opening with colors swapped. Engine options
+such as Hash, Threads, Move Overhead, and Ponder pass through as
+`option.NAME=VALUE` tokens. Hash defaults to 16 MB per engine unless `--hash`
+or an engine option sets it. fastchess runs in a temporary working directory so
+its `config.json` does not land in the repository.
+
+```bash
+tools/fastchess_ab.py --candidate build/arsenic/arsenic \
+  --baseline build/arsenic/arsenic --rounds 10 --depth 5 --concurrency 4
+tools/fastchess_ab.py --candidate arsenic --baseline stockfish \
+  --tc 5+0.05 --rounds 5 --openings tools/openings_random.txt --seed 7
+tools/fastchess_ab.py --candidate arsenic --baseline /tmp/baseline \
+  --rounds 20 --candidate-option Hash=64 --baseline-option Hash=64
+```
+
+`--openings FILE` accepts an EPD file or a `tools/match.py` opening file. Match
+files are converted with `tools/openings_to_epd.py` into a temporary EPD that
+is removed after the match. The default is `tools/openings_random.txt`.
+`--seed N` sets fastchess `-srand` for opening order randomization, `--rounds
+N` defaults to 10, and `--concurrency N` (alias `--parallel`) defaults to the
+smaller of 4 and the CPU count. `--pgn FILE` writes games with append disabled,
+and `--quiet` suppresses the fastchess output while keeping the parsed summary.
+
+The summary reads the final fastchess block and reports games, candidate wins,
+draws, baseline wins, score, and Elo difference with fastchess's reported +/-
+margin. A 0% or 100% score has no finite Elo, so the summary prints n/a. When
+fastchess is missing or exits non-zero, the wrapper exits non-zero with an
+`error:` message. Set `FASTCHESS` or pass `--fastchess PATH` when fastchess is
+not in PATH or `/usr/sbin`.
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,
-the committed random suite, SPRT decisions, parallel SPRT early stopping and
-engine cleanup, and the normal match path without `--sprt`.
+the committed random suite, the EPD converter, SPRT decisions, parallel SPRT
+early stopping and engine cleanup, the fastchess command builder, parser, and
+fake-runner path, and the normal match path without `--sprt`.
 
 ```bash
 python3 tools/test_tools.py
