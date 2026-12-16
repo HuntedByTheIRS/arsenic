@@ -1,6 +1,8 @@
 #include "trioxide/evaluation.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 
 #include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
@@ -165,6 +167,13 @@ Parameters make_default_parameters() noexcept {
   parameters.king_attack_weight[rook] = {14, 3};
   parameters.king_attack_weight[queen] = {20, 5};
   parameters.king_attack_weight[king] = {0, 0};
+
+  parameters.rook_open_file_bonus = {20, 12};
+  parameters.rook_semi_open_file_bonus = {10, 6};
+  parameters.rook_seventh_rank_bonus = {18, 22};
+  parameters.knight_outpost_bonus = {18, 14};
+  parameters.king_attack_stack_bonus = {12, 3};
+  parameters.passed_pawn_king_bonus = {0, 8};
   return parameters;
 }
 
@@ -231,6 +240,8 @@ Score pawn_structure_score(const position::Position& position, Color color,
     }
   }
 
+  const Score king_support = blend(parameters.passed_pawn_king_bonus, phase);
+  const Square king = position.king_square(color);
   Bitboard remaining = pawns;
   while (remaining != 0) {
     const Square square = bitboard::pop_lsb(remaining);
@@ -239,7 +250,77 @@ Score pawn_structure_score(const position::Position& position, Color color,
         0) {
       total += blend(parameters.passed_pawn_bonus[relative_rank(color, square)],
                      phase);
+      if (king != Square::None && king_support != 0) {
+        const int file_distance =
+            std::abs(types::file_of(square) - types::file_of(king));
+        const int rank_distance =
+            std::abs(types::rank_of(square) - types::rank_of(king));
+        const int distance = std::max(file_distance, rank_distance);
+        if (distance < 5) {
+          total += king_support * (5 - distance);
+        }
+      }
     }
+  }
+  return total;
+}
+
+Score rook_placement_score(const position::Position& position, Color color,
+                           const Parameters& parameters, int phase) noexcept {
+  const Score open = blend(parameters.rook_open_file_bonus, phase);
+  const Score semi = blend(parameters.rook_semi_open_file_bonus, phase);
+  const Score seventh = blend(parameters.rook_seventh_rank_bonus, phase);
+  if (open == 0 && semi == 0 && seventh == 0) {
+    return 0;
+  }
+  Score total = 0;
+  const Bitboard own_pawns = position.pieces(color, PieceType::Pawn);
+  const Bitboard enemy_pawns =
+      position.pieces(types::opposite(color), PieceType::Pawn);
+  Bitboard rooks = position.pieces(color, PieceType::Rook);
+  while (rooks != 0) {
+    const Square square = bitboard::pop_lsb(rooks);
+    if (open != 0 || semi != 0) {
+      const Bitboard file_mask = bitboard::file_bb(types::file_of(square));
+      if ((own_pawns & file_mask) == 0) {
+        total += (enemy_pawns & file_mask) == 0 ? open : semi;
+      }
+    }
+    if (seventh != 0 && relative_rank(color, square) == 6) {
+      total += seventh;
+    }
+  }
+  return total;
+}
+
+Score knight_outpost_score(const position::Position& position, Color color,
+                           const Parameters& parameters, int phase) noexcept {
+  const Score bonus = blend(parameters.knight_outpost_bonus, phase);
+  if (bonus == 0) {
+    return 0;
+  }
+  Score total = 0;
+  const Bitboard own_pawns = position.pieces(color, PieceType::Pawn);
+  const Bitboard enemy_pawns =
+      position.pieces(types::opposite(color), PieceType::Pawn);
+  Bitboard knights = position.pieces(color, PieceType::Knight);
+  while (knights != 0) {
+    const Square square = bitboard::pop_lsb(knights);
+    const int rank = relative_rank(color, square);
+    if (rank < 3 || rank > 5) {
+      continue;
+    }
+    const Bitboard defenders =
+        attack::pawn_attacks(types::opposite(color), square) & own_pawns;
+    if (defenders == 0) {
+      continue;
+    }
+    const Bitboard attackers =
+        attack::pawn_attacks(color, square) & enemy_pawns;
+    if (attackers != 0) {
+      continue;
+    }
+    total += bonus;
   }
   return total;
 }
@@ -307,10 +388,12 @@ Score king_safety_score(const position::Position& position, Color color,
   const Bitboard king_zone =
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
+  const Score stack = blend(parameters.king_attack_stack_bonus, phase);
+  int attackers = 0;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
     const Score weight = blend(parameters.king_attack_weight[index], phase);
-    if (weight == 0) {
+    if (weight == 0 && stack == 0) {
       continue;
     }
     const auto type = static_cast<PieceType>(index);
@@ -320,9 +403,13 @@ Score king_safety_score(const position::Position& position, Color color,
       const Bitboard attacks =
           attack::attacks_from(type, enemy, square, occupied);
       if ((attacks & king_zone) != 0) {
+        ++attackers;
         total -= weight;
       }
     }
+  }
+  if (attackers > 1) {
+    total -= stack * (attackers - 1);
   }
   return total;
 }
@@ -357,6 +444,8 @@ Score score_for_color(const position::Position& position, Color color,
   total += pawn_structure_score(position, color, parameters, phase);
   total += mobility_score(position, color, parameters, phase);
   total += king_safety_score(position, color, parameters, phase);
+  total += rook_placement_score(position, color, parameters, phase);
+  total += knight_outpost_score(position, color, parameters, phase);
   return total;
 }
 

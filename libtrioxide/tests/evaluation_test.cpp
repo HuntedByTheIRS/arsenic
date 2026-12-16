@@ -113,6 +113,52 @@ int main() {
   check(score_of("4k3/3p4/8/4P3/8/8/8/4K3 w - - 0 1", passed) == 0,
         "enemy pawn ahead blocks a passed pawn");
 
+  evaluation::Parameters rook_files;
+  rook_files.rook_open_file_bonus = {25, 25};
+  rook_files.rook_semi_open_file_bonus = {12, 12};
+  check(score_of("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", rook_files) == 25,
+        "rook on an open file scores");
+  check(score_of("4k3/p7/8/8/8/8/8/R3K3 w - - 0 1", rook_files) == 12,
+        "rook on a semi-open file scores");
+  check(score_of("4k3/p7/8/8/8/8/P7/R3K3 w - - 0 1", rook_files) == 0,
+        "rook behind an own pawn gets no file bonus");
+  check(score_of("r3k3/8/8/8/8/8/8/4K3 b - - 0 1", rook_files) == 25,
+        "black rook open file is symmetric");
+
+  evaluation::Parameters rook_seventh;
+  rook_seventh.rook_seventh_rank_bonus = {18, 18};
+  check(score_of("4k3/R7/8/8/8/8/8/4K3 w - - 0 1", rook_seventh) == 18,
+        "rook on the seventh rank scores");
+  check(score_of("4k3/8/8/8/8/8/r7/4K3 b - - 0 1", rook_seventh) == 18,
+        "black rook on the seventh rank is symmetric");
+
+  evaluation::Parameters rook_taper;
+  rook_taper.rook_open_file_bonus = {10, 30};
+  check(score_of("4k3/8/8/8/8/8/8/RQ2K3 w - - 0 1", rook_taper) == 25,
+        "rook open file bonus blends by phase");
+
+  evaluation::Parameters outpost;
+  outpost.knight_outpost_bonus = {20, 20};
+  check(score_of("4k3/8/8/4N3/3P4/8/8/4K3 w - - 0 1", outpost) == 20,
+        "supported knight on an outpost scores");
+  check(score_of("4k3/8/8/4N3/8/8/8/4K3 w - - 0 1", outpost) == 0,
+        "undefended knight gets no outpost bonus");
+  check(score_of("4k3/8/3p4/4N3/3P4/8/8/4K3 w - - 0 1", outpost) == 0,
+        "enemy pawn attacking the knight denies the outpost");
+  check(score_of("4k3/8/8/8/8/3N4/2P5/4K3 w - - 0 1", outpost) == 0,
+        "knight below rank four gets no outpost bonus");
+  check(score_of("4k3/8/8/3p4/4n3/8/8/4K3 b - - 0 1", outpost) == 20,
+        "black knight outpost is symmetric");
+
+  evaluation::Parameters passed_king;
+  passed_king.passed_pawn_king_bonus = {0, 10};
+  check(score_of("4k3/8/8/4P3/4K3/8/8/8 w - - 0 1", passed_king) == 40,
+        "king next to a passed pawn adds an endgame bonus");
+  check(score_of("7k/8/8/8/P7/8/8/7K w - - 0 1", passed_king) == 0,
+        "distant king gets no passed pawn bonus");
+  check(score_of("4k3/8/8/4P3/4K3/8/8/Q7 w - - 0 1", passed_king) == 32,
+        "passed pawn king bonus blends by phase");
+
   evaluation::Parameters bishop_pair;
   bishop_pair.bishop_pair_bonus = {25, 25};
   check(score_of("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1", bishop_pair) == 25,
@@ -134,6 +180,16 @@ int main() {
   king_attack.king_attack_weight[static_cast<int>(PieceType::Queen)] = {15, 15};
   check(score_of("4k3/8/8/6Q1/8/8/8/4K3 w - - 0 1", king_attack) == 15,
         "piece pressure on the king zone is penalized");
+
+  evaluation::Parameters king_stack;
+  king_stack.king_attack_stack_bonus = {10, 10};
+  check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 10,
+        "multiple attackers add a stack penalty");
+  check(score_of("4k3/8/8/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 0,
+        "single attacker has no stack penalty");
+  king_stack.king_attack_stack_bonus = {20, 0};
+  check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 4,
+        "king attack stack penalty blends by phase");
 
   evaluation::Parameters taper;
   taper.king_endgame_weight = 1;
@@ -186,6 +242,9 @@ int main() {
   check(score_of("4k3/2p2ppp/8/3n4/8/5N2/PPP2PPP/4K3 w - - 0 1", defaults) ==
             score_of("4k3/ppp2ppp/5n2/8/3N4/8/2P2PPP/4K3 b - - 0 1", defaults),
         "evaluation is symmetric under color swap");
+  check(score_of("4k3/8/8/4P3/3N4/2P5/8/4K2R w - - 0 1", defaults) ==
+            score_of("4k2r/8/2p5/3n4/4p3/8/8/4K3 b - - 0 1", defaults),
+        "positional terms are symmetric under color swap");
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";

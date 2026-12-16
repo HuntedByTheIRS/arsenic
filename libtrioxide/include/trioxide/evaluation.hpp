@@ -36,6 +36,22 @@ struct Parameters {
   std::array<TaperedValue, 6> mobility{};
   TaperedValue pawn_shield_bonus{};
   std::array<TaperedValue, 6> king_attack_weight{};
+
+  // Rook placement on open and semi-open files and on the seventh rank.
+  TaperedValue rook_open_file_bonus{};
+  TaperedValue rook_semi_open_file_bonus{};
+  TaperedValue rook_seventh_rank_bonus{};
+
+  // Knight on relative rank 4 to 6, defended by an own pawn, and not
+  // attacked by an enemy pawn.
+  TaperedValue knight_outpost_bonus{};
+
+  // Extra penalty per attacker beyond the first that reaches the king zone.
+  TaperedValue king_attack_stack_bonus{};
+
+  // Bonus per passed pawn scaled by the own king's closeness, from 4 times
+  // the weight when adjacent down to zero at distance 5 or more.
+  TaperedValue passed_pawn_king_bonus{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
