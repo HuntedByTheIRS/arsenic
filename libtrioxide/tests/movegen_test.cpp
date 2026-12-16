@@ -588,6 +588,7 @@ int main() {
   if (start.has_value()) {
     check(count_legal(*start) == 20, "start legal move count helper");
   }
+  check(count_legal(Position{}) == 0, "count_legal on empty position");
 
   const std::pair<std::string_view, std::string_view> count_positions[] = {
       {"start", trioxide::fen::kStartFen},
@@ -603,6 +604,15 @@ int main() {
       {"pinned en passant", "4k3/8/8/K2pP2r/8/8/8/8 w - d6 0 1"},
       {"check evasions", "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1"},
       {"double check", "4k3/8/8/8/1b6/8/8/4K2r w - - 0 1"},
+      {"pinned pawn push", "k3r3/8/8/8/8/8/4P3/4K3 w - - 0 1"},
+      {"pinned pawn capture", "k3r3/8/8/8/8/3b4/4P3/4K3 w - - 0 1"},
+      {"white diagonal ep pin", "k6b/8/8/3pP3/8/8/8/K7 w - d6 0 1"},
+      {"black pinned ep", "8/8/8/8/k2Pp2R/8/8/4K3 b - d3 0 1"},
+      {"promotion captures", "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1"},
+      {"black promotion", "4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1"},
+      {"knight promotion check", "8/3k1P2/8/8/8/8/8/4K3 w - - 0 1"},
+      {"castling", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"},
+      {"castling through check", "4k3/8/8/8/8/8/5r2/4K2R w K - 0 1"},
   };
   for (const auto& [name, fen_text] : count_positions) {
     const auto position = parse(fen_text);
