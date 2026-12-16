@@ -6,12 +6,14 @@ libtrioxide owns the parts that should behave the same everywhere: board represe
 
 ## Status
 
-The build rules, core types, and bitboard helpers exist. The rest of the topic directories are placeholders waiting for implementation.
+The build rules, core types, bitboard helpers, position state, and FEN parsing exist. The rest of the topic directories are placeholders waiting for implementation.
 
 Current headers:
 
-- `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Square`, and square index helpers.
+- `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Piece`, `CastlingRight`, `Square`, and square and piece helpers.
 - `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single`.
+- `include/trioxide/position.hpp`: `Position` with piece bitboards, occupancy, side to move, castling rights, en passant square, and move clocks.
+- `include/trioxide/fen.hpp`: `kStartFen`, `parse_fen`, and `to_fen`.
 - `include/trioxide/version.hpp`: library name and version.
 
 ## Usage

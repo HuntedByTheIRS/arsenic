@@ -7,7 +7,7 @@ Goals for the first two milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: build plumbing, core types, and bitboard helpers are in place. Next up is 0.1.1.
+Current state: 0.1.1 complete (position state and FEN parse/write). Next up is 0.1.2.
 
 ## 0.1 — Basic functioning usable engine
 

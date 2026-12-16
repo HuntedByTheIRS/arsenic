@@ -2,7 +2,15 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.0)
+## Unreleased (0.1.1)
+
+### Added
+
+- `Piece` and `CastlingRight` types in `types.hpp` with color and type helpers (`05e219f`).
+- `Position` in `position.hpp` for piece placement, occupancy, side to move, castling rights, en passant square, halfmove clock, and fullmove number (`05e219f`).
+- FEN parser and writer in `fen.hpp` and `fen/fen.cpp` with `kStartFen`, input validation, and tests for the start position, Kiwipete, en passant, partial castling, short FENs, and invalid inputs (`05e219f`).
+
+## 0.1.0
 
 ### Added
 
