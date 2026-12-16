@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import concurrent.futures
 import datetime
 import math
 import os
 import queue
 import random
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
@@ -660,10 +662,13 @@ class EngineProtocolError(EngineError):
 
 
 _ACTIVE_ENGINES: list["Engine"] = []
+_ACTIVE_ENGINES_LOCK = threading.Lock()
 
 
 def _cleanup_engines() -> None:
-    for engine in list(_ACTIVE_ENGINES):
+    with _ACTIVE_ENGINES_LOCK:
+        engines = list(_ACTIVE_ENGINES)
+    for engine in engines:
         try:
             engine.close()
         except Exception:
@@ -683,6 +688,7 @@ class Engine:
         self.log: list[str] = []
         self.reader: threading.Thread | None = None
         self.id_name: str | None = None
+        self._close_lock = threading.Lock()
 
     def start(self, timeout: float = 20.0) -> None:
         try:
@@ -696,7 +702,8 @@ class Engine:
             )
         except OSError as exc:
             raise EngineError(f"failed to start {self.path}: {exc}") from exc
-        _ACTIVE_ENGINES.append(self)
+        with _ACTIVE_ENGINES_LOCK:
+            _ACTIVE_ENGINES.append(self)
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
 
@@ -779,40 +786,42 @@ class Engine:
         return tokens[1]
 
     def close(self) -> None:
-        proc = self.proc
-        self.proc = None
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None and proc.stdin is not None:
-                try:
-                    proc.stdin.write("quit\n")
-                    proc.stdin.flush()
-                except (BrokenPipeError, OSError, ValueError):
-                    pass
-                try:
-                    proc.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    proc.terminate()
+        with self._close_lock:
+            proc = self.proc
+            self.proc = None
+            if proc is None:
+                return
+            try:
+                if proc.poll() is None and proc.stdin is not None:
+                    try:
+                        proc.stdin.write("quit\n")
+                        proc.stdin.flush()
+                    except (BrokenPipeError, OSError, ValueError):
+                        pass
                     try:
                         proc.wait(timeout=1.0)
                     except subprocess.TimeoutExpired:
-                        proc.kill()
+                        proc.terminate()
                         try:
                             proc.wait(timeout=1.0)
                         except subprocess.TimeoutExpired:
-                            pass
-        finally:
-            for stream in (proc.stdin, proc.stdout):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except Exception:
-                    pass
-            try:
-                _ACTIVE_ENGINES.remove(self)
-            except ValueError:
-                pass
+                            proc.kill()
+                            try:
+                                proc.wait(timeout=1.0)
+                            except subprocess.TimeoutExpired:
+                                pass
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    try:
+                        if stream is not None:
+                            stream.close()
+                    except Exception:
+                        pass
+                with _ACTIVE_ENGINES_LOCK:
+                    try:
+                        _ACTIVE_ENGINES.remove(self)
+                    except ValueError:
+                        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1112,8 +1121,6 @@ def play_game(
     opening_entry: dict,
     max_plies: int | None,
     timeout_override: float | None,
-    pgn_path: str | None,
-    quiet: bool,
 ) -> dict:
     opening = prepare_opening(opening_entry)
     board: Board = opening["board"]
@@ -1163,7 +1170,7 @@ def play_game(
                 return _finish_game(
                     game_no, spec_a, spec_b, a_is_white, opening, board,
                     all_uci, all_san, winner, reason, termination,
-                    start_time, pgn_path, quiet, initial_side, initial_fullmove,
+                    start_time, initial_side, initial_fullmove,
                     base_fen,
                 )
             try:
@@ -1173,7 +1180,7 @@ def play_game(
                 return _finish_game(
                     game_no, spec_a, spec_b, a_is_white, opening, board,
                     all_uci, all_san, winner, reason, termination,
-                    start_time, pgn_path, quiet, initial_side, initial_fullmove,
+                    start_time, initial_side, initial_fullmove,
                     base_fen,
                 )
 
@@ -1190,7 +1197,7 @@ def play_game(
             return _finish_game(
                 game_no, spec_a, spec_b, a_is_white, opening, board,
                 all_uci, all_san, winner, reason, termination,
-                start_time, pgn_path, quiet, initial_side, initial_fullmove,
+                start_time, initial_side, initial_fullmove,
                 base_fen,
             )
 
@@ -1291,7 +1298,7 @@ def play_game(
     return _finish_game(
         game_no, spec_a, spec_b, a_is_white, opening, board,
         all_uci, all_san, winner, reason, termination,
-        start_time, pgn_path, quiet, initial_side, initial_fullmove,
+        start_time, initial_side, initial_fullmove,
         base_fen,
     )
 
@@ -1309,8 +1316,6 @@ def _finish_game(
     reason: str,
     termination: str,
     start_time: float,
-    pgn_path: str | None,
-    quiet: bool,
     initial_side: str,
     initial_fullmove: int,
     base_fen: str | None,
@@ -1325,14 +1330,11 @@ def _finish_game(
 
     white_name = spec_a.label if a_is_white else spec_b.label
     black_name = spec_b.label if a_is_white else spec_a.label
-    if pgn_path:
-        text = pgn_game(
-            game_no, white_name, black_name, pgn_result, all_san,
-            initial_side, initial_fullmove, base_fen,
-            termination if termination else "normal",
-        )
-        with open(pgn_path, "a", encoding="utf-8") as handle:
-            handle.write(text)
+    pgn_text = pgn_game(
+        game_no, white_name, black_name, pgn_result, all_san,
+        initial_side, initial_fullmove, base_fen,
+        termination if termination else "normal",
+    )
 
     a_color = "W" if a_is_white else "B"
     b_color = "B" if a_is_white else "W"
@@ -1343,13 +1345,11 @@ def _finish_game(
     else:
         outcome = "draw"
     moves_played = len(all_san)
-    if not quiet:
-        print(
-            f"game {game_no}: {spec_a.label} ({a_color}) vs {spec_b.label} ({b_color})"
-            f" | {opening['name']} | {pgn_result} {outcome} ({reason or 'unknown'})"
-            f" | {moves_played} plies | {elapsed:.1f}s",
-            flush=True,
-        )
+    line = (
+        f"game {game_no}: {spec_a.label} ({a_color}) vs {spec_b.label} ({b_color})"
+        f" | {opening['name']} | {pgn_result} {outcome} ({reason or 'unknown'})"
+        f" | {moves_played} plies | {elapsed:.1f}s"
+    )
     return {
         "game": game_no,
         "winner": winner,
@@ -1362,6 +1362,8 @@ def _finish_game(
         "a_is_white": a_is_white,
         "san": all_san,
         "uci": all_uci,
+        "pgn": pgn_text,
+        "line": line,
     }
 
 
@@ -1376,6 +1378,22 @@ def estimated_elo(score_fraction: float) -> tuple[float | None, str]:
     return diff, f"{diff:+.1f}"
 
 
+def wilson_interval(p: float, n: int, z: float) -> tuple[float, float]:
+    if n <= 0:
+        return 0.0, 1.0
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    margin = z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n) / denom
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def elo_from_score(score_fraction: float) -> float | None:
+    if score_fraction <= 0.0 or score_fraction >= 1.0:
+        return None
+    return -400.0 * math.log10(1.0 / score_fraction - 1.0)
+
+
 def print_summary(
     spec_a: EngineSpec,
     spec_b: EngineSpec,
@@ -1383,21 +1401,42 @@ def print_summary(
     total_elapsed: float,
     control_a: Control,
     control_b: Control,
+    confidence: float = 0.95,
 ) -> None:
     games = len(results)
     a_wins = sum(1 for r in results if r["winner"] == "A")
     b_wins = sum(1 for r in results if r["winner"] == "B")
     draws = games - a_wins - b_wins
     score = a_wins + 0.5 * draws
-    pct = (score / games * 100.0) if games else 0.0
-    elo, elo_text = estimated_elo(score / games if games else 0.0)
+    score_fraction = score / games if games else 0.0
+    pct = score_fraction * 100.0
+    elo, elo_text = estimated_elo(score_fraction)
+    conf_pct = f"{confidence * 100:g}%"
+    z = statistics.NormalDist().inv_cdf(0.5 + confidence / 2.0)
+    lo_p, hi_p = wilson_interval(score_fraction, games, z)
+    lo_elo = None if lo_p <= 0.0 else elo_from_score(lo_p)
+    hi_elo = None if hi_p >= 1.0 else elo_from_score(hi_p)
 
     print()
     print(f"Match: {spec_a.label} ({describe_control(control_a)}) vs {spec_b.label} ({describe_control(control_b)})")
     print(f"Games: {games} (A white on odd games)")
     print(f"{spec_a.label} wins: {a_wins}, draws: {draws}, {spec_b.label} wins: {b_wins}")
     print(f"Score ({spec_a.label}): {score:g}/{games} ({pct:.1f}%)")
+    print(
+        f"Score {conf_pct} CI ({spec_a.label}): {lo_p * 100:.1f}% to {hi_p * 100:.1f}% "
+        f"(margin +/- {(hi_p - lo_p) * 50:.1f} pp)"
+    )
     print(f"Elo difference ({spec_a.label} - {spec_b.label}, 400 scale): {elo_text}")
+    lo_text = "-inf" if lo_elo is None else f"{lo_elo:+.1f}"
+    hi_text = "+inf" if hi_elo is None else f"{hi_elo:+.1f}"
+    if lo_elo is None or hi_elo is None or elo is None:
+        margin_text = "unbounded"
+    else:
+        margin_text = f"+/- {max(abs(elo - lo_elo), abs(hi_elo - elo)):.1f}"
+    print(
+        f"Elo difference {conf_pct} CI ({spec_a.label} - {spec_b.label}, 400 scale): "
+        f"{lo_text} to {hi_text} (margin {margin_text})"
+    )
     print(f"Total time: {total_elapsed:.1f}s")
     failures = [r for r in results if "failed to start" in (r["reason"] or "")
                 or "timeout" in (r["reason"] or "")
@@ -1488,6 +1527,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="per-move bestmove timeout in seconds (default: derived from control, max 30)",
     )
     parser.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        metavar="N",
+        help="run up to N games concurrently (default: 1)",
+    )
+    parser.add_argument(
+        "--confidence",
+        type=float,
+        default=0.95,
+        metavar="LEVEL",
+        help="confidence level for score and Elo intervals, 0 < LEVEL < 1 (default: 0.95)",
+    )
+    parser.add_argument(
         "--a-option",
         action="append",
         default=[],
@@ -1518,6 +1571,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--games must be at least 1")
     if args.max_moves < 0:
         parser.error("--max-moves must be non-negative")
+    if args.parallel < 1:
+        parser.error("--parallel must be at least 1")
+    if not 0.0 < args.confidence < 1.0:
+        parser.error("--confidence must be between 0 and 1")
 
     spec_a = resolve_engine(args.a)
     spec_b = resolve_engine(args.b)
@@ -1554,12 +1611,26 @@ def main(argv: list[str] | None = None) -> int:
 
     max_plies = args.max_moves * 2 if args.max_moves > 0 else None
     results: list[dict] = []
+    pending: dict[int, dict] = {}
+    next_game = 1
     match_start = time.monotonic()
+
+    def emit_game(result: dict) -> None:
+        if pgn_path is not None:
+            with open(pgn_path, "a", encoding="utf-8") as handle:
+                handle.write(result["pgn"])
+        if not args.quiet:
+            print(result["line"], flush=True)
+        results.append(result)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.parallel)
+    futures: dict[concurrent.futures.Future, int] = {}
     try:
         for game_no in range(1, args.games + 1):
             a_is_white = game_no % 2 == 1
             entry = openings[(game_no - 1) % len(openings)]
-            result = play_game(
+            future = pool.submit(
+                play_game,
                 game_no,
                 spec_a,
                 spec_b,
@@ -1571,21 +1642,37 @@ def main(argv: list[str] | None = None) -> int:
                 entry,
                 max_plies,
                 args.move_timeout,
-                str(pgn_path) if pgn_path else None,
-                args.quiet,
             )
-            results.append(result)
+            futures[future] = game_no
+        for future in concurrent.futures.as_completed(futures):
+            game_no = futures[future]
+            pending[game_no] = future.result()
+            while next_game in pending:
+                emit_game(pending.pop(next_game))
+                next_game += 1
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
+        for future in futures:
+            future.cancel()
+        _cleanup_engines()
+        pool.shutdown(wait=False, cancel_futures=True)
         if results:
             print_summary(spec_a, spec_b, results, time.monotonic() - match_start,
-                          control_a, control_b)
+                          control_a, control_b, args.confidence)
         return 130
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        _cleanup_engines()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
     finally:
         _cleanup_engines()
 
     print_summary(spec_a, spec_b, results, time.monotonic() - match_start,
-                  control_a, control_b)
+                  control_a, control_b, args.confidence)
     return 0
 
 
