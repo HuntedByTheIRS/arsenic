@@ -324,38 +324,24 @@ KingSafety compute_king_safety(const BoardState& state) {
   if ((state.enemy_diagonal | state.enemy_straight) == 0) {
     return safety;
   }
-  for (int dir = 0; dir < 8; ++dir) {
-    const Bitboard ray = ray_from(state.king, dir);
-    const Bitboard blockers = ray & state.occupied;
-    if (blockers == 0) {
+  safety.checkers |=
+      attack::bishop_attacks(state.king, state.occupied) & state.enemy_diagonal;
+  safety.checkers |=
+      attack::rook_attacks(state.king, state.occupied) & state.enemy_straight;
+
+  Bitboard snipers =
+      (attack::bishop_attacks(state.king, 0) & state.enemy_diagonal) |
+      (attack::rook_attacks(state.king, 0) & state.enemy_straight);
+  while (snipers != 0) {
+    const Square sniper = pop_lsb(snipers);
+    const Bitboard between = squares_between(state.king, sniper);
+    const Bitboard blockers = between & state.occupied;
+    if (!bitboard::is_single(blockers) || (blockers & state.own) == 0) {
       continue;
     }
-    const bool positive = is_positive_ray(dir);
-    const Bitboard slider =
-        is_diagonal_ray(dir) ? state.enemy_diagonal : state.enemy_straight;
-    const Square first = positive ? lsb(blockers) : msb(blockers);
-    const Bitboard first_bb = square_bb(first);
-    if ((first_bb & state.own) == 0) {
-      if ((first_bb & slider) != 0) {
-        safety.checkers |= first_bb;
-      }
-      continue;
-    }
-    const Bitboard rest = blockers ^ first_bb;
-    if (rest == 0) {
-      continue;
-    }
-    const Square second = positive ? lsb(rest) : msb(rest);
-    const Bitboard second_bb = square_bb(second);
-    if ((second_bb & slider) == 0) {
-      continue;
-    }
-    safety.pins.pinned |= first_bb;
-    safety.pins.squares[safety.pins.count] = first;
-    const Bitboard between =
-        positive ? (ray & (second_bb - 1))
-                 : (ray & ~(second_bb | (second_bb - 1)));
-    safety.pins.masks[safety.pins.count] = between | second_bb;
+    safety.pins.pinned |= blockers;
+    safety.pins.squares[safety.pins.count] = lsb(blockers);
+    safety.pins.masks[safety.pins.count] = between | square_bb(sniper);
     ++safety.pins.count;
   }
   return safety;
