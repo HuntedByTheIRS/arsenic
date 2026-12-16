@@ -2,7 +2,7 @@
 
 #include <array>
 #include <cstddef>
-#include <initializer_list>
+#include <cstdint>
 
 #include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
@@ -13,19 +13,16 @@ namespace trioxide::movegen {
 using types::Bitboard;
 using types::CastlingRight;
 using types::Color;
-using types::Piece;
 using types::PieceType;
 using types::Square;
-using types::color_of;
 using types::file_of;
 using types::has_castling;
-using types::make_piece;
 using types::make_square;
 using types::opposite;
 using types::rank_of;
-using types::type_of;
 using bitboard::kFileA;
 using bitboard::kFileH;
+using bitboard::kRank1;
 using bitboard::lsb;
 using bitboard::msb;
 using bitboard::pop_lsb;
@@ -35,6 +32,53 @@ using move::MoveFlags;
 
 namespace {
 
+constexpr Bitboard kRank2 = kRank1 << 8;
+constexpr Bitboard kRank7 = kRank1 << 48;
+
+struct BoardState {
+  Color us;
+  Color them;
+  Bitboard own;
+  Bitboard enemy;
+  Bitboard occupied;
+  Square king;
+  Bitboard own_pawns;
+  Bitboard own_knights;
+  Bitboard own_bishops;
+  Bitboard own_rooks;
+  Bitboard own_queens;
+  Bitboard enemy_pawns;
+  Bitboard enemy_knights;
+  Bitboard enemy_diagonal;
+  Bitboard enemy_straight;
+  Bitboard enemy_king;
+};
+
+[[gnu::always_inline]] inline BoardState make_board_state(
+    const position::Position& pos, Color us, Square king) {
+  const Color them = opposite(us);
+  BoardState state;
+  state.us = us;
+  state.them = them;
+  state.own = pos.occupancy(us);
+  state.enemy = pos.occupancy(them);
+  state.occupied = state.own | state.enemy;
+  state.king = king;
+  state.own_pawns = pos.pieces(us, PieceType::Pawn);
+  state.own_knights = pos.pieces(us, PieceType::Knight);
+  state.own_bishops = pos.pieces(us, PieceType::Bishop);
+  state.own_rooks = pos.pieces(us, PieceType::Rook);
+  state.own_queens = pos.pieces(us, PieceType::Queen);
+  state.enemy_pawns = pos.pieces(them, PieceType::Pawn);
+  state.enemy_knights = pos.pieces(them, PieceType::Knight);
+  const Bitboard enemy_queen = pos.pieces(them, PieceType::Queen);
+  state.enemy_diagonal =
+      pos.pieces(them, PieceType::Bishop) | enemy_queen;
+  state.enemy_straight = pos.pieces(them, PieceType::Rook) | enemy_queen;
+  state.enemy_king = pos.pieces(them, PieceType::King);
+  return state;
+}
+
 void add_promotions(std::vector<Move>& moves, Square from, Square to,
                     MoveFlags flags) {
   moves.emplace_back(from, to, PieceType::Queen, flags);
@@ -43,8 +87,8 @@ void add_promotions(std::vector<Move>& moves, Square from, Square to,
   moves.emplace_back(from, to, PieceType::Knight, flags);
 }
 
-void add_targets(std::vector<Move>& moves, Square from, Bitboard targets,
-                 Bitboard enemy) {
+inline void add_targets(std::vector<Move>& moves, Square from, Bitboard targets,
+                        Bitboard enemy) {
   while (targets != 0) {
     const Square to = pop_lsb(targets);
     const MoveFlags flags =
@@ -53,132 +97,93 @@ void add_targets(std::vector<Move>& moves, Square from, Bitboard targets,
   }
 }
 
-void generate_pawn_moves(const position::Position& position, Color us,
-                         std::vector<Move>& moves) {
-  const Color them = opposite(us);
-  const int rank_step = us == Color::White ? 1 : -1;
-  const int start_rank = us == Color::White ? 1 : 6;
-  const int promotion_rank = us == Color::White ? 7 : 0;
+struct EpInfo {
+  Bitboard sources = 0;
+  Square square = Square::None;
+  Square captured = Square::None;
+};
 
-  Bitboard pawns = position.pieces(us, PieceType::Pawn);
+template <Color Us>
+[[gnu::always_inline]] inline EpInfo make_ep_info(
+    const position::Position& position, const BoardState& state) {
+  EpInfo ep;
+  ep.square = position.ep_square();
+  if (ep.square == Square::None) {
+    return ep;
+  }
+  if ((state.occupied & square_bb(ep.square)) != 0) {
+    return ep;
+  }
+  constexpr int kRankStep = Us == Color::White ? 1 : -1;
+  const int captured_rank = rank_of(ep.square) - kRankStep;
+  if (captured_rank < 0 || captured_rank >= 8) {
+    return ep;
+  }
+  const Square captured = make_square(file_of(ep.square), captured_rank);
+  if ((square_bb(captured) & state.enemy_pawns) == 0) {
+    return ep;
+  }
+  ep.captured = captured;
+  ep.sources = state.own_pawns & attack::pawn_attacks(state.them, ep.square);
+  return ep;
+}
+
+template <Color Us>
+void generate_pawn_moves(const position::Position& position,
+                         const BoardState& state, std::vector<Move>& moves) {
+  if (state.own_pawns == 0) {
+    return;
+  }
+  constexpr bool kWhite = Us == Color::White;
+  constexpr Bitboard kStartRank = kWhite ? kRank2 : kRank7;
+  constexpr Bitboard kPromotionSource = kWhite ? kRank7 : kRank2;
+  const EpInfo ep = make_ep_info<Us>(position, state);
+
+  Bitboard pawns = state.own_pawns;
   while (pawns != 0) {
     const Square from = pop_lsb(pawns);
-    const int file = file_of(from);
-    const int rank = rank_of(from);
-    const int next_rank = rank + rank_step;
-    if (next_rank < 0 || next_rank >= 8) {
-      continue;
-    }
+    const Bitboard from_bb = square_bb(from);
+    const bool promotes = (from_bb & kPromotionSource) != 0;
 
-    const Square one_step = make_square(file, next_rank);
-    if (position.is_empty(one_step)) {
-      if (next_rank == promotion_rank) {
-        add_promotions(moves, from, one_step, MoveFlags::None);
+    const Bitboard one = kWhite ? (from_bb << 8) : (from_bb >> 8);
+    if (one != 0 && (one & state.occupied) == 0) {
+      if (promotes) {
+        add_promotions(moves, from, lsb(one), MoveFlags::None);
       } else {
-        moves.emplace_back(from, one_step);
-        if (rank == start_rank) {
-          const Square two_steps = make_square(file, rank + 2 * rank_step);
-          if (position.is_empty(two_steps)) {
-            moves.emplace_back(from, two_steps, PieceType::None,
+        moves.emplace_back(from, lsb(one));
+        if ((from_bb & kStartRank) != 0) {
+          const Bitboard two = kWhite ? (from_bb << 16) : (from_bb >> 16);
+          if ((two & state.occupied) == 0) {
+            moves.emplace_back(from, lsb(two), PieceType::None,
                                MoveFlags::DoublePush);
           }
         }
       }
     }
 
-    for (const int file_delta : {-1, 1}) {
-      const int target_file = file + file_delta;
-      if (target_file < 0 || target_file >= 8) {
-        continue;
-      }
-      const Square target = make_square(target_file, next_rank);
-      const Piece occupant = position.piece_on(target);
-      if (occupant != Piece::None) {
-        if (color_of(occupant) != them) {
-          continue;
-        }
-        if (next_rank == promotion_rank) {
-          add_promotions(moves, from, target, MoveFlags::Capture);
-        } else {
-          moves.emplace_back(from, target, PieceType::None, MoveFlags::Capture);
-        }
-      } else if (target == position.ep_square()) {
-        const Square captured = make_square(target_file, rank);
-        if (position.piece_on(captured) == make_piece(them, PieceType::Pawn)) {
-          moves.emplace_back(from, target, PieceType::None,
-                             MoveFlags::Capture | MoveFlags::EnPassant);
-        }
+    Bitboard targets;
+    if constexpr (kWhite) {
+      targets =
+          (((from_bb & ~kFileA) << 7) | ((from_bb & ~kFileH) << 9)) &
+          state.enemy;
+    } else {
+      targets =
+          (((from_bb & ~kFileA) >> 9) | ((from_bb & ~kFileH) >> 7)) &
+          state.enemy;
+    }
+    while (targets != 0) {
+      const Square to = pop_lsb(targets);
+      if (promotes) {
+        add_promotions(moves, from, to, MoveFlags::Capture);
+      } else {
+        moves.emplace_back(from, to, PieceType::None, MoveFlags::Capture);
       }
     }
-  }
-}
 
-void generate_castling_moves(const position::Position& position, Color us,
-                             Bitboard occupied, std::vector<Move>& moves) {
-  const Color them = opposite(us);
-  const CastlingRight rights = position.castling_rights();
-  const Square king = position.king_square(us);
-  const int back_rank = us == Color::White ? 0 : 7;
-  const Square king_from = make_square(4, back_rank);
-  if (king != king_from) {
-    return;
-  }
-  const Piece rook_piece = make_piece(us, PieceType::Rook);
-
-  const auto can_castle = [&](CastlingRight right, Square rook_from,
-                              Bitboard empty_mask, Bitboard safe_mask) noexcept {
-    if (!has_castling(rights, right)) {
-      return false;
+    if ((from_bb & ep.sources) != 0) {
+      moves.emplace_back(from, ep.square, PieceType::None,
+                         MoveFlags::Capture | MoveFlags::EnPassant);
     }
-    if (position.piece_on(rook_from) != rook_piece) {
-      return false;
-    }
-    if ((occupied & empty_mask) != 0) {
-      return false;
-    }
-    Bitboard check = safe_mask;
-    while (check != 0) {
-      const Square square = pop_lsb(check);
-      if (attack::is_attacked(position, square, them)) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  const auto make_mask = [](std::initializer_list<Square> squares) noexcept {
-    Bitboard mask = 0;
-    for (const Square square : squares) {
-      mask |= square_bb(square);
-    }
-    return mask;
-  };
-
-  const CastlingRight king_side =
-      us == Color::White ? CastlingRight::WhiteKingSide
-                         : CastlingRight::BlackKingSide;
-  const CastlingRight queen_side =
-      us == Color::White ? CastlingRight::WhiteQueenSide
-                         : CastlingRight::BlackQueenSide;
-  const Square rook_king = make_square(7, back_rank);
-  const Square rook_queen = make_square(0, back_rank);
-  const Square king_to_king = make_square(6, back_rank);
-  const Square king_to_queen = make_square(2, back_rank);
-
-  if (can_castle(king_side, rook_king,
-                 make_mask({make_square(5, back_rank), king_to_king}),
-                 make_mask({king_from, make_square(5, back_rank),
-                            king_to_king}))) {
-    moves.emplace_back(king_from, king_to_king, PieceType::None,
-                       MoveFlags::Castle);
-  }
-  if (can_castle(queen_side, rook_queen,
-                 make_mask({make_square(1, back_rank), king_to_queen,
-                            make_square(3, back_rank)}),
-                 make_mask({king_from, make_square(3, back_rank),
-                            king_to_queen}))) {
-    moves.emplace_back(king_from, king_to_queen, PieceType::None,
-                       MoveFlags::Castle);
   }
 }
 
@@ -294,150 +299,143 @@ Bitboard pin_mask_of(const PinInfo& pins, Square square) noexcept {
   return ~Bitboard{0};
 }
 
-PinInfo compute_pins(Square king, Color them, const position::Position& pos,
-                     Bitboard own, Bitboard occupied) {
+struct KingSafety {
+  Bitboard checkers = 0;
   PinInfo pins;
+};
+
+KingSafety compute_king_safety(const BoardState& state) {
+  KingSafety safety;
+  const Bitboard king_bb = square_bb(state.king);
+  Bitboard pawn_attackers;
+  if (state.us == Color::White) {
+    pawn_attackers =
+        (((king_bb & ~kFileA) << 7) | ((king_bb & ~kFileH) << 9)) &
+        state.enemy_pawns;
+  } else {
+    pawn_attackers =
+        (((king_bb & ~kFileA) >> 9) | ((king_bb & ~kFileH) >> 7)) &
+        state.enemy_pawns;
+  }
+  safety.checkers |= pawn_attackers;
+  safety.checkers |= attack::knight_attacks(state.king) & state.enemy_knights;
+  safety.checkers |= attack::king_attacks(state.king) & state.enemy_king;
+
+  if ((state.enemy_diagonal | state.enemy_straight) == 0) {
+    return safety;
+  }
   for (int dir = 0; dir < 8; ++dir) {
-    const Bitboard ray = ray_from(king, dir);
-    const Bitboard blockers = ray & occupied;
+    const Bitboard ray = ray_from(state.king, dir);
+    const Bitboard blockers = ray & state.occupied;
     if (blockers == 0) {
       continue;
     }
     const bool positive = is_positive_ray(dir);
-    Square first;
-    Bitboard rest;
-    if (positive) {
-      first = lsb(blockers);
-      rest = blockers & (blockers - 1);
-    } else {
-      first = msb(blockers);
-      rest = blockers ^ square_bb(first);
-    }
+    const Bitboard slider =
+        is_diagonal_ray(dir) ? state.enemy_diagonal : state.enemy_straight;
+    const Square first = positive ? lsb(blockers) : msb(blockers);
     const Bitboard first_bb = square_bb(first);
-    if ((first_bb & own) == 0 || rest == 0) {
+    if ((first_bb & state.own) == 0) {
+      if ((first_bb & slider) != 0) {
+        safety.checkers |= first_bb;
+      }
+      continue;
+    }
+    const Bitboard rest = blockers ^ first_bb;
+    if (rest == 0) {
       continue;
     }
     const Square second = positive ? lsb(rest) : msb(rest);
-    const Piece piece = pos.piece_on(second);
-    if (piece == Piece::None || color_of(piece) != them) {
-      continue;
-    }
-    const PieceType type = type_of(piece);
-    const bool slider =
-        is_diagonal_ray(dir)
-            ? (type == PieceType::Bishop || type == PieceType::Queen)
-            : (type == PieceType::Rook || type == PieceType::Queen);
-    if (!slider) {
-      continue;
-    }
-    pins.pinned |= first_bb;
-    pins.squares[pins.count] = first;
     const Bitboard second_bb = square_bb(second);
+    if ((second_bb & slider) == 0) {
+      continue;
+    }
+    safety.pins.pinned |= first_bb;
+    safety.pins.squares[safety.pins.count] = first;
     const Bitboard between =
         positive ? (ray & (second_bb - 1))
                  : (ray & ~(second_bb | (second_bb - 1)));
-    pins.masks[pins.count] = between | second_bb;
-    ++pins.count;
+    safety.pins.masks[safety.pins.count] = between | second_bb;
+    ++safety.pins.count;
   }
-  return pins;
+  return safety;
 }
 
-Bitboard compute_checkers(Square king, Color us, Color them,
-                          const position::Position& pos, Bitboard occupied) {
-  Bitboard checkers = 0;
-  checkers |= attack::pawn_attacks(us, king) &
-              pos.pieces(them, PieceType::Pawn);
-  checkers |= attack::knight_attacks(king) &
-              pos.pieces(them, PieceType::Knight);
-  checkers |= attack::king_attacks(king) &
-              pos.pieces(them, PieceType::King);
-  const Bitboard diagonal = pos.pieces(them, PieceType::Bishop) |
-                            pos.pieces(them, PieceType::Queen);
-  checkers |= attack::bishop_attacks(king, occupied) & diagonal;
-  const Bitboard straight = pos.pieces(them, PieceType::Rook) |
-                            pos.pieces(them, PieceType::Queen);
-  checkers |= attack::rook_attacks(king, occupied) & straight;
-  return checkers;
-}
-
-// Attack map for king moves. The king is removed from occupied_without_king so
-// moving off a square can expose a slider attack on the destination.
-Bitboard compute_enemy_attacks(const position::Position& pos, Color them,
-                               Bitboard occupied_without_king) {
+[[gnu::always_inline]] inline Bitboard enemy_leaper_attacks(
+    const BoardState& state) noexcept {
   Bitboard attacks = 0;
-  const Bitboard pawns = pos.pieces(them, PieceType::Pawn);
-  if (them == Color::White) {
-    attacks |= ((pawns & ~kFileA) << 7) | ((pawns & ~kFileH) << 9);
+  if (state.us == Color::White) {
+    attacks |=
+        ((state.enemy_pawns & ~kFileA) >> 9) |
+        ((state.enemy_pawns & ~kFileH) >> 7);
   } else {
-    attacks |= ((pawns & ~kFileA) >> 9) | ((pawns & ~kFileH) >> 7);
+    attacks |= ((state.enemy_pawns & ~kFileA) << 7) |
+               ((state.enemy_pawns & ~kFileH) << 9);
   }
-  Bitboard knights = pos.pieces(them, PieceType::Knight);
+  Bitboard knights = state.enemy_knights;
   while (knights != 0) {
     attacks |= attack::knight_attacks(pop_lsb(knights));
   }
-  const Square enemy_king = pos.king_square(them);
-  if (enemy_king != Square::None) {
-    attacks |= attack::king_attacks(enemy_king);
-  }
-  Bitboard diagonal = pos.pieces(them, PieceType::Bishop) |
-                      pos.pieces(them, PieceType::Queen);
-  while (diagonal != 0) {
-    attacks |=
-        attack::bishop_attacks(pop_lsb(diagonal), occupied_without_king);
-  }
-  Bitboard straight = pos.pieces(them, PieceType::Rook) |
-                      pos.pieces(them, PieceType::Queen);
-  while (straight != 0) {
-    attacks |=
-        attack::rook_attacks(pop_lsb(straight), occupied_without_king);
+  if (state.enemy_king != 0) {
+    attacks |= attack::king_attacks(lsb(state.enemy_king));
   }
   return attacks;
 }
 
-bool ep_leaves_king_safe(Square king, Color us, Color them, Square from,
-                         Square to, Square captured, Bitboard occupied,
-                         const position::Position& pos) noexcept {
+[[gnu::always_inline]] inline Bitboard enemy_attacks(
+    const BoardState& state, Bitboard occupied) noexcept {
+  Bitboard attacks = enemy_leaper_attacks(state);
+  Bitboard diagonal = state.enemy_diagonal;
+  while (diagonal != 0) {
+    attacks |= attack::bishop_attacks(pop_lsb(diagonal), occupied);
+  }
+  Bitboard straight = state.enemy_straight;
+  while (straight != 0) {
+    attacks |= attack::rook_attacks(pop_lsb(straight), occupied);
+  }
+  return attacks;
+}
+
+bool ep_leaves_king_safe(const BoardState& state, Square from, Square to,
+                         Square captured) noexcept {
   const Bitboard from_bb = square_bb(from);
   const Bitboard to_bb = square_bb(to);
   const Bitboard captured_bb = square_bb(captured);
-  const Bitboard occupied_after = (occupied ^ from_bb ^ captured_bb) | to_bb;
+  const Bitboard occupied_after =
+      (state.occupied ^ from_bb ^ captured_bb) | to_bb;
 
-  if ((attack::pawn_attacks(us, king) &
-       (pos.pieces(them, PieceType::Pawn) & ~captured_bb)) != 0) {
+  if ((attack::pawn_attacks(state.us, state.king) &
+       (state.enemy_pawns & ~captured_bb)) != 0) {
     return false;
   }
-  if ((attack::knight_attacks(king) &
-       pos.pieces(them, PieceType::Knight)) != 0) {
+  if ((attack::knight_attacks(state.king) & state.enemy_knights) != 0) {
     return false;
   }
-  if ((attack::king_attacks(king) &
-       pos.pieces(them, PieceType::King)) != 0) {
+  if ((attack::king_attacks(state.king) & state.enemy_king) != 0) {
     return false;
   }
-  const Bitboard diagonal = pos.pieces(them, PieceType::Bishop) |
-                            pos.pieces(them, PieceType::Queen);
-  if ((attack::bishop_attacks(king, occupied_after) & diagonal) != 0) {
+  if ((attack::bishop_attacks(state.king, occupied_after) &
+       state.enemy_diagonal) != 0) {
     return false;
   }
-  const Bitboard straight = pos.pieces(them, PieceType::Rook) |
-                            pos.pieces(them, PieceType::Queen);
-  return (attack::rook_attacks(king, occupied_after) & straight) == 0;
+  return (attack::rook_attacks(state.king, occupied_after) &
+          state.enemy_straight) == 0;
 }
 
-void generate_legal_pawn_moves(const position::Position& position, Color us,
-                               Bitboard allowed_mask, const PinInfo& pins,
+template <Color Us>
+void generate_legal_pawn_moves(const position::Position& position,
+                               const BoardState& state, Bitboard allowed_mask,
+                               const PinInfo& pins,
                                std::vector<Move>& moves) {
-  const Color them = opposite(us);
-  const Square king = position.king_square(us);
-  const Bitboard occupied = position.occupancy();
-  const Bitboard enemy = position.occupancy(them);
-  const int rank_step = us == Color::White ? 1 : -1;
-  const int start_rank = us == Color::White ? 1 : 6;
-  const int promotion_rank = us == Color::White ? 7 : 0;
-  const Square ep_square = position.ep_square();
-  const Piece enemy_pawn = make_piece(them, PieceType::Pawn);
+  if (state.own_pawns == 0) {
+    return;
+  }
+  constexpr bool kWhite = Us == Color::White;
+  constexpr Bitboard kStartRank = kWhite ? kRank2 : kRank7;
+  constexpr Bitboard kPromotionSource = kWhite ? kRank7 : kRank2;
+  const EpInfo ep = make_ep_info<Us>(position, state);
 
-  Bitboard pawns = position.pieces(us, PieceType::Pawn);
+  Bitboard pawns = state.own_pawns;
   while (pawns != 0) {
     const Square from = pop_lsb(pawns);
     const Bitboard from_bb = square_bb(from);
@@ -445,119 +443,161 @@ void generate_legal_pawn_moves(const position::Position& position, Color us,
     if ((pins.pinned & from_bb) != 0) {
       allowed &= pin_mask_of(pins, from);
     }
-    const int file = file_of(from);
-    const int rank = rank_of(from);
-    const int next_rank = rank + rank_step;
-    if (next_rank < 0 || next_rank >= 8) {
-      continue;
-    }
+    const bool promotes = (from_bb & kPromotionSource) != 0;
 
-    const Square one = make_square(file, next_rank);
-    if (position.is_empty(one)) {
-      const Bitboard one_bb = square_bb(one);
-      if ((allowed & one_bb) != 0) {
-        if (next_rank == promotion_rank) {
-          add_promotions(moves, from, one, MoveFlags::None);
+    const Bitboard one = kWhite ? (from_bb << 8) : (from_bb >> 8);
+    if (one != 0 && (one & state.occupied) == 0) {
+      if ((one & allowed) != 0) {
+        if (promotes) {
+          add_promotions(moves, from, lsb(one), MoveFlags::None);
         } else {
-          moves.emplace_back(from, one);
+          moves.emplace_back(from, lsb(one));
         }
       }
-      if (rank == start_rank) {
-        const Square two = make_square(file, rank + 2 * rank_step);
-        if (position.is_empty(two) && (allowed & square_bb(two)) != 0) {
-          moves.emplace_back(from, two, PieceType::None,
+      if ((from_bb & kStartRank) != 0) {
+        const Bitboard two = kWhite ? (from_bb << 16) : (from_bb >> 16);
+        if ((two & state.occupied) == 0 && (two & allowed) != 0) {
+          moves.emplace_back(from, lsb(two), PieceType::None,
                              MoveFlags::DoublePush);
         }
       }
     }
 
-    Bitboard targets = attack::pawn_attacks(us, from);
+    Bitboard targets;
+    if constexpr (kWhite) {
+      targets =
+          (((from_bb & ~kFileA) << 7) | ((from_bb & ~kFileH) << 9)) &
+          state.enemy & allowed;
+    } else {
+      targets =
+          (((from_bb & ~kFileA) >> 9) | ((from_bb & ~kFileH) >> 7)) &
+          state.enemy & allowed;
+    }
     while (targets != 0) {
       const Square to = pop_lsb(targets);
-      const Bitboard to_bb = square_bb(to);
-      if ((enemy & to_bb) != 0) {
-        if ((allowed & to_bb) == 0) {
-          continue;
-        }
-        if (rank_of(to) == promotion_rank) {
-          add_promotions(moves, from, to, MoveFlags::Capture);
-        } else {
-          moves.emplace_back(from, to, PieceType::None, MoveFlags::Capture);
-        }
-      } else if (to == ep_square && position.is_empty(to)) {
-        const Square captured = make_square(file_of(to), rank);
-        if (position.piece_on(captured) == enemy_pawn &&
-            ep_leaves_king_safe(king, us, them, from, to, captured, occupied,
-                                position)) {
-          moves.emplace_back(from, to, PieceType::None,
-                             MoveFlags::Capture | MoveFlags::EnPassant);
-        }
+      if (promotes) {
+        add_promotions(moves, from, to, MoveFlags::Capture);
+      } else {
+        moves.emplace_back(from, to, PieceType::None, MoveFlags::Capture);
       }
+    }
+
+    if ((from_bb & ep.sources) != 0 &&
+        ep_leaves_king_safe(state, from, ep.square, ep.captured)) {
+      moves.emplace_back(from, ep.square, PieceType::None,
+                         MoveFlags::Capture | MoveFlags::EnPassant);
     }
   }
 }
 
-void generate_legal_piece_moves(const position::Position& position, Color us,
-                                Bitboard allowed_mask, const PinInfo& pins,
+template <typename AttackFunction>
+void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
+                               Bitboard allowed_mask, const PinInfo& pins,
+                               std::vector<Move>& moves,
+                               AttackFunction&& attacks) {
+  while (pieces != 0) {
+    const Square from = pop_lsb(pieces);
+    const Bitboard from_bb = square_bb(from);
+    Bitboard allowed = allowed_mask;
+    if ((pins.pinned & from_bb) != 0) {
+      allowed &= pin_mask_of(pins, from);
+    }
+    const Bitboard targets = attacks(from, state.occupied);
+    add_targets(moves, from, targets & ~state.own & allowed, state.enemy);
+  }
+}
+
+void generate_legal_piece_moves(const BoardState& state, Bitboard allowed_mask,
+                                const PinInfo& pins,
                                 std::vector<Move>& moves) {
-  const Color them = opposite(us);
-  const Bitboard own = position.occupancy(us);
-  const Bitboard enemy = position.occupancy(them);
-  const Bitboard occupied = own | enemy;
-
-  for (const PieceType type :
-       {PieceType::Knight, PieceType::Bishop, PieceType::Rook,
-        PieceType::Queen}) {
-    Bitboard pieces = position.pieces(us, type);
-    while (pieces != 0) {
-      const Square from = pop_lsb(pieces);
-      Bitboard targets;
-      switch (type) {
-        case PieceType::Knight:
-          targets = attack::knight_attacks(from);
-          break;
-        case PieceType::Bishop:
-          targets = attack::bishop_attacks(from, occupied);
-          break;
-        case PieceType::Rook:
-          targets = attack::rook_attacks(from, occupied);
-          break;
-        case PieceType::Queen:
-          targets = attack::queen_attacks(from, occupied);
-          break;
-        default:
-          targets = 0;
-          break;
-      }
-      Bitboard allowed = allowed_mask;
-      const Bitboard from_bb = square_bb(from);
-      if ((pins.pinned & from_bb) != 0) {
-        allowed &= pin_mask_of(pins, from);
-      }
-      add_targets(moves, from, targets & ~own & allowed, enemy);
-    }
-  }
+  generate_piece_type_moves(
+      state, state.own_knights, allowed_mask, pins, moves,
+      [](Square square, Bitboard) { return attack::knight_attacks(square); });
+  generate_piece_type_moves(
+      state, state.own_bishops, allowed_mask, pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::bishop_attacks(square, occupied);
+      });
+  generate_piece_type_moves(
+      state, state.own_rooks, allowed_mask, pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::rook_attacks(square, occupied);
+      });
+  generate_piece_type_moves(
+      state, state.own_queens, allowed_mask, pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::queen_attacks(square, occupied);
+      });
 }
 
-void generate_legal_king_moves(const position::Position& position, Color us,
-                               Bitboard occupied, std::vector<Move>& moves) {
-  const Square king = position.king_square(us);
-  if (king == Square::None) {
+void generate_legal_king_moves(const BoardState& state,
+                               std::vector<Move>& moves) {
+  if (state.king == Square::None) {
     return;
   }
-  const Color them = opposite(us);
-  const Bitboard own = position.occupancy(us);
-  const Bitboard enemy = position.occupancy(them);
-  const Bitboard occupied_without_king = occupied ^ square_bb(king);
-  const Bitboard danger =
-      compute_enemy_attacks(position, them, occupied_without_king);
-  Bitboard targets =
-      attack::king_attacks(king) & ~own & ~danger;
+  Bitboard targets = attack::king_attacks(state.king) & ~state.own;
+  if (targets == 0) {
+    return;
+  }
+  const Bitboard occupied_without_king =
+      state.occupied ^ square_bb(state.king);
+  const Bitboard danger = enemy_attacks(state, occupied_without_king);
+  targets &= ~danger;
   while (targets != 0) {
     const Square to = pop_lsb(targets);
     const MoveFlags flags =
-        (enemy & square_bb(to)) != 0 ? MoveFlags::Capture : MoveFlags::None;
-    moves.emplace_back(king, to, PieceType::None, flags);
+        (state.enemy & square_bb(to)) != 0 ? MoveFlags::Capture : MoveFlags::None;
+    moves.emplace_back(state.king, to, PieceType::None, flags);
+  }
+}
+
+void generate_castling_moves(const BoardState& state, CastlingRight rights,
+                             std::vector<Move>& moves) {
+  const int back_rank = state.us == Color::White ? 0 : 7;
+  const Square king_from = make_square(4, back_rank);
+  const CastlingRight king_side =
+      state.us == Color::White ? CastlingRight::WhiteKingSide
+                               : CastlingRight::BlackKingSide;
+  const CastlingRight queen_side =
+      state.us == Color::White ? CastlingRight::WhiteQueenSide
+                               : CastlingRight::BlackQueenSide;
+  if (!has_castling(rights, king_side) &&
+      !has_castling(rights, queen_side)) {
+    return;
+  }
+  const Square rook_king = make_square(7, back_rank);
+  const Square rook_queen = make_square(0, back_rank);
+  const Square king_to_king = make_square(6, back_rank);
+  const Square king_to_queen = make_square(2, back_rank);
+  const Square king_through = make_square(5, back_rank);
+  const Square queen_through = make_square(3, back_rank);
+  const Square queen_extra = make_square(1, back_rank);
+
+  const bool king_side_candidate =
+      has_castling(rights, king_side) &&
+      (state.own_rooks & square_bb(rook_king)) != 0 &&
+      (state.occupied &
+       (square_bb(king_through) | square_bb(king_to_king))) == 0;
+  const bool queen_side_candidate =
+      has_castling(rights, queen_side) &&
+      (state.own_rooks & square_bb(rook_queen)) != 0 &&
+      (state.occupied & (square_bb(queen_extra) | square_bb(king_to_queen) |
+                         square_bb(queen_through))) == 0;
+  if (!king_side_candidate && !queen_side_candidate) {
+    return;
+  }
+  const Bitboard danger = enemy_attacks(state, state.occupied);
+  if (king_side_candidate &&
+      (danger & (square_bb(king_from) | square_bb(king_through) |
+                 square_bb(king_to_king))) == 0) {
+    moves.emplace_back(king_from, king_to_king, PieceType::None,
+                       MoveFlags::Castle);
+  }
+  if (queen_side_candidate &&
+      (danger & (square_bb(king_from) | square_bb(queen_through) |
+                 square_bb(king_to_queen))) == 0) {
+    moves.emplace_back(king_from, king_to_queen, PieceType::None,
+                       MoveFlags::Castle);
   }
 }
 
@@ -571,53 +611,53 @@ void generate_pseudo_legal(const position::Position& position,
   }
 
   const Color us = position.side_to_move();
-  const Color them = opposite(us);
-  const Bitboard own = position.occupancy(us);
-  const Bitboard enemy = position.occupancy(them);
-  const Bitboard occupied = own | enemy;
+  const BoardState state = make_board_state(position, us,
+                                            position.king_square(us));
+  const PinInfo no_pins;
+  constexpr Bitboard kAll = ~Bitboard{0};
 
-  generate_pawn_moves(position, us, moves);
+  if (us == Color::White) {
+    generate_pawn_moves<Color::White>(position, state, moves);
+  } else {
+    generate_pawn_moves<Color::Black>(position, state, moves);
+  }
 
-  for (const PieceType type :
-       {PieceType::Knight, PieceType::Bishop, PieceType::Rook,
-        PieceType::Queen}) {
-    Bitboard pieces = position.pieces(us, type);
-    while (pieces != 0) {
-      const Square from = pop_lsb(pieces);
-      Bitboard targets;
-      switch (type) {
-        case PieceType::Knight:
-          targets = attack::knight_attacks(from);
-          break;
-        case PieceType::Bishop:
-          targets = attack::bishop_attacks(from, occupied);
-          break;
-        case PieceType::Rook:
-          targets = attack::rook_attacks(from, occupied);
-          break;
-        case PieceType::Queen:
-          targets = attack::queen_attacks(from, occupied);
-          break;
-        default:
-          targets = 0;
-          break;
-      }
-      add_targets(moves, from, targets & ~own, enemy);
+  generate_piece_type_moves(
+      state, state.own_knights, kAll, no_pins, moves,
+      [](Square square, Bitboard) { return attack::knight_attacks(square); });
+  generate_piece_type_moves(
+      state, state.own_bishops, kAll, no_pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::bishop_attacks(square, occupied);
+      });
+  generate_piece_type_moves(
+      state, state.own_rooks, kAll, no_pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::rook_attacks(square, occupied);
+      });
+  generate_piece_type_moves(
+      state, state.own_queens, kAll, no_pins, moves,
+      [](Square square, Bitboard occupied) {
+        return attack::queen_attacks(square, occupied);
+      });
+
+  if (state.king != Square::None) {
+    add_targets(moves, state.king,
+                attack::king_attacks(state.king) & ~state.own, state.enemy);
+  }
+
+  const int back_rank = state.us == Color::White ? 0 : 7;
+  if (state.king == make_square(4, back_rank)) {
+    const CastlingRight rights = position.castling_rights();
+    if (rights != CastlingRight::None) {
+      generate_castling_moves(state, rights, moves);
     }
   }
-
-  const Square king = position.king_square(us);
-  if (king != Square::None) {
-    add_targets(moves, king, attack::king_attacks(king) & ~own, enemy);
-  }
-
-  generate_castling_moves(position, us, occupied, moves);
 }
 
 void generate_legal(const position::Position& position,
                     std::vector<Move>& moves) {
   const Color us = position.side_to_move();
-  const Color them = opposite(us);
   const Square king = position.king_square(us);
   if (king == Square::None) {
     generate_pseudo_legal(position, moves);
@@ -629,32 +669,38 @@ void generate_legal(const position::Position& position,
     moves.reserve(256);
   }
 
-  const Bitboard own = position.occupancy(us);
-  const Bitboard enemy = position.occupancy(them);
-  const Bitboard occupied = own | enemy;
-  const Bitboard checkers = compute_checkers(king, us, them, position, occupied);
-  const bool in_check = checkers != 0;
+  const BoardState state = make_board_state(position, us, king);
+  const KingSafety safety = compute_king_safety(state);
+  const bool in_check = safety.checkers != 0;
 
   Bitboard allowed = ~Bitboard{0};
   if (in_check) {
-    if (bitboard::more_than_one(checkers)) {
+    if (bitboard::more_than_one(safety.checkers)) {
       allowed = 0;
     } else {
-      allowed = checkers | squares_between(king, lsb(checkers));
+      allowed = safety.checkers | squares_between(king, lsb(safety.checkers));
     }
   }
 
-  const PinInfo pins = compute_pins(king, them, position, own, occupied);
-  // En passant stays outside allowed_mask: the pawn generator verifies its
-  // resulting king safety directly because it can capture a checking pawn or
-  // expose a discovered attack.
-  generate_legal_pawn_moves(position, us, allowed, pins, moves);
-  if (allowed != 0) {
-    generate_legal_piece_moves(position, us, allowed, pins, moves);
+  if (us == Color::White) {
+    generate_legal_pawn_moves<Color::White>(position, state, allowed,
+                                            safety.pins, moves);
+  } else {
+    generate_legal_pawn_moves<Color::Black>(position, state, allowed,
+                                            safety.pins, moves);
   }
-  generate_legal_king_moves(position, us, occupied, moves);
+  if (allowed != 0) {
+    generate_legal_piece_moves(state, allowed, safety.pins, moves);
+  }
+  generate_legal_king_moves(state, moves);
   if (!in_check) {
-    generate_castling_moves(position, us, occupied, moves);
+    const int back_rank = us == Color::White ? 0 : 7;
+    if (king == make_square(4, back_rank)) {
+      const CastlingRight rights = position.castling_rights();
+      if (rights != CastlingRight::None) {
+        generate_castling_moves(state, rights, moves);
+      }
+    }
   }
 }
 
