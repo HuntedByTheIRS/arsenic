@@ -408,32 +408,30 @@ bool ep_leaves_king_safe(const BoardState& state, Square from, Square to,
           state.enemy_straight) == 0;
 }
 
-template <Color Us>
-void generate_legal_pawn_moves(const position::Position& position,
-                               const BoardState& state, Bitboard allowed_mask,
-                               const PinInfo& pins,
-                               std::vector<Move>& moves) {
-  if (state.own_pawns == 0) {
-    return;
-  }
+template <Color Us, bool Restricted, bool HasEp>
+void generate_legal_pawn_moves_impl(const BoardState& state,
+                                    Bitboard allowed_mask,
+                                    const PinInfo& pins, const EpInfo& ep,
+                                    std::vector<Move>& moves) {
   constexpr bool kWhite = Us == Color::White;
   constexpr Bitboard kStartRank = kWhite ? kRank2 : kRank7;
   constexpr Bitboard kPromotionSource = kWhite ? kRank7 : kRank2;
-  const EpInfo ep = make_ep_info<Us>(position, state);
 
   Bitboard pawns = state.own_pawns;
   while (pawns != 0) {
     const Square from = pop_lsb(pawns);
     const Bitboard from_bb = square_bb(from);
     Bitboard allowed = allowed_mask;
-    if ((pins.pinned & from_bb) != 0) {
-      allowed &= pin_mask_of(pins, from);
+    if constexpr (Restricted) {
+      if ((pins.pinned & from_bb) != 0) {
+        allowed &= pin_mask_of(pins, from);
+      }
     }
     const bool promotes = (from_bb & kPromotionSource) != 0;
 
     const Bitboard one = kWhite ? (from_bb << 8) : (from_bb >> 8);
     if (one != 0 && (one & state.occupied) == 0) {
-      if ((one & allowed) != 0) {
+      if (!Restricted || (one & allowed) != 0) {
         if (promotes) {
           add_promotions(moves, from, lsb(one), MoveFlags::None);
         } else {
@@ -442,7 +440,8 @@ void generate_legal_pawn_moves(const position::Position& position,
       }
       if ((from_bb & kStartRank) != 0) {
         const Bitboard two = kWhite ? (from_bb << 16) : (from_bb >> 16);
-        if ((two & state.occupied) == 0 && (two & allowed) != 0) {
+        if ((two & state.occupied) == 0 &&
+            (!Restricted || (two & allowed) != 0)) {
           moves.emplace_back(from, lsb(two), PieceType::None,
                              MoveFlags::DoublePush);
         }
@@ -453,11 +452,14 @@ void generate_legal_pawn_moves(const position::Position& position,
     if constexpr (kWhite) {
       targets =
           (((from_bb & ~kFileA) << 7) | ((from_bb & ~kFileH) << 9)) &
-          state.enemy & allowed;
+          state.enemy;
     } else {
       targets =
           (((from_bb & ~kFileA) >> 9) | ((from_bb & ~kFileH) >> 7)) &
-          state.enemy & allowed;
+          state.enemy;
+    }
+    if constexpr (Restricted) {
+      targets &= allowed;
     }
     while (targets != 0) {
       const Square to = pop_lsb(targets);
@@ -468,15 +470,35 @@ void generate_legal_pawn_moves(const position::Position& position,
       }
     }
 
-    if ((from_bb & ep.sources) != 0 &&
-        ep_leaves_king_safe(state, from, ep.square, ep.captured)) {
-      moves.emplace_back(from, ep.square, PieceType::None,
-                         MoveFlags::Capture | MoveFlags::EnPassant);
+    if constexpr (HasEp) {
+      if ((from_bb & ep.sources) != 0 &&
+          ep_leaves_king_safe(state, from, ep.square, ep.captured)) {
+        moves.emplace_back(from, ep.square, PieceType::None,
+                           MoveFlags::Capture | MoveFlags::EnPassant);
+      }
     }
   }
 }
 
-template <typename AttackFunction>
+template <Color Us, bool Restricted>
+void generate_legal_pawn_moves(const position::Position& position,
+                               const BoardState& state, Bitboard allowed_mask,
+                               const PinInfo& pins,
+                               std::vector<Move>& moves) {
+  if (state.own_pawns == 0) {
+    return;
+  }
+  const EpInfo ep = make_ep_info<Us>(position, state);
+  if (ep.sources != 0) {
+    generate_legal_pawn_moves_impl<Us, Restricted, true>(
+        state, allowed_mask, pins, ep, moves);
+  } else {
+    generate_legal_pawn_moves_impl<Us, Restricted, false>(
+        state, allowed_mask, pins, ep, moves);
+  }
+}
+
+template <bool Restricted, typename AttackFunction>
 void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
                                Bitboard allowed_mask, const PinInfo& pins,
                                std::vector<Move>& moves,
@@ -484,32 +506,37 @@ void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
   while (pieces != 0) {
     const Square from = pop_lsb(pieces);
     const Bitboard from_bb = square_bb(from);
-    Bitboard allowed = allowed_mask;
-    if ((pins.pinned & from_bb) != 0) {
-      allowed &= pin_mask_of(pins, from);
+    const Bitboard targets = attacks(from, state.occupied) & ~state.own;
+    if constexpr (Restricted) {
+      Bitboard allowed = allowed_mask;
+      if ((pins.pinned & from_bb) != 0) {
+        allowed &= pin_mask_of(pins, from);
+      }
+      add_targets(moves, from, targets & allowed, state.enemy);
+    } else {
+      add_targets(moves, from, targets, state.enemy);
     }
-    const Bitboard targets = attacks(from, state.occupied);
-    add_targets(moves, from, targets & ~state.own & allowed, state.enemy);
   }
 }
 
+template <bool Restricted>
 void generate_legal_piece_moves(const BoardState& state, Bitboard allowed_mask,
                                 const PinInfo& pins,
                                 std::vector<Move>& moves) {
-  generate_piece_type_moves(
+  generate_piece_type_moves<Restricted>(
       state, state.own_knights, allowed_mask, pins, moves,
       [](Square square, Bitboard) { return attack::knight_attacks(square); });
-  generate_piece_type_moves(
+  generate_piece_type_moves<Restricted>(
       state, state.own_bishops, allowed_mask, pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::bishop_attacks(square, occupied);
       });
-  generate_piece_type_moves(
+  generate_piece_type_moves<Restricted>(
       state, state.own_rooks, allowed_mask, pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::rook_attacks(square, occupied);
       });
-  generate_piece_type_moves(
+  generate_piece_type_moves<Restricted>(
       state, state.own_queens, allowed_mask, pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::queen_attacks(square, occupied);
@@ -608,20 +635,20 @@ void generate_pseudo_legal(const position::Position& position,
     generate_pawn_moves<Color::Black>(position, state, moves);
   }
 
-  generate_piece_type_moves(
+  generate_piece_type_moves<false>(
       state, state.own_knights, kAll, no_pins, moves,
       [](Square square, Bitboard) { return attack::knight_attacks(square); });
-  generate_piece_type_moves(
+  generate_piece_type_moves<false>(
       state, state.own_bishops, kAll, no_pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::bishop_attacks(square, occupied);
       });
-  generate_piece_type_moves(
+  generate_piece_type_moves<false>(
       state, state.own_rooks, kAll, no_pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::rook_attacks(square, occupied);
       });
-  generate_piece_type_moves(
+  generate_piece_type_moves<false>(
       state, state.own_queens, kAll, no_pins, moves,
       [](Square square, Bitboard occupied) {
         return attack::queen_attacks(square, occupied);
@@ -668,15 +695,31 @@ void generate_legal(const position::Position& position,
     }
   }
 
-  if (us == Color::White) {
-    generate_legal_pawn_moves<Color::White>(position, state, allowed,
-                                            safety.pins, moves);
-  } else {
-    generate_legal_pawn_moves<Color::Black>(position, state, allowed,
-                                            safety.pins, moves);
-  }
   if (allowed != 0) {
-    generate_legal_piece_moves(state, allowed, safety.pins, moves);
+    const bool unrestricted =
+        allowed == ~Bitboard{0} && safety.pins.count == 0;
+    if (us == Color::White) {
+      if (unrestricted) {
+        generate_legal_pawn_moves<Color::White, false>(
+            position, state, allowed, safety.pins, moves);
+      } else {
+        generate_legal_pawn_moves<Color::White, true>(
+            position, state, allowed, safety.pins, moves);
+      }
+    } else {
+      if (unrestricted) {
+        generate_legal_pawn_moves<Color::Black, false>(
+            position, state, allowed, safety.pins, moves);
+      } else {
+        generate_legal_pawn_moves<Color::Black, true>(
+            position, state, allowed, safety.pins, moves);
+      }
+    }
+    if (unrestricted) {
+      generate_legal_piece_moves<false>(state, allowed, safety.pins, moves);
+    } else {
+      generate_legal_piece_moves<true>(state, allowed, safety.pins, moves);
+    }
   }
   generate_legal_king_moves(state, moves);
   if (!in_check) {
