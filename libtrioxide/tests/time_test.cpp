@@ -126,6 +126,70 @@ int main() {
     check(allocate(clock, values) == 1,
           "overhead larger than movetime clamps to one millisecond");
   }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    const Budget budget = allocate_budget(clock);
+    check(budget.soft_ms == 100, "budget soft target matches allocate");
+    check(budget.hard_ms == 400, "budget hard cap scales from soft target");
+    check(budget.hard_ms > budget.soft_ms,
+          "clock budget has room to extend unstable positions");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.moves_to_go = 30;
+    clock.increment_ms = 100;
+    const Budget budget = allocate_budget(clock);
+    check(budget.soft_ms == 175, "budget includes increment in soft target");
+    check(budget.hard_ms == 700, "budget hard cap scales with increment");
+  }
+  {
+    Clock clock;
+    clock.move_time_ms = 200;
+    Values values;
+    values.move_overhead_ms = 30;
+    const Budget budget = allocate_budget(clock, values);
+    check(budget.soft_ms == 0,
+          "movetime disables soft early stopping");
+    check(budget.hard_ms == 170, "movetime becomes the hard limit");
+  }
+  {
+    Clock clock;
+    const Budget budget = allocate_budget(clock);
+    check(budget.soft_ms == 0 && budget.hard_ms == 0,
+          "empty clock has no timing budget");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 30;
+    clock.moves_to_go = 1;
+    const Budget budget = allocate_budget(clock);
+    check(budget.soft_ms == 15 && budget.hard_ms == 15,
+          "safety margin caps the hard limit too");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 100;
+    clock.moves_to_go = 3;
+    const Budget budget = allocate_budget(clock);
+    check(budget.soft_ms == 33, "short clock soft target divides remaining");
+    check(budget.hard_ms == 50,
+          "hard cap stays under the safe remaining time");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.moves_to_go = 30;
+    clock.increment_ms = 100;
+    Values values;
+    values.move_overhead_ms = 30;
+    const Budget budget = allocate_budget(clock, values);
+    check(budget.soft_ms == 174,
+          "budget soft target subtracts move overhead");
+    check(budget.hard_ms == 696,
+          "budget hard cap keeps the overhead margin");
+  }
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
