@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++
+
+      - name: Syntax and warning check
+        run: ./build.sh --check
+
+      - name: Debug tests
+        run: ./build.sh --check test -j2
+
+      - name: Sanitizer tests
+        run: ./build.sh --sanitizers test -j2
+
+      - name: Release build
+        run: ./build.sh --release --native -j2
