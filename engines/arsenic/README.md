@@ -1,0 +1,29 @@
+# Arsenic
+
+Arsenic is the analysis and long-game engine. It is tuned for high depth, longer time controls, and stronger positional play, and it accepts the slower nodes per second that a fuller evaluation costs.
+
+It links against [libtrioxide](../../libtrioxide/README.md) for board state, move generation, search, and UCI. This directory holds the values and modules that make Arsenic play its own game:
+
+```
+include/arsenic/   engine headers, included as "arsenic/...hpp"
+search-values/     search parameters and pruning margins
+src/attack/        attacking and pressure heuristics
+src/eval/          evaluation terms and weights
+src/main.cpp       entry point
+tests/             engine tests
+```
+
+## Status
+
+The engine is a stub. `main.cpp` prints the engine and library version. The evaluation, attack, and search-value modules will be added next.
+
+## Build and run
+
+From the repository root:
+
+```bash
+./build.sh arsenic
+./build/arsenic/arsenic
+```
+
+Use `./build.sh --release --native arsenic` for strength and speed measurements. `./build.sh test` builds and runs the tests.

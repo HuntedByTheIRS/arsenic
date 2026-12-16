@@ -1,0 +1,31 @@
+# Ratsbane
+
+Ratsbane is the blitz and bullet engine. It is built to make fast, practical moves on short clocks. It spends less time on deep positional evaluation, uses cheaper search choices, and manages time tightly so it does not flag in bullet or low increment games.
+
+It links against [libtrioxide](../../libtrioxide/README.md) for board state, move generation, search, and UCI. Its own code holds the values and heuristics tuned for speed:
+
+```
+include/ratsbane/   engine headers, included as "ratsbane/...hpp"
+search-values/      time-sensitive search parameters
+src/attack/         fast attack and pressure checks
+src/eval/           lightweight evaluation terms
+src/sacrifice/      sacrifice and material balance heuristics for fast play
+src/time/           clock and time management
+src/main.cpp        entry point
+tests/              engine tests
+```
+
+## Status
+
+The engine is a stub. `main.cpp` prints the engine and library version. The evaluation, time, attack, and sacrifice modules will be added next.
+
+## Build and run
+
+From the repository root:
+
+```bash
+./build.sh ratsbane
+./build/ratsbane/ratsbane
+```
+
+Use `./build.sh --release --native ratsbane` when measuring speed. `./build.sh test` builds and runs the tests.
