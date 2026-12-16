@@ -62,6 +62,11 @@ void set_hash_size(std::size_t megabytes) noexcept;
 void clear_tables() noexcept;
 std::uint64_t hashfull_permille() noexcept;
 
+// Static exchange evaluation of a capture or promotion, in centipawns for the
+// side to move. Non-capturing, non-promoting moves score zero.
+types::Score evaluate_exchange(const position::Position& position,
+                               const move::Move& move) noexcept;
+
 Result search(const position::Position& position, const Limits& limits = {},
               EvalFunction eval = evaluation::evaluate,
               const InfoCallback& info = {});

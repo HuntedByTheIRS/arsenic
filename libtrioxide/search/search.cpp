@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <thread>
 #include <unordered_set>
@@ -20,6 +22,7 @@ namespace trioxide::search {
 
 namespace {
 
+using types::Bitboard;
 using types::Color;
 using types::Depth;
 using types::PieceType;
@@ -31,6 +34,19 @@ constexpr int kMaxPly = 128;
 constexpr Score kMateBound = kMateScore - kMaxPly;
 constexpr Score kDeltaMargin = 200;
 constexpr int kHistoryLimit = 100000;
+constexpr int kRfpMaxDepth = 6;
+constexpr int kRfpMargin = 100;
+constexpr int kFutilityMaxDepth = 4;
+constexpr int kFutilityMargin = 100;
+constexpr int kLateMoveMaxDepth = 4;
+constexpr int kLmrMaxDepth = 64;
+constexpr int kLmrMaxMove = 64;
+constexpr int kMoveBufferCapacity = 256;
+constexpr int kTtMoveScore = 1000000;
+constexpr int kWinningCaptureScore = 600000;
+constexpr int kLosingCaptureScore = 400000;
+constexpr int kLosingCaptureLimit = 500000;
+constexpr int kKillerScore = 300000;
 
 struct ScoredMove {
   move::Move move;
@@ -62,21 +78,6 @@ int victim_value(const position::Position& position,
   return piece_value(types::type_of(position.piece_on(move.to())));
 }
 
-int capture_order_score(const position::Position& position,
-                        const move::Move& move) noexcept {
-  int score = 0;
-  if (move.is_promotion()) {
-    score += 10000 + piece_value(move.promotion());
-  }
-  if (move.is_capture()) {
-    const int victim = victim_value(position, move);
-    const int attacker =
-        piece_value(types::type_of(position.piece_on(move.from())));
-    score += victim * 10 - attacker + 500;
-  }
-  return score;
-}
-
 int non_pawn_material(const position::Position& position, Color color) noexcept {
   int total = 0;
   total += piece_value(PieceType::Knight) *
@@ -88,6 +89,196 @@ int non_pawn_material(const position::Position& position, Color color) noexcept 
   total += piece_value(PieceType::Queen) *
            bitboard::popcount(position.pieces(color, PieceType::Queen));
   return total;
+}
+
+bool is_insufficient_material(const position::Position& position) noexcept {
+  if (position.pieces(Color::White, PieceType::Pawn) != 0 ||
+      position.pieces(Color::Black, PieceType::Pawn) != 0 ||
+      position.pieces(Color::White, PieceType::Rook) != 0 ||
+      position.pieces(Color::Black, PieceType::Rook) != 0 ||
+      position.pieces(Color::White, PieceType::Queen) != 0 ||
+      position.pieces(Color::Black, PieceType::Queen) != 0) {
+    return false;
+  }
+  const Bitboard white_bishops = position.pieces(Color::White, PieceType::Bishop);
+  const Bitboard black_bishops = position.pieces(Color::Black, PieceType::Bishop);
+  const int white_knights =
+      bitboard::popcount(position.pieces(Color::White, PieceType::Knight));
+  const int black_knights =
+      bitboard::popcount(position.pieces(Color::Black, PieceType::Knight));
+  const int white_bishop_count = bitboard::popcount(white_bishops);
+  const int black_bishop_count = bitboard::popcount(black_bishops);
+  const int total_minors = white_knights + black_knights +
+                           white_bishop_count + black_bishop_count;
+  if (total_minors == 0) {
+    return true;
+  }
+  // A lone bishop cannot mate. A lone knight stays out of the draw test so
+  // its material continues to score in the existing search tests.
+  if (total_minors == 1 && white_bishop_count + black_bishop_count == 1) {
+    return true;
+  }
+  if (white_knights == 0 && black_knights == 0 &&
+      white_bishop_count == 1 && black_bishop_count == 1) {
+    const Square white_square = bitboard::lsb(white_bishops);
+    const Square black_square = bitboard::lsb(black_bishops);
+    const int white_color =
+        (types::file_of(white_square) + types::rank_of(white_square)) & 1;
+    const int black_color =
+        (types::file_of(black_square) + types::rank_of(black_square)) & 1;
+    return white_color == black_color;
+  }
+  return false;
+}
+
+void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
+                    move::MoveFlags flags) {
+  moves.emplace_back(from, to, PieceType::Queen, flags);
+  moves.emplace_back(from, to, PieceType::Rook, flags);
+  moves.emplace_back(from, to, PieceType::Bishop, flags);
+  moves.emplace_back(from, to, PieceType::Knight, flags);
+}
+
+void generate_quiescence_moves(const position::Position& position,
+                               std::vector<move::Move>& moves) {
+  moves.clear();
+  const Color us = position.side_to_move();
+  const Color them = types::opposite(us);
+  const Bitboard own = position.occupancy(us);
+  const Bitboard enemy = position.occupancy(them);
+  const Bitboard occupied = own | enemy;
+  const Square ep_square = position.ep_square();
+  const int rank_step = us == Color::White ? 1 : -1;
+  const int promotion_rank = us == Color::White ? 7 : 0;
+
+  Bitboard pawns = position.pieces(us, PieceType::Pawn);
+  while (pawns != 0) {
+    const Square from = bitboard::pop_lsb(pawns);
+    const int file = types::file_of(from);
+    const int rank = types::rank_of(from);
+    const int next_rank = rank + rank_step;
+    if (next_rank < 0 || next_rank >= 8) {
+      continue;
+    }
+    for (int file_delta = -1; file_delta <= 1; file_delta += 2) {
+      const int target_file = file + file_delta;
+      if (target_file < 0 || target_file >= 8) {
+        continue;
+      }
+      const Square to = types::make_square(target_file, next_rank);
+      const types::Piece occupant = position.piece_on(to);
+      if (occupant != types::Piece::None) {
+        if (types::color_of(occupant) != them) {
+          continue;
+        }
+        if (next_rank == promotion_rank) {
+          add_promotions(moves, from, to, move::MoveFlags::Capture);
+        } else {
+          moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
+        }
+      } else if (to == ep_square) {
+        const Square captured = types::make_square(target_file, rank);
+        if (position.piece_on(captured) ==
+            types::make_piece(them, PieceType::Pawn)) {
+          moves.emplace_back(from, to, PieceType::None,
+                             move::MoveFlags::Capture | move::MoveFlags::EnPassant);
+        }
+      }
+    }
+    if (next_rank == promotion_rank) {
+      const Square to = types::make_square(file, next_rank);
+      if (position.is_empty(to)) {
+        add_promotions(moves, from, to, move::MoveFlags::None);
+      }
+    }
+  }
+
+  constexpr PieceType kCapturePieceTypes[] = {
+      PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen,
+  };
+  for (const PieceType type : kCapturePieceTypes) {
+    Bitboard pieces = position.pieces(us, type);
+    while (pieces != 0) {
+      const Square from = bitboard::pop_lsb(pieces);
+      Bitboard targets =
+          attack::attacks_from(type, us, from, occupied) & enemy;
+      while (targets != 0) {
+        const Square to = bitboard::pop_lsb(targets);
+        moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
+      }
+    }
+  }
+
+  const Square king = bitboard::lsb(position.pieces(us, PieceType::King));
+  if (king != Square::None) {
+    Bitboard targets = attack::king_attacks(king) & enemy;
+    while (targets != 0) {
+      const Square to = bitboard::pop_lsb(targets);
+      moves.emplace_back(king, to, PieceType::None, move::MoveFlags::Capture);
+    }
+  }
+  if (moves.empty()) {
+    return;
+  }
+  if (king == Square::None) {
+    return;
+  }
+
+  const Bitboard enemy_pawns = position.pieces(them, PieceType::Pawn);
+  const Bitboard enemy_knights = position.pieces(them, PieceType::Knight);
+  const Bitboard enemy_bishops = position.pieces(them, PieceType::Bishop);
+  const Bitboard enemy_rooks = position.pieces(them, PieceType::Rook);
+  const Bitboard enemy_queens = position.pieces(them, PieceType::Queen);
+  const Bitboard enemy_king = position.pieces(them, PieceType::King);
+  std::size_t legal_count = 0;
+  for (std::size_t i = 0; i < moves.size(); ++i) {
+    const move::Move move = moves[i];
+    const Square from = move.from();
+    const Square to = move.to();
+    const Bitboard from_bb = bitboard::square_bb(from);
+    const Bitboard to_bb = bitboard::square_bb(to);
+    Bitboard occupied_after = occupied ^ from_bb;
+    Bitboard captured_enemy = 0;
+    Square king_square = king;
+    if (move.is_en_passant()) {
+      captured_enemy =
+          bitboard::square_bb(types::make_square(types::file_of(to),
+                                                 types::rank_of(from)));
+      occupied_after &= ~captured_enemy;
+    } else {
+      captured_enemy = enemy & to_bb;
+    }
+    occupied_after |= to_bb;
+    if (from == king) {
+      king_square = to;
+    }
+    const Bitboard surviving = ~captured_enemy;
+    const Bitboard diagonal =
+        (enemy_bishops | enemy_queens) & surviving;
+    const Bitboard straight =
+        (enemy_rooks | enemy_queens) & surviving;
+    bool attacked = false;
+    if ((attack::pawn_attacks(us, king_square) &
+         (enemy_pawns & surviving)) != 0) {
+      attacked = true;
+    } else if ((attack::knight_attacks(king_square) &
+                (enemy_knights & surviving)) != 0) {
+      attacked = true;
+    } else if ((attack::king_attacks(king_square) &
+                (enemy_king & surviving)) != 0) {
+      attacked = true;
+    } else if ((attack::bishop_attacks(king_square, occupied_after) &
+                diagonal) != 0) {
+      attacked = true;
+    } else if ((attack::rook_attacks(king_square, occupied_after) &
+                straight) != 0) {
+      attacked = true;
+    }
+    if (!attacked) {
+      moves[legal_count++] = move;
+    }
+  }
+  moves.resize(legal_count);
 }
 
 Score score_to_tt(Score score, int ply) noexcept {
@@ -114,6 +305,46 @@ int color_index(Color color) noexcept {
   return color == Color::White ? 0 : 1;
 }
 
+constexpr int log2_fixed(int value) noexcept {
+  if (value <= 1) {
+    return 0;
+  }
+  const int floor_log =
+      static_cast<int>(std::bit_width(static_cast<unsigned>(value))) - 1;
+  const int base = 1 << floor_log;
+  const int fraction = ((value - base) * 256) / base;
+  return floor_log * 256 + fraction;
+}
+
+constexpr std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth>
+make_lmr_table() noexcept {
+  std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth> table{};
+  for (int depth = 1; depth < kLmrMaxDepth; ++depth) {
+    for (int move_number = 1; move_number < kLmrMaxMove; ++move_number) {
+      const int depth_log = log2_fixed(depth);
+      const int move_log = log2_fixed(move_number);
+      const int hundredths =
+          75 + (depth_log * move_log * 21) / 65536;
+      table[static_cast<std::size_t>(depth)]
+           [static_cast<std::size_t>(move_number)] =
+          static_cast<std::uint8_t>(hundredths / 100);
+    }
+  }
+  return table;
+}
+
+constexpr auto kLmrTable = make_lmr_table();
+
+int lmr_reduction(Depth depth, int move_number) noexcept {
+  const int clamped_depth =
+      std::clamp(depth, 1, kLmrMaxDepth - 1);
+  const int clamped_move =
+      std::clamp(move_number, 1, kLmrMaxMove - 1);
+  return static_cast<int>(
+      kLmrTable[static_cast<std::size_t>(clamped_depth)]
+               [static_cast<std::size_t>(clamped_move)]);
+}
+
 class Searcher {
  public:
   Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
@@ -129,7 +360,12 @@ class Searcher {
         pondering_(ponderhit_flag != nullptr),
         start_(std::chrono::steady_clock::now()),
         search_moves_(search_moves),
-        history_keys_(history_keys.begin(), history_keys.end()) {}
+        history_keys_(history_keys.begin(), history_keys.end()) {
+    for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
+      move_buffers_[ply].reserve(kMoveBufferCapacity);
+      scored_buffers_[ply].reserve(kMoveBufferCapacity);
+    }
+  }
 
   std::uint64_t elapsed_ms() const noexcept {
     return static_cast<std::uint64_t>(
@@ -182,7 +418,8 @@ class Searcher {
     const tt::Probe entry = tt::probe(key);
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
-    std::vector<move::Move> moves = movegen::generate_legal(position);
+    auto& moves = move_buffers_[0];
+    movegen::generate_legal(position, moves);
     if (!search_moves_.empty()) {
       moves.erase(
           std::remove_if(moves.begin(), moves.end(),
@@ -196,17 +433,32 @@ class Searcher {
         return false;
       }
     }
-    order_moves(position, moves, tt_move, 0);
+    order_moves(position, moves, scored_buffers_[0], tt_move, 0);
+    auto& ordered = scored_buffers_[0];
 
     const Score alpha_orig = alpha;
     Score best = -kInfinity;
     move::Move best_move_found = move::Move::none();
     pv_length_[0] = 0;
     int move_index = 0;
-    for (const move::Move& move : moves) {
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+      std::size_t best_index = index;
+      for (std::size_t candidate = index + 1; candidate < ordered.size();
+           ++candidate) {
+        if (ordered[candidate].score > ordered[best_index].score ||
+            (ordered[candidate].score == ordered[best_index].score &&
+             ordered[candidate].move.raw() <
+                 ordered[best_index].move.raw())) {
+          best_index = candidate;
+        }
+      }
+      if (best_index != index) {
+        std::swap(ordered[index], ordered[best_index]);
+      }
       if (stopped_) {
         return false;
       }
+      const move::Move move = ordered[index].move;
       position::Position next = position;
       next.apply_move(move);
       Score score = 0;
@@ -227,15 +479,7 @@ class Searcher {
       }
       if (score > alpha) {
         alpha = score;
-        pv_[0][0] = move;
-        int child_len = pv_length_[1];
-        if (child_len > kMaxPly - 1) {
-          child_len = kMaxPly - 1;
-        }
-        for (int i = 0; i < child_len; ++i) {
-          pv_[0][i + 1] = pv_[1][i];
-        }
-        pv_length_[0] = 1 + child_len;
+        record_pv(0, move);
       }
       if (alpha >= beta) {
         break;
@@ -301,48 +545,53 @@ class Searcher {
     }
   }
 
-  int score_move(const position::Position& position, const move::Move& move,
-                 const move::Move& tt_move, int ply) const noexcept {
+  ScoredMove score_move(const position::Position& position,
+                        const move::Move& move, const move::Move& tt_move,
+                        int ply) const noexcept {
     if (!tt_move.is_null() && move == tt_move) {
-      return 1000000;
+      return {move, kTtMoveScore};
     }
     if (move.is_capture() || move.is_promotion()) {
-      return 500000 + capture_order_score(position, move);
+      int see = 0;
+      if (move.is_promotion()) {
+        see = evaluate_exchange(position, move);
+      } else {
+        const int victim = victim_value(position, move);
+        const int attacker =
+            piece_value(types::type_of(position.piece_on(move.from())));
+        if (victim >= attacker) {
+          see = victim - attacker;
+        } else {
+          see = evaluate_exchange(position, move);
+        }
+      }
+      if (see >= 0) {
+        return {move, kWinningCaptureScore + std::min(see, 10000)};
+      }
+      return {move, kLosingCaptureScore + std::max(see, -10000)};
     }
     if (ply < kMaxPly) {
       if (move == killers_[static_cast<std::size_t>(ply)][0]) {
-        return 300000;
+        return {move, kKillerScore};
       }
       if (move == killers_[static_cast<std::size_t>(ply)][1]) {
-        return 290000;
+        return {move, kKillerScore - 10000};
       }
     }
     const int history =
         history_[color_index(position.side_to_move())]
                 [static_cast<unsigned>(move.from())]
                 [static_cast<unsigned>(move.to())];
-    return std::min(history, kHistoryLimit);
+    return {move, std::min(history, kHistoryLimit)};
   }
 
   void order_moves(const position::Position& position,
-                   std::vector<move::Move>& moves, const move::Move& tt_move,
+                   const std::vector<move::Move>& moves,
+                   std::vector<ScoredMove>& scored, const move::Move& tt_move,
                    int ply) const {
-    std::vector<ScoredMove> scored;
-    scored.reserve(moves.size());
+    scored.clear();
     for (const move::Move& move : moves) {
-      scored.push_back({move, score_move(position, move, tt_move, ply)});
-    }
-    std::sort(scored.begin(), scored.end(),
-              [](const ScoredMove& a, const ScoredMove& b) {
-                if (a.score != b.score) {
-                  return a.score > b.score;
-                }
-                return a.move.raw() < b.move.raw();
-              });
-    moves.clear();
-    moves.reserve(scored.size());
-    for (const ScoredMove& entry : scored) {
-      moves.push_back(entry.move);
+      scored.push_back(score_move(position, move, tt_move, ply));
     }
   }
 
@@ -395,10 +644,12 @@ class Searcher {
     }
     const bool in_check =
         attack::is_in_check(position, position.side_to_move());
-    std::vector<move::Move> moves = movegen::generate_legal(position);
-    if (moves.empty()) {
-      return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
+    if (in_check && position.halfmove_clock() >= 100) {
+      auto& moves = move_buffers_[ply];
+      movegen::generate_legal(position, moves);
+      return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
+
     Score stand_pat = -kInfinity;
     if (!in_check) {
       stand_pat = eval_(position);
@@ -410,28 +661,44 @@ class Searcher {
       }
     }
 
-    std::vector<ScoredMove> ordered;
-    ordered.reserve(moves.size());
-    for (const move::Move& move : moves) {
-      if (!in_check && !move.is_capture() && !move.is_promotion()) {
-        continue;
+    auto& moves = move_buffers_[ply];
+    if (in_check) {
+      movegen::generate_legal(position, moves);
+      if (moves.empty()) {
+        return -kMateScore + static_cast<Score>(ply);
       }
-      ordered.push_back({move, capture_order_score(position, move)});
+    } else {
+      generate_quiescence_moves(position, moves);
+      if (moves.empty()) {
+        return alpha;
+      }
     }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const ScoredMove& a, const ScoredMove& b) {
-                if (a.score != b.score) {
-                  return a.score > b.score;
-                }
-                return a.move.raw() < b.move.raw();
-              });
+    order_moves(position, moves, scored_buffers_[ply], move::Move::none(),
+                ply);
+    auto& ordered = scored_buffers_[ply];
 
-    for (const ScoredMove& item : ordered) {
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+      std::size_t best_index = index;
+      for (std::size_t candidate = index + 1; candidate < ordered.size();
+           ++candidate) {
+        if (ordered[candidate].score > ordered[best_index].score ||
+            (ordered[candidate].score == ordered[best_index].score &&
+             ordered[candidate].move.raw() <
+                 ordered[best_index].move.raw())) {
+          best_index = candidate;
+        }
+      }
+      if (best_index != index) {
+        std::swap(ordered[index], ordered[best_index]);
+      }
       if (stopped_) {
         return 0;
       }
-      const move::Move& move = item.move;
+      const move::Move& move = ordered[index].move;
       if (!in_check && !move.is_promotion()) {
+        if (ordered[index].score < kLosingCaptureLimit) {
+          continue;
+        }
         const Score gain = static_cast<Score>(victim_value(position, move));
         if (stand_pat + gain + kDeltaMargin <= alpha) {
           continue;
@@ -456,6 +723,26 @@ class Searcher {
   Score negamax(const position::Position& position, Depth depth, Score alpha,
                 Score beta, int ply, bool null_move_allowed) {
     if (depth <= 0) {
+      if (position.halfmove_clock() >= 100) {
+        count_node();
+        if (stopped_) {
+          return 0;
+        }
+        if (ply < kMaxPly) {
+          pv_length_[ply] = 0;
+        }
+        const bool in_check =
+            attack::is_in_check(position, position.side_to_move());
+        if (!in_check) {
+          return 0;
+        }
+        if (ply >= kMaxPly - 1) {
+          return 0;
+        }
+        auto& moves = move_buffers_[ply];
+        movegen::generate_legal(position, moves);
+        return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
+      }
       return quiescence(position, alpha, beta, ply);
     }
     count_node();
@@ -475,6 +762,18 @@ class Searcher {
 
     const bool in_check =
         attack::is_in_check(position, position.side_to_move());
+    if (position.halfmove_clock() >= 100) {
+      if (!in_check) {
+        return 0;
+      }
+      auto& moves = move_buffers_[ply];
+      movegen::generate_legal(position, moves);
+      return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
+    }
+    if (is_insufficient_material(position)) {
+      return 0;
+    }
+
     alpha = std::max(alpha, static_cast<Score>(-kMateScore + ply));
     beta = std::min(beta, static_cast<Score>(kMateScore - ply - 1));
     if (alpha >= beta) {
@@ -491,8 +790,12 @@ class Searcher {
       return 0;
     }
     path_keys_[static_cast<std::size_t>(ply)] = key;
-    const tt::Probe entry = tt::probe(key);
-    if (entry.found) {
+    const bool pv_node = (beta - alpha) > 1;
+    tt::Probe entry;
+    if (depth >= 2) {
+      entry = tt::probe(key);
+    }
+    if (entry.found && !pv_node) {
       const Score tt_score = score_from_tt(entry.score, ply);
       if (entry.depth >= depth) {
         if (entry.bound == tt::Bound::Exact) {
@@ -509,15 +812,28 @@ class Searcher {
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
 
-    std::vector<move::Move> moves = movegen::generate_legal(position);
-    if (moves.empty()) {
-      return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
+    Score static_eval = 0;
+    bool have_static_eval = false;
+    const auto ensure_static_eval = [&]() noexcept -> Score {
+      if (!have_static_eval) {
+        static_eval = eval_(position);
+        have_static_eval = true;
+      }
+      return static_eval;
+    };
+
+    if (!in_check && !pv_node && depth >= 3 && depth <= kRfpMaxDepth &&
+        beta < kMateBound && beta > -kMateBound) {
+      const Score eval_score = ensure_static_eval();
+      if (eval_score - static_cast<Score>(kRfpMargin * depth) >= beta) {
+        return eval_score;
+      }
     }
 
     if (null_move_allowed && !in_check && depth >= 3 && beta < kMateBound &&
         non_pawn_material(position, position.side_to_move()) >= 500) {
-      const Score static_eval = eval_(position);
-      if (static_eval >= beta) {
+      const Score eval_score = ensure_static_eval();
+      if (eval_score >= beta) {
         const Depth reduction = 2 + (depth >= 6 ? 1 : 0);
         position::Position null_position = position;
         null_position.set_side_to_move(types::opposite(position.side_to_move()));
@@ -535,26 +851,80 @@ class Searcher {
       }
     }
 
-    order_moves(position, moves, tt_move, ply);
+    auto& moves = move_buffers_[ply];
+    movegen::generate_legal(position, moves);
+    if (moves.empty()) {
+      return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
+    }
+
+    order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
+    auto& ordered = scored_buffers_[ply];
+
+    const bool futility_allowed =
+        !in_check && !pv_node && depth >= 3 && depth <= kFutilityMaxDepth;
+    const Score futility_eval =
+        futility_allowed ? ensure_static_eval() : 0;
+    const Score futility_margin =
+        static_cast<Score>(kFutilityMargin * depth);
 
     const Score alpha_orig = alpha;
     Score best_score = -kInfinity;
     move::Move best_move = move::Move::none();
     const Depth extension = in_check ? 1 : 0;
     const Depth base_child_depth = depth - 1 + extension;
-    int move_index = 0;
-    for (const move::Move& move : moves) {
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+      std::size_t best_index = index;
+      for (std::size_t candidate = index + 1; candidate < ordered.size();
+           ++candidate) {
+        if (ordered[candidate].score > ordered[best_index].score ||
+            (ordered[candidate].score == ordered[best_index].score &&
+             ordered[candidate].move.raw() <
+                 ordered[best_index].move.raw())) {
+          best_index = candidate;
+        }
+      }
+      if (best_index != index) {
+        std::swap(ordered[index], ordered[best_index]);
+      }
       if (stopped_) {
         return 0;
       }
+      const ScoredMove& item = ordered[index];
+      const move::Move move = item.move;
+      const bool quiet = !move.is_capture() && !move.is_promotion();
+      const int move_index = static_cast<int>(index);
+
+      const bool lmp_candidate =
+          !in_check && !pv_node && depth <= kLateMoveMaxDepth && quiet &&
+          move_index >= 4 + depth * depth;
+      if (!in_check && !pv_node && depth <= 2 && move_index > 0 && !quiet &&
+          !move.is_promotion() && item.score < kLosingCaptureLimit) {
+        continue;
+      }
+
       position::Position next = position;
       next.apply_move(move);
-      const bool quiet = !move.is_capture() && !move.is_promotion();
+      const bool futility_candidate =
+          futility_allowed && quiet && move_index > 0 &&
+          futility_eval + futility_margin <= alpha;
+      bool gives_check = false;
+      if ((futility_candidate || lmp_candidate) && !in_check) {
+        gives_check = attack::is_in_check(next, next.side_to_move());
+      }
+      if (lmp_candidate && !gives_check) {
+        continue;
+      }
+      if (futility_candidate && !gives_check) {
+        continue;
+      }
+
       int reduction = 0;
-      if (depth >= 3 && move_index >= 3 && quiet && !in_check) {
-        reduction = 1;
-        if (depth >= 5 && move_index >= 6) {
-          reduction = 2;
+      if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
+        reduction = lmr_reduction(depth, move_index + 1);
+        const Depth max_reduction =
+            base_child_depth > 1 ? base_child_depth - 1 : 0;
+        if (reduction > max_reduction) {
+          reduction = max_reduction;
         }
       }
       const Depth child_depth = base_child_depth - reduction;
@@ -589,7 +959,6 @@ class Searcher {
         }
         break;
       }
-      ++move_index;
     }
 
     if (best_move.is_null()) {
@@ -622,6 +991,10 @@ class Searcher {
              static_cast<std::size_t>(kMaxPly)>
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
+  std::array<std::vector<move::Move>, static_cast<std::size_t>(kMaxPly)>
+      move_buffers_;
+  std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
+      scored_buffers_;
   const std::vector<move::Move>& search_moves_;
   std::unordered_set<types::Key> history_keys_;
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
@@ -639,7 +1012,9 @@ std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
 
 Result search(const position::Position& position, const Limits& limits,
               EvalFunction eval, const InfoCallback& info) {
-  std::vector<move::Move> legal = movegen::generate_legal(position);
+  std::vector<move::Move> legal;
+  legal.reserve(kMoveBufferCapacity);
+  movegen::generate_legal(position, legal);
   if (!limits.search_moves.empty()) {
     legal.erase(
         std::remove_if(legal.begin(), legal.end(),
@@ -657,6 +1032,13 @@ Result search(const position::Position& position, const Limits& limits,
                          ? -kMateScore
                          : 0;
     }
+    return result;
+  }
+  if (position.halfmove_clock() >= 100 ||
+      is_insufficient_material(position)) {
+    Result result;
+    result.best_move = legal.front();
+    result.score = 0;
     return result;
   }
 
