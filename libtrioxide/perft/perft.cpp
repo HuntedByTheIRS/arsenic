@@ -1,5 +1,6 @@
 #include "trioxide/perft.hpp"
 
+#include <cstddef>
 #include <vector>
 
 #include "trioxide/move.hpp"
@@ -11,11 +12,12 @@ namespace {
 
 using move::Move;
 
-std::uint64_t count_nodes(position::Position& position, int depth) {
+std::uint64_t count_nodes(position::Position& position, int depth,
+                          std::vector<std::vector<Move>>& move_stack) {
   if (depth == 0) {
     return 1;
   }
-  std::vector<Move> moves;
+  std::vector<Move>& moves = move_stack[static_cast<std::size_t>(depth)];
   movegen::generate_legal(position, moves);
   if (depth == 1) {
     return moves.size();
@@ -24,7 +26,7 @@ std::uint64_t count_nodes(position::Position& position, int depth) {
   for (const Move& move : moves) {
     position::Position next = position;
     next.apply_move(move);
-    nodes += count_nodes(next, depth - 1);
+    nodes += count_nodes(next, depth - 1, move_stack);
   }
   return nodes;
 }
@@ -36,7 +38,12 @@ std::uint64_t perft(const position::Position& position, int depth) {
     return 0;
   }
   position::Position copy = position;
-  return count_nodes(copy, depth);
+  std::vector<std::vector<Move>> move_stack(
+      static_cast<std::size_t>(depth) + 1);
+  for (auto& moves : move_stack) {
+    moves.reserve(256);
+  }
+  return count_nodes(copy, depth, move_stack);
 }
 
 }  // namespace trioxide::perft
