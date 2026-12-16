@@ -10,16 +10,16 @@
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.2%20complete-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
-[![License](https://img.shields.io/badge/license-MIT-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
+[![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
 </div>
 
 Arsenic is a chess engine project built around `libtrioxide`, a shared library for board state, move generation, search, evaluation, and UCI. Two engines sit on top of it and supply their own values:
 
-| Engine | Target | Style |
-| --- | --- | --- |
-| **Arsenic** | Long time controls, high depth | Positional, fuller evaluation, stable clock use |
-| **Ratsbane** | Blitz and bullet | Lean values, fast decisions, tighter clock use |
+| Engine       | Target                         | Style                                           |
+| ------------ | ------------------------------ | ----------------------------------------------- |
+| **Arsenic**  | Long time controls, high depth | Positional, fuller evaluation, stable clock use |
+| **Ratsbane** | Blitz and bullet               | Lean values, fast decisions, tighter clock use  |
 
 Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a C++23 compiler.
 
@@ -68,11 +68,11 @@ Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`.
 
 Options advertised by both engines:
 
-| Option | Type | Default | Notes |
-| --- | --- | --- | --- |
-| `Hash` | spin | 16 | Transposition table size in MB, 1 to 4096 |
-| `Move Overhead` | spin | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
-| `Ponder` | check | false | Pondering support |
+| Option          | Type  | Default                     | Notes                                                       |
+| --------------- | ----- | --------------------------- | ----------------------------------------------------------- |
+| `Hash`          | spin  | 16                          | Transposition table size in MB, 1 to 4096                   |
+| `Move Overhead` | spin  | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
+| `Ponder`        | check | false                       | Pondering support                                           |
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
@@ -152,4 +152,4 @@ ROADMAP.md               milestones and current progress
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+BSD3. See [LICENSE](LICENSE).
