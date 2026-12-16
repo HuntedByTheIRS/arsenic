@@ -20,9 +20,10 @@ Chess engine project with two engines sharing one low-level library:
 ./build.sh --check        # syntax/warning check only, builds nothing
 ./build.sh test           # build and run tests
 ./build.sh --check test   # check all code, then build and run tests
+./build.sh -j8            # limit parallel jobs (also --jobs=8)
 ./build.sh clean          # remove build/
 ```
 
-Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`.
+Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. `-jN` and `--jobs=N` both pass the job count to Ninja.
 
 Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`. `EXTRA_CXXFLAGS` / `EXTRA_LDFLAGS` still work for one-off flags, and `CXX=clang++` switches compilers.

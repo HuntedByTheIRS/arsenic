@@ -10,11 +10,12 @@
 ## Build system
 
 - All builds go through `./build.sh`. Do not add CMake or Meson.
-- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `clean`. Debug is the default mode. Flags combine.
+- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
 - `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
+- `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.sh`.
 - Sub-builders discover `*.cpp` files automatically, so new source files need no registration.
 - Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags instead of editing rules.
-- If a shell builder (`build.sh`, any `sub-build.sh`, or shell plumbing) grows past 300 lines, move the shell plumbing (flag handling, helpers, anything sizeable) into a `buildstd/` subdirectory and keep the top-level script as a thin entry point.
+- If a shell builder (`build.sh`, any `sub-build.sh`, or shell plumbing) grows past 300 lines, move the shell plumbing (flag handling, helpers, anything sizeable) into a `buildstd/` subdirectory and keep the top-level script as a thin entry point. Self-contained flag subsystems belong in `buildstd/` from the start.
 - Keep generated files out of git. `build/` is ignored.
 
 ## Code conventions

@@ -22,6 +22,7 @@ Requirements: bash, Ninja, and a C++23 compiler (g++ or clang++). CMake is not u
 ./build.sh --check        # check for warnings/errors, build nothing
 ./build.sh test           # build and run tests
 ./build.sh --check test   # check code, then build and run tests
+./build.sh -j8            # limit parallel jobs (also --jobs=8)
 ./build.sh clean          # remove build/
 ```
 
@@ -40,6 +41,7 @@ Binaries are written to `build/arsenic/arsenic` and `build/ratsbane/ratsbane`.
 
 ```
 build.sh                 top-level build entry point
+buildstd/                shell subsystems sourced by build.sh
 libtrioxide/             shared library
   include/trioxide/      public headers
   bitboard/ fen/ move/   topic directories
@@ -61,7 +63,9 @@ AGENTS.md                notes for automated agents
 
 `--check` runs every source through the compiler with `-Werror -fsyntax-only` and produces no objects or binaries. `--check test` additionally builds and runs the test binaries.
 
-If a shell builder exceeds 300 lines, split the shell plumbing (flag parsing, shared helpers, repeated sequences) into a `buildstd/` subdirectory and leave the builder as a thin script that sources it. Do not introduce CMake or Meson.
+`-jN` and `--jobs=N` set the Ninja job count through `buildstd/jobs.sh`.
+
+If a shell builder exceeds 300 lines, split the shell plumbing (flag parsing, shared helpers, repeated sequences) into a `buildstd/` subdirectory and leave the builder as a thin script that sources it. Subsystems such as job flag handling live there from the start. Do not introduce CMake or Meson.
 
 ## Making changes
 
