@@ -6,12 +6,19 @@
 namespace ratsbane::eval {
 
 using trioxide::evaluation::Parameters;
+using trioxide::evaluation::TaperedValue;
 using trioxide::types::Score;
 
 namespace {
 
-// Ratsbane favors quick material decisions, so it flattens the placement
-// weights and uses leaner piece values.
+void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept {
+  value.middlegame = value.middlegame * numerator / denominator;
+  value.endgame = value.endgame * numerator / denominator;
+}
+
+// Ratsbane favors quick tactical decisions, so it flattens the placement
+// weights, uses leaner piece values, and weights passed pawns and attacks on
+// the king more heavily than slow positional terms.
 Parameters make_parameters() noexcept {
   Parameters parameters = trioxide::evaluation::default_parameters();
   parameters.piece_values = {100, 300, 320, 500, 900, 0};
@@ -19,6 +26,23 @@ Parameters make_parameters() noexcept {
     for (auto& value : table) {
       value = value / 2;
     }
+  }
+  for (auto& value : parameters.king_endgame) {
+    value = value / 2;
+  }
+
+  scale_tapered(parameters.doubled_pawn_penalty, 3, 4);
+  scale_tapered(parameters.isolated_pawn_penalty, 3, 4);
+  for (auto& bonus : parameters.passed_pawn_bonus) {
+    scale_tapered(bonus, 3, 2);
+  }
+  scale_tapered(parameters.bishop_pair_bonus, 1, 2);
+  for (auto& weight : parameters.mobility) {
+    scale_tapered(weight, 1, 2);
+  }
+  scale_tapered(parameters.pawn_shield_bonus, 1, 2);
+  for (auto& weight : parameters.king_attack_weight) {
+    scale_tapered(weight, 3, 2);
   }
   return parameters;
 }
