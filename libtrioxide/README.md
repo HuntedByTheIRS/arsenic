@@ -11,7 +11,7 @@ The build rules, core types, and bitboard helpers exist. The rest of the topic d
 Current headers:
 
 - `include/trioxide/types.hpp`: `Bitboard`, `Key`, `Score`, `Depth`, `Color`, `PieceType`, `Square`, and square index helpers.
-- `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `popcount`, `lsb`, `msb`, `pop_lsb`.
+- `include/trioxide/bitboard.hpp`: file and rank masks, `square_bb`, `test`, `set`, `clear`, `toggle`, `empty`, `popcount`, `lsb`, `msb`, `pop_lsb`, `pop_msb`, `more_than_one`, `is_single`.
 - `include/trioxide/version.hpp`: library name and version.
 
 ## Usage
