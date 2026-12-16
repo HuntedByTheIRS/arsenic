@@ -143,6 +143,21 @@ int main() {
   clocks.set_fullmove_number(99);
   check(compute_key(clocks) == start_key, "clocks do not affect key");
 
+  check(start_key == 0x6520b8ea39f7ca92ULL, "start key known value");
+  check(compute_key(*start) == 0x6520b8ea39f7ca92ULL,
+        "start key known value deterministic");
+  check(piece_key(Piece::WhitePawn, Square::E4) == 0xee521d7a0f4d3872ULL,
+        "piece key known value");
+  check(piece_key(Piece::BlackKing, Square::A8) == 0x5b92f7a78b315407ULL,
+        "black king key known value");
+  const CastlingRight all_castling =
+      CastlingRight::WhiteKingSide | CastlingRight::WhiteQueenSide |
+      CastlingRight::BlackKingSide | CastlingRight::BlackQueenSide;
+  check(castling_key(all_castling) == 0xf1967332fb44fe31ULL,
+        "castling key known value");
+  check(ep_key(Square::E3) == 0x982fad98f4955b0bULL,
+        "ep key known value");
+  check(side_key() == 0x4329a1e75142a10eULL, "side key known value");
   check(castling_key(CastlingRight::None) == 0, "castling key none zero");
   check(ep_key(Square::None) == 0, "ep key none zero");
   check(piece_key(Piece::None, Square::E4) == 0, "piece key none zero");
@@ -151,6 +166,15 @@ int main() {
   check(piece_key(Piece::WhitePawn, Square::E4) != piece_key(Piece::WhitePawn, Square::D4),
         "piece key square differs");
   check(side_key() != 0, "side key nonzero");
+
+  check(compute_key(*parse_fen(
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")) ==
+            0x4cfb72872d4ded3aULL,
+        "kiwipete key known value");
+  check(compute_key(*parse_fen(
+            "rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3")) ==
+            0xdb89468b67cd2b7cULL,
+        "en passant position key known value");
 
   Position empty;
   check(compute_key(empty) == 0, "empty position key zero");
@@ -192,9 +216,6 @@ int main() {
   check(mutated.key() == mutated_start, "side toggle restores key");
   check_key_matches(mutated, "restored side key matches recompute");
 
-  const CastlingRight all_castling =
-      CastlingRight::WhiteKingSide | CastlingRight::WhiteQueenSide |
-      CastlingRight::BlackKingSide | CastlingRight::BlackQueenSide;
   Position rights = *start;
   bool rights_ok = true;
   for (int mask = 0; mask < 16; ++mask) {
