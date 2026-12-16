@@ -10,6 +10,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Asynchronous UCI search that keeps reading input while thinking, answers `isready` during a search, handles `go infinite`, and stops promptly on `stop` with a legal `bestmove`, with tests (`69feeab`).
 - `tools/lichess.sh` downloads lichess-bot, builds the chosen engine if needed, writes a private config from `LICHESS_API_KEY`, and runs the bot (`fce9ae0`).
 - `tools/lichess.sh --setup-bot` checks the token's Lichess account, asks for confirmation, and upgrades it to a bot account through the Lichess API (`5b818e1`).
+- `tools/lichess.sh` accepts `--bot=arsenic` or `--bot=ratsbane` to select the engine, with invalid values rejected (`22e22db`).
 
 ## 0.1.7
 
