@@ -342,6 +342,132 @@ int main() {
     check(drawn.score == 0, "history repetition scores as a draw");
   }
 
+  {
+    const Position quiet = must_parse("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              quiet, Move(Square::E2, Square::E3, PieceType::None,
+                          MoveFlags::None)) == 0,
+          "see ignores quiet moves");
+
+    const Position free_pawn = must_parse("4k3/8/8/8/3p4/2P5/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              free_pawn, Move(Square::C3, Square::D4, PieceType::None,
+                              MoveFlags::Capture)) == 100,
+          "see scores undefended pawn capture");
+
+    const Position equal_trade =
+        must_parse("4k3/8/8/4p3/3p4/2P5/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              equal_trade, Move(Square::C3, Square::D4, PieceType::None,
+                                MoveFlags::Capture)) == 0,
+          "see scores traded pawns as zero");
+
+    const Position losing_knight =
+        must_parse("4k3/8/8/4p3/3p4/5N2/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              losing_knight, Move(Square::F3, Square::D4, PieceType::None,
+                                  MoveFlags::Capture)) == -220,
+          "see scores knight for pawn as losing");
+
+    const Position free_queen =
+        must_parse("4k3/8/8/8/3q4/5N2/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              free_queen, Move(Square::F3, Square::D4, PieceType::None,
+                               MoveFlags::Capture)) == 900,
+          "see scores undefended queen capture");
+
+    const Position ep_free =
+        must_parse("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    check(evaluate_exchange(
+              ep_free, Move(Square::E5, Square::D6, PieceType::None,
+                            MoveFlags::Capture | MoveFlags::EnPassant)) == 100,
+          "see handles undefended en passant");
+
+    const Position ep_defended =
+        must_parse("4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    check(evaluate_exchange(
+              ep_defended, Move(Square::E5, Square::D6, PieceType::None,
+                                MoveFlags::Capture | MoveFlags::EnPassant)) == 0,
+          "see handles defended en passant");
+
+    const Position promotion_free =
+        must_parse("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              promotion_free, Move(Square::A7, Square::A8, PieceType::Queen,
+                                   MoveFlags::None)) == 800,
+          "see scores free promotion");
+
+    const Position promotion_captured =
+        must_parse("1r5k/P7/8/8/8/8/8/4K3 w - - 0 1");
+    check(evaluate_exchange(
+              promotion_captured, Move(Square::A7, Square::A8,
+                                       PieceType::Queen, MoveFlags::None)) ==
+              -100,
+          "see scores promotion captured by a rook");
+    check(evaluate_exchange(
+              promotion_captured, Move(Square::A7, Square::B8,
+                                       PieceType::Queen, MoveFlags::Capture)) ==
+              1300,
+          "see scores capture promotion");
+
+    const Position xray =
+        must_parse("3r3k/8/3q4/3r4/2P5/8/8/3Q2K1 w - - 0 1");
+    check(evaluate_exchange(
+              xray, Move(Square::D1, Square::D5, PieceType::None,
+                         MoveFlags::Capture)) == 400,
+          "see follows x-ray attackers");
+  }
+
+  {
+    const Position fifty_move =
+        must_parse("4k3/8/8/8/8/8/8/3QK3 w - - 100 1");
+    const auto result = search(fifty_move, Limits{.max_depth = 3});
+    check(result.score == 0, "fifty move rule scores as a draw");
+    check(result.best_move.is_null() || is_legal(fifty_move, result.best_move),
+          "fifty move draw still returns a legal move");
+  }
+
+  {
+    const Position bare_kings = must_parse("7k/8/8/8/8/8/8/4K3 w - - 0 1");
+    const auto bare_result = search(bare_kings, Limits{.max_depth = 2});
+    check(bare_result.score == 0, "bare kings score as a draw");
+    check(bare_result.best_move.is_null() ||
+              is_legal(bare_kings, bare_result.best_move),
+          "bare kings return a legal move");
+
+    const Position bishop_endgame =
+        must_parse("7k/8/8/8/8/8/8/4KB2 w - - 0 1");
+    const auto bishop_result = search(bishop_endgame, Limits{.max_depth = 2});
+    check(bishop_result.score == 0, "king and bishop versus king scores zero");
+
+    const Position same_color_bishops =
+        must_parse("2b4k/8/8/8/8/8/8/4KB2 w - - 0 1");
+    const auto bishops_result =
+        search(same_color_bishops, Limits{.max_depth = 2});
+    check(bishops_result.score == 0,
+          "same color bishops score as a draw");
+  }
+
+  {
+    const Position ep =
+        must_parse("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    const auto result = search(ep, Limits{.max_depth = 2});
+    check(result.best_move ==
+              Move(Square::E5, Square::D6, PieceType::None,
+                   MoveFlags::Capture | MoveFlags::EnPassant),
+          "quiescence searches en passant capture");
+    check(result.score > 0, "en passant capture scores positively");
+
+    const Position promotion =
+        must_parse("1r5k/P7/8/8/8/8/8/4K3 w - - 0 1");
+    const auto promo_result = search(promotion, Limits{.max_depth = 2});
+    check(promo_result.best_move ==
+              Move(Square::A7, Square::B8, PieceType::Queen,
+                   MoveFlags::Capture),
+          "quiescence searches capture promotion");
+    check(promo_result.score > 500, "capture promotion wins material");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
