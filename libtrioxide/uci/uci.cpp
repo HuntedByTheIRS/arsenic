@@ -1,6 +1,8 @@
 #include "trioxide/uci.hpp"
 
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -164,6 +166,24 @@ struct GoLimits {
 };
 
 constexpr types::Depth kInfiniteDepth = 128;
+constexpr std::uint32_t kDefaultBenchDepth = 6;
+constexpr std::uint32_t kMaxBenchDepth = 12;
+constexpr std::size_t kBenchPositionCount = 12;
+
+constexpr std::array<std::string_view, kBenchPositionCount> kBenchPositions = {
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+    "r2q1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "r1b2rk1/2q1bppp/p2ppn2/1p6/3NP3/1BN1B3/PPP1QPPP/R4RK1 w - - 0 1",
+    "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 4 4",
+    "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+    "8/8/8/8/3Q4/k7/8/1K6 w - - 0 1",
+    "8/8/8/4k3/8/8/4K3/3Q4 w - - 0 1",
+    "8/4kp2/6p1/8/3P4/1r6/5PPP/3R2K1 w - - 0 1",
+    "8/5pk1/6p1/7p/2P4P/6P1/5PK1/8 w - - 0 1",
+    "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+};
 
 GoLimits parse_go(const std::vector<std::string_view>& fields,
                   types::Color side_to_move) {
@@ -295,6 +315,45 @@ void run_perft(const position::Position& position, int depth,
     }
   }
   emit("nodes " + std::to_string(total));
+}
+
+void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval) {
+  search::clear_tables();
+  const auto start = std::chrono::steady_clock::now();
+  std::uint64_t total_nodes = 0;
+  std::size_t index = 0;
+  for (const std::string_view fen_text : kBenchPositions) {
+    const auto parsed = fen::parse_fen(fen_text);
+    if (!parsed.has_value()) {
+      continue;
+    }
+    ++index;
+    const auto position_start = std::chrono::steady_clock::now();
+    search::Limits limits;
+    limits.max_depth = static_cast<types::Depth>(depth);
+    const auto result = search::search(*parsed, limits, eval);
+    const auto position_end = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             position_end - position_start)
+                             .count();
+    total_nodes += result.nodes;
+    emit("info string bench " + std::to_string(index) + "/" +
+         std::to_string(kBenchPositionCount) + " depth " +
+         std::to_string(result.depth) + ' ' + score_text(result.score) +
+         " nodes " + std::to_string(result.nodes) + " time_ms " +
+         std::to_string(elapsed) + " best " +
+         move_to_uci(result.best_move));
+  }
+  const auto end = std::chrono::steady_clock::now();
+  const std::uint64_t total_ms = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
+          .count());
+  const std::uint64_t nps = total_nodes * 1000 / (total_ms > 0 ? total_ms : 1);
+  emit("info string bench summary positions " + std::to_string(index) +
+       " depth " + std::to_string(depth) + " nodes " +
+       std::to_string(total_nodes) + " time_ms " + std::to_string(total_ms) +
+       " nps " + std::to_string(nps));
+  search::clear_tables();
 }
 
 void run_search(const position::Position& position,
@@ -520,6 +579,19 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       setup_position(fields, position, position_history);
     } else if (command == "d") {
       emit("info string fen " + fen::to_fen(position));
+    } else if (command == "bench") {
+      stop_search();
+      std::uint32_t depth = kDefaultBenchDepth;
+      if (fields.size() >= 2) {
+        if (!util::parse_unsigned(fields[1], 1, depth)) {
+          emit("info string invalid bench depth");
+          continue;
+        }
+        if (depth > kMaxBenchDepth) {
+          depth = kMaxBenchDepth;
+        }
+      }
+      run_bench(static_cast<int>(depth), emit, eval);
     } else if (command == "go") {
       wait_search();
       if (fields.size() >= 2 && fields[1] == "perft") {

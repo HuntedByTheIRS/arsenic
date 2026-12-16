@@ -444,6 +444,52 @@ int main() {
                  "option name Move Overhead type spin default 10 min 0 max 5000"),
         "engine time values set the advertised overhead default");
 
+  std::istringstream bench_script(
+      "bench 2\n"
+      "bench x\n"
+      "bench 0\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream bench_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, bench_script, bench_output);
+  const std::string bench_text = bench_output.str();
+  check(contains(bench_text, "info string bench 1/12"),
+        "bench prints per-position lines");
+  check(contains(bench_text, "info string bench 12/12"),
+        "bench covers the full position list");
+  check(contains(bench_text,
+                 "info string bench summary positions 12 depth 2 nodes "),
+        "bench prints a compact summary");
+  check(contains(bench_text, " time_ms ") && contains(bench_text, " nps "),
+        "bench summary includes timing and nps");
+  check(contains(bench_text, "info string invalid bench depth"),
+        "invalid bench depth is reported");
+  const auto bench_moves = bestmoves(bench_text);
+  check(bench_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, bench_moves[0]),
+        "bench does not emit bestmove and later searches still work");
+
+  std::istringstream bench_stop_script(
+      "position startpos\n"
+      "go infinite\n"
+      "bench 1\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream bench_stop_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, bench_stop_script,
+      bench_stop_output);
+  const std::string bench_stop_text = bench_stop_output.str();
+  const auto bench_stop_moves = bestmoves(bench_stop_text);
+  check(contains(bench_stop_text, "info string bench summary positions 12 depth 1"),
+        "bench runs after stopping an active search");
+  check(bench_stop_moves.size() == 2 && start.has_value() &&
+            is_legal_in(*start, bench_stop_moves[0]) &&
+            is_legal_in(*start, bench_stop_moves[1]),
+        "bench leaves the uci search loop usable");
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
