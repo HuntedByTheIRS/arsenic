@@ -117,14 +117,16 @@ class Searcher {
  public:
   Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
            const std::atomic<bool>* stop_flag,
-           const std::atomic<bool>* ponderhit_flag)
+           const std::atomic<bool>* ponderhit_flag,
+           const std::vector<move::Move>& search_moves)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
         stop_flag_(stop_flag),
         ponderhit_flag_(ponderhit_flag),
         pondering_(ponderhit_flag != nullptr),
-        start_(std::chrono::steady_clock::now()) {}
+        start_(std::chrono::steady_clock::now()),
+        search_moves_(search_moves) {}
 
   std::uint64_t elapsed_ms() const noexcept {
     return static_cast<std::uint64_t>(
@@ -177,6 +179,19 @@ class Searcher {
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
     std::vector<move::Move> moves = movegen::generate_legal(position);
+    if (!search_moves_.empty()) {
+      moves.erase(
+          std::remove_if(moves.begin(), moves.end(),
+                         [this](const move::Move& move) {
+                           return std::find(search_moves_.begin(),
+                                            search_moves_.end(),
+                                            move) == search_moves_.end();
+                         }),
+          moves.end());
+      if (moves.empty()) {
+        return false;
+      }
+    }
     order_moves(position, moves, tt_move, 0);
 
     const Score alpha_orig = alpha;
@@ -594,6 +609,7 @@ class Searcher {
              static_cast<std::size_t>(kMaxPly)>
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
+  const std::vector<move::Move>& search_moves_;
 };
 
 }  // namespace
@@ -608,17 +624,30 @@ std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
 
 Result search(const position::Position& position, const Limits& limits,
               EvalFunction eval, const InfoCallback& info) {
-  const auto legal = movegen::generate_legal(position);
+  std::vector<move::Move> legal = movegen::generate_legal(position);
+  if (!limits.search_moves.empty()) {
+    legal.erase(
+        std::remove_if(legal.begin(), legal.end(),
+                       [&limits](const move::Move& move) {
+                         return std::find(limits.search_moves.begin(),
+                                          limits.search_moves.end(),
+                                          move) == limits.search_moves.end();
+                       }),
+        legal.end());
+  }
   if (legal.empty()) {
     Result result;
-    result.score = attack::is_in_check(position, position.side_to_move())
-                       ? -kMateScore
-                       : 0;
+    if (limits.search_moves.empty()) {
+      result.score = attack::is_in_check(position, position.side_to_move())
+                         ? -kMateScore
+                         : 0;
+    }
     return result;
   }
 
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
-                    limits.stop_flag, limits.ponderhit_flag);
+                    limits.stop_flag, limits.ponderhit_flag,
+                    limits.search_moves);
   Result result;
   result.best_move = legal.front();
   Score prev_score = 0;

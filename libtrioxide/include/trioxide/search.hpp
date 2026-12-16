@@ -25,6 +25,9 @@ struct Limits {
   // When set, the search ponders until the flag turns true: it ignores node and
   // time limits and holds its result instead of returning early.
   const std::atomic<bool>* ponderhit_flag = nullptr;
+  // When non-empty, the root search only considers these moves. Moves that are
+  // not legal in the position are ignored.
+  std::vector<move::Move> search_moves{};
 };
 
 struct Info {

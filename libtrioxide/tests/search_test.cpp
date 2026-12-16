@@ -301,6 +301,29 @@ int main() {
     clear_tables();
   }
 
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const Move forced =
+        Move(Square::E2, Square::E4, PieceType::None, MoveFlags::DoublePush);
+    const Move other = Move(Square::D2, Square::D4, PieceType::None,
+                            MoveFlags::DoublePush);
+    Limits limits{.max_depth = 2};
+    limits.search_moves = {other, forced};
+    const auto result = search(start, limits);
+    check(result.best_move == forced || result.best_move == other,
+          "searchmoves restricts the root move list");
+    Limits single{.max_depth = 2};
+    single.search_moves = {forced};
+    const auto only = search(start, single);
+    check(only.best_move == forced,
+          "a single searchmove is always chosen when legal");
+    Limits impossible{.max_depth = 2};
+    impossible.search_moves = {Move(Square::A1, Square::A2)};
+    const auto none = search(start, impossible);
+    check(none.best_move.is_null(),
+          "illegal searchmoves leave no move to search");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
