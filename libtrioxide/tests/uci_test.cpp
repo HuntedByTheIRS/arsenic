@@ -490,6 +490,141 @@ int main() {
             is_legal_in(*start, bench_stop_moves[1]),
         "bench leaves the uci search loop usable");
 
+  std::istringstream whitespace_script(
+      "\r\n"
+      "   uci   \r\n"
+      "\tisready\r\n"
+      "position   startpos  moves  e2e4\r\n"
+      "go    depth   1\r\n"
+      "position startpos\r\n"
+      "   \r\n"
+      "bogus   command\r\n"
+      "quit\r\n");
+  std::ostringstream whitespace_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, whitespace_script,
+      whitespace_output);
+  const std::string whitespace_text = whitespace_output.str();
+  check(contains(whitespace_text, "uciok"),
+        "uci parses with surrounding whitespace");
+  check(contains(whitespace_text, "readyok"),
+        "isready parses with tabs and CRLF");
+  const auto whitespace_moves = bestmoves(whitespace_text);
+  check(whitespace_moves.size() == 1 && start.has_value(),
+        "whitespace script returns one bestmove");
+  if (whitespace_moves.size() == 1 && start.has_value()) {
+    Position after_e4 = *start;
+    const auto e4 = parse_uci_move(after_e4, "e2e4");
+    check(e4.has_value(), "whitespace position move parses");
+    if (e4.has_value()) {
+      after_e4.apply_move(*e4);
+    }
+    check(is_legal_in(after_e4, whitespace_moves[0]),
+          "command tokens ignore extra whitespace");
+  }
+
+  std::istringstream default_go_script(
+      "position startpos\n"
+      "go\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream default_go_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, default_go_script,
+      default_go_output);
+  const std::string default_go_text = default_go_output.str();
+  check(contains(default_go_text, "info depth 4"),
+        "go with no arguments defaults to depth four");
+  const auto default_go_moves = bestmoves(default_go_text);
+  check(default_go_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, default_go_moves[0]),
+        "default go returns a legal bestmove");
+
+  std::istringstream mate_edge_script(
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go mate\n"
+      "position startpos\n"
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go mate 0\n"
+      "position startpos\n"
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go mate x\n"
+      "position startpos\n"
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go mate 99999999999999999999\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream mate_edge_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, mate_edge_script,
+      mate_edge_output);
+  const std::string mate_edge_text = mate_edge_output.str();
+  const auto mate_edge_moves = bestmoves(mate_edge_text);
+  check(mate_edge_moves.size() == 4,
+        "invalid go mate values fall back to a default search");
+  for (const std::string& move : mate_edge_moves) {
+    check(move == "a1a8", "invalid go mate fallback finds mate in one");
+  }
+
+  std::istringstream repeat_script(
+      "position startpos\n"
+      "stop\n"
+      "go infinite\n"
+      "stop\n"
+      "stop\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "go infinite\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "ucinewgame\n"
+      "go infinite\n"
+      "ucinewgame\n"
+      "isready\n"
+      "quit\n");
+  std::ostringstream repeat_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, repeat_script,
+      repeat_output);
+  const std::string repeat_text = repeat_output.str();
+  check(contains(repeat_text, "readyok"),
+        "isready replies after stopping active searches");
+  const auto repeat_moves = bestmoves(repeat_text);
+  check(repeat_moves.size() == 5,
+        "repeated go and stop calls each end with one bestmove");
+  for (const std::string& move : repeat_moves) {
+    check(start.has_value() && is_legal_in(*start, move),
+          "repeated go and stop moves are legal");
+  }
+
+  std::istringstream hash_search_script(
+      "position startpos\n"
+      "setoption name Hash value 32\n"
+      "go infinite\n"
+      "setoption name Hash value 64\n"
+      "isready\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream hash_search_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, hash_search_script,
+      hash_search_output);
+  const std::string hash_search_text = hash_search_output.str();
+  check(contains(hash_search_text, "readyok"),
+        "hash change during search completes without blocking");
+  const auto hash_search_moves = bestmoves(hash_search_text);
+  check(hash_search_moves.size() == 2 &&
+            start.has_value() &&
+            is_legal_in(*start, hash_search_moves[0]) &&
+            is_legal_in(*start, hash_search_moves[1]),
+        "hash change during search leaves the engine usable");
+
+  std::istringstream eof_script(
+      "position startpos\n"
+      "go infinite\n");
+  std::ostringstream eof_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, eof_script, eof_output);
+  const auto eof_moves = bestmoves(eof_output.str());
+  check(eof_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, eof_moves[0]),
+        "eof stops an active search");
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

@@ -98,6 +98,27 @@ std::string join_fields(const std::vector<std::string_view>& fields,
   return result;
 }
 
+std::string normalize_line(std::string_view line) {
+  std::string result;
+  result.reserve(line.size());
+  for (const char c : line) {
+    if (c == '\r' || c == '\n') {
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '\v' || c == '\f') {
+      if (!result.empty() && result.back() != ' ') {
+        result.push_back(' ');
+      }
+    } else {
+      result.push_back(c);
+    }
+  }
+  if (!result.empty() && result.back() == ' ') {
+    result.pop_back();
+  }
+  return result;
+}
+
 position::Position start_position() {
   const auto parsed = fen::parse_fen(fen::kStartFen);
   return parsed.has_value() ? *parsed : position::Position{};
@@ -529,23 +550,28 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
   std::thread worker;
   std::atomic<bool> stop_requested{false};
   std::atomic<bool> ponderhit_requested{false};
-  auto stop_search = [&worker, &stop_requested]() {
+  bool active_search_unbounded = false;
+  auto stop_search = [&worker, &stop_requested, &active_search_unbounded]() {
     stop_requested.store(true, std::memory_order_relaxed);
     if (worker.joinable()) {
       worker.join();
     }
+    active_search_unbounded = false;
   };
-  auto wait_search = [&worker]() {
-    if (worker.joinable()) {
-      worker.join();
+  auto settle_search = [&worker, &stop_requested, &active_search_unbounded]() {
+    if (!worker.joinable()) {
+      return;
     }
+    if (active_search_unbounded) {
+      stop_requested.store(true, std::memory_order_relaxed);
+    }
+    worker.join();
+    active_search_unbounded = false;
   };
 
-  std::string line;
-  while (std::getline(input, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  std::string raw_line;
+  while (std::getline(input, raw_line)) {
+    const std::string line = normalize_line(raw_line);
     const auto fields = util::split_fields(line);
     if (fields.empty()) {
       continue;
@@ -566,21 +592,25 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
     } else if (command == "setoption") {
       const bool hash_changed = apply_setoption(fields, options);
       if (hash_changed) {
-        wait_search();
+        // Resizing swaps the shared table, so stop any active search first
+        // instead of waiting on a pondering or infinite worker.
+        stop_search();
         search::set_hash_size(options.hash_mb);
       }
     } else if (command == "ucinewgame") {
-      wait_search();
+      settle_search();
       search::clear_tables();
       position = start_position();
       position_history.clear();
     } else if (command == "position") {
-      wait_search();
+      settle_search();
       setup_position(fields, position, position_history);
     } else if (command == "d") {
       emit("info string fen " + fen::to_fen(position));
     } else if (command == "bench") {
       stop_search();
+      stop_requested.store(false, std::memory_order_relaxed);
+      ponderhit_requested.store(false, std::memory_order_relaxed);
       std::uint32_t depth = kDefaultBenchDepth;
       if (fields.size() >= 2) {
         if (!util::parse_unsigned(fields[1], 1, depth)) {
@@ -593,7 +623,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       }
       run_bench(static_cast<int>(depth), emit, eval);
     } else if (command == "go") {
-      wait_search();
+      settle_search();
       if (fields.size() >= 2 && fields[1] == "perft") {
         std::uint32_t depth = 0;
         if (fields.size() < 3 ||
@@ -609,6 +639,9 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       std::string go_line = line;
       const position::Position search_position = position;
       const std::vector<types::Key> search_history = position_history;
+      const GoLimits preview =
+          parse_go(fields, search_position.side_to_move());
+      active_search_unbounded = preview.infinite || preview.ponder;
       time::Values time_values = info.time_values;
       if (options.move_overhead_set) {
         time_values.move_overhead_ms = options.move_overhead_ms;
