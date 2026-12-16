@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "trioxide/attack.hpp"
@@ -118,7 +119,8 @@ class Searcher {
   Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
            const std::atomic<bool>* stop_flag,
            const std::atomic<bool>* ponderhit_flag,
-           const std::vector<move::Move>& search_moves)
+           const std::vector<move::Move>& search_moves,
+           const std::vector<types::Key>& history_keys)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
@@ -126,7 +128,8 @@ class Searcher {
         ponderhit_flag_(ponderhit_flag),
         pondering_(ponderhit_flag != nullptr),
         start_(std::chrono::steady_clock::now()),
-        search_moves_(search_moves) {}
+        search_moves_(search_moves),
+        history_keys_(history_keys.begin(), history_keys.end()) {}
 
   std::uint64_t elapsed_ms() const noexcept {
     return static_cast<std::uint64_t>(
@@ -175,6 +178,7 @@ class Searcher {
                    Score alpha, Score beta, move::Move& best_move,
                    Score& out_score) {
     const types::Key key = zobrist::compute_key(position);
+    path_keys_[0] = key;
     const tt::Probe entry = tt::probe(key);
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
@@ -478,6 +482,15 @@ class Searcher {
     }
 
     const types::Key key = zobrist::compute_key(position);
+    for (int ancestor = 0; ancestor < ply; ++ancestor) {
+      if (path_keys_[static_cast<std::size_t>(ancestor)] == key) {
+        return 0;
+      }
+    }
+    if (history_keys_.contains(key)) {
+      return 0;
+    }
+    path_keys_[static_cast<std::size_t>(ply)] = key;
     const tt::Probe entry = tt::probe(key);
     if (entry.found) {
       const Score tt_score = score_from_tt(entry.score, ply);
@@ -610,6 +623,8 @@ class Searcher {
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
   const std::vector<move::Move>& search_moves_;
+  std::unordered_set<types::Key> history_keys_;
+  std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
 };
 
 }  // namespace
@@ -647,7 +662,7 @@ Result search(const position::Position& position, const Limits& limits,
 
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
-                    limits.search_moves);
+                    limits.search_moves, limits.history_keys);
   Result result;
   result.best_move = legal.front();
   Score prev_score = 0;

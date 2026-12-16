@@ -28,6 +28,9 @@ struct Limits {
   // When non-empty, the root search only considers these moves. Moves that are
   // not legal in the position are ignored.
   std::vector<move::Move> search_moves{};
+  // Zobrist keys of positions seen before the root, oldest first. The search
+  // treats a return to any of these keys as a draw.
+  std::vector<types::Key> history_keys{};
 };
 
 struct Info {

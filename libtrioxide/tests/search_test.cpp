@@ -12,6 +12,7 @@
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
 #include "trioxide/types.hpp"
+#include "trioxide/zobrist.hpp"
 
 namespace {
 
@@ -322,6 +323,23 @@ int main() {
     const auto none = search(start, impossible);
     check(none.best_move.is_null(),
           "illegal searchmoves leave no move to search");
+  }
+
+  {
+    const Position position =
+        must_parse("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    const Move repeat =
+        Move(Square::D1, Square::D2, PieceType::None, MoveFlags::None);
+    Position after = position;
+    after.apply_move(repeat);
+    Limits repeating{.max_depth = 2};
+    repeating.search_moves = {repeat};
+    const auto fresh = search(position, repeating);
+    check(fresh.score > 0, "queen move scores well without repetition");
+    repeating.history_keys = {trioxide::zobrist::compute_key(after)};
+    const auto drawn = search(position, repeating);
+    check(drawn.best_move == repeat, "repeating move is still legal");
+    check(drawn.score == 0, "history repetition scores as a draw");
   }
 
   if (failures != 0) {

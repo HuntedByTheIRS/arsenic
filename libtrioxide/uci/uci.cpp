@@ -18,6 +18,7 @@
 #include "trioxide/time.hpp"
 #include "trioxide/types.hpp"
 #include "trioxide/util.hpp"
+#include "trioxide/zobrist.hpp"
 
 namespace trioxide::uci {
 
@@ -101,7 +102,8 @@ position::Position start_position() {
 }
 
 bool setup_position(const std::vector<std::string_view>& fields,
-                    position::Position& position) {
+                    position::Position& position,
+                    std::vector<types::Key>& history) {
   if (fields.size() < 2) {
     return false;
   }
@@ -131,6 +133,7 @@ bool setup_position(const std::vector<std::string_view>& fields,
     return false;
   }
 
+  std::vector<types::Key> next_history;
   if (index < fields.size()) {
     if (fields[index] != "moves") {
       return false;
@@ -141,11 +144,13 @@ bool setup_position(const std::vector<std::string_view>& fields,
       if (!move.has_value()) {
         return false;
       }
+      next_history.push_back(zobrist::compute_key(next));
       next.apply_move(*move);
     }
   }
 
   position = next;
+  history = next_history;
   return true;
 }
 
@@ -285,6 +290,7 @@ void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
                 const EmitFunction& emit, search::EvalFunction eval,
                 time::Values time_values,
+                const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
                 const std::atomic<bool>& ponderhit_requested) {
   const GoLimits params = parse_go(fields, position.side_to_move());
@@ -293,6 +299,7 @@ void run_search(const position::Position& position,
   if (params.ponder) {
     limits.ponderhit_flag = &ponderhit_requested;
   }
+  limits.history_keys = history;
   for (std::size_t index = 1; index < fields.size(); ++index) {
     if (fields[index] != "searchmoves") {
       continue;
@@ -434,6 +441,7 @@ std::optional<move::Move> parse_uci_move(const position::Position& position,
 void run(const EngineInfo& info, std::istream& input, std::ostream& output,
          search::EvalFunction eval) {
   position::Position position = start_position();
+  std::vector<types::Key> position_history;
   std::mutex output_mutex;
   auto emit = [&output, &output_mutex](std::string_view text) {
     std::lock_guard<std::mutex> lock(output_mutex);
@@ -495,9 +503,10 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       wait_search();
       search::clear_tables();
       position = start_position();
+      position_history.clear();
     } else if (command == "position") {
       wait_search();
-      setup_position(fields, position);
+      setup_position(fields, position, position_history);
     } else if (command == "d") {
       emit("info string fen " + fen::to_fen(position));
     } else if (command == "go") {
@@ -516,6 +525,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       ponderhit_requested.store(false, std::memory_order_relaxed);
       std::string go_line = line;
       const position::Position search_position = position;
+      const std::vector<types::Key> search_history = position_history;
       time::Values time_values = info.time_values;
       if (options.move_overhead_set) {
         time_values.move_overhead_ms = options.move_overhead_ms;
@@ -523,11 +533,11 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
         time_values.move_overhead_ms = default_overhead;
       }
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
-                            search_position, go_line, eval,
+                            search_position, search_history, go_line, eval,
                             time_values]() {
         const auto go_fields = util::split_fields(go_line);
         run_search(search_position, go_fields, emit, eval, time_values,
-                   stop_requested, ponderhit_requested);
+                   search_history, stop_requested, ponderhit_requested);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);
