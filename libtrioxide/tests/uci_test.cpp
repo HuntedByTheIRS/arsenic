@@ -209,6 +209,23 @@ int main() {
             is_legal_in(*start, newgame_moves[0]),
         "ucinewgame resets to start position");
 
+  std::istringstream infinite_script(
+      "position startpos\n"
+      "go infinite\n"
+      "isready\n"
+      "stop\n"
+      "quit\n");
+  std::ostringstream infinite_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, infinite_script,
+      infinite_output);
+  const std::string infinite_text = infinite_output.str();
+  check(contains(infinite_text, "readyok"),
+        "isready replies while infinite search runs");
+  const auto infinite_moves = bestmoves(infinite_text);
+  check(infinite_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, infinite_moves[0]),
+        "go infinite stops with a legal bestmove");
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

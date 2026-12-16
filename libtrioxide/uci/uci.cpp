@@ -1,8 +1,12 @@
 #include "trioxide/uci.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "trioxide/evaluation.hpp"
@@ -120,7 +124,10 @@ struct GoLimits {
   time::Clock clock;
   bool has_depth = false;
   bool has_nodes = false;
+  bool infinite = false;
 };
+
+constexpr types::Depth kInfiniteDepth = 128;
 
 GoLimits parse_go(const std::vector<std::string_view>& fields,
                   types::Color side_to_move) {
@@ -166,6 +173,9 @@ GoLimits parse_go(const std::vector<std::string_view>& fields,
     } else if (field == "movestogo" && index + 1 < fields.size()) {
       util::parse_unsigned(fields[index + 1], 1, movestogo);
       index += 2;
+    } else if (field == "infinite") {
+      result.infinite = true;
+      ++index;
     } else {
       ++index;
     }
@@ -191,13 +201,19 @@ std::string score_text(types::Score score) {
   return "score cp " + std::to_string(score);
 }
 
+using EmitFunction = std::function<void(std::string_view)>;
+
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
-                std::ostream& output, search::EvalFunction eval) {
+                const EmitFunction& emit, search::EvalFunction eval,
+                const std::atomic<bool>& stop_requested) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
+  limits.stop_flag = &stop_requested;
   const std::int64_t time_ms = time::allocate(params.clock);
-  if (time_ms > 0) {
+  if (params.infinite) {
+    limits.max_depth = kInfiniteDepth;
+  } else if (time_ms > 0) {
     limits.max_time_ms = static_cast<std::uint64_t>(time_ms);
     if (!params.has_depth && !params.has_nodes) {
       limits.max_depth = 64;
@@ -205,16 +221,18 @@ void run_search(const position::Position& position,
   }
   const auto result = search::search(
       position, limits, eval,
-      [&output](const search::Info& info) {
-        output << "info depth " << info.depth << ' ' << score_text(info.score)
-               << " nodes " << info.nodes << " pv "
-               << move_to_uci(info.best_move) << std::endl;
+      [&emit](const search::Info& info) {
+        std::string line = "info depth " + std::to_string(info.depth) + ' ' +
+                           score_text(info.score) + " nodes " +
+                           std::to_string(info.nodes) + " pv " +
+                           move_to_uci(info.best_move);
+        emit(line);
       });
   if (result.best_move.is_null()) {
-    output << "bestmove 0000" << std::endl;
+    emit("bestmove 0000");
     return;
   }
-  output << "bestmove " << move_to_uci(result.best_move) << std::endl;
+  emit("bestmove " + move_to_uci(result.best_move));
 }
 
 }  // namespace
@@ -265,6 +283,26 @@ std::optional<move::Move> parse_uci_move(const position::Position& position,
 void run(const EngineInfo& info, std::istream& input, std::ostream& output,
          search::EvalFunction eval) {
   position::Position position = start_position();
+  std::mutex output_mutex;
+  auto emit = [&output, &output_mutex](std::string_view text) {
+    std::lock_guard<std::mutex> lock(output_mutex);
+    output << text << std::endl;
+  };
+
+  std::thread worker;
+  std::atomic<bool> stop_requested{false};
+  auto stop_search = [&worker, &stop_requested]() {
+    stop_requested.store(true, std::memory_order_relaxed);
+    if (worker.joinable()) {
+      worker.join();
+    }
+  };
+  auto wait_search = [&worker]() {
+    if (worker.joinable()) {
+      worker.join();
+    }
+  };
+
   std::string line;
   while (std::getline(input, line)) {
     if (!line.empty() && line.back() == '\r') {
@@ -277,23 +315,36 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
 
     const std::string_view command = fields[0];
     if (command == "uci") {
-      output << "id name " << info.name << ' ' << info.version << '\n';
-      output << "id author " << info.author << '\n';
-      output << "uciok" << std::endl;
+      emit("id name " + std::string(info.name) + ' ' +
+           std::string(info.version));
+      emit("id author " + std::string(info.author));
+      emit("uciok");
     } else if (command == "isready") {
-      output << "readyok" << std::endl;
+      emit("readyok");
     } else if (command == "ucinewgame") {
+      wait_search();
       position = start_position();
     } else if (command == "position") {
+      wait_search();
       setup_position(fields, position);
     } else if (command == "go") {
-      run_search(position, fields, output, eval);
+      wait_search();
+      stop_requested.store(false, std::memory_order_relaxed);
+      std::string go_line = line;
+      const position::Position search_position = position;
+      worker = std::thread([&emit, &stop_requested, search_position,
+                            go_line, eval]() {
+        const auto go_fields = util::split_fields(go_line);
+        run_search(search_position, go_fields, emit, eval, stop_requested);
+      });
     } else if (command == "stop") {
-      continue;
+      stop_search();
     } else if (command == "quit") {
+      stop_search();
       break;
     }
   }
+  stop_search();
 }
 
 }  // namespace trioxide::uci
