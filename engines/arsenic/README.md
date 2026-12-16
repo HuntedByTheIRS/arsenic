@@ -15,7 +15,7 @@ tests/             engine tests
 
 ## Status
 
-The engine is a stub. `main.cpp` prints the engine and library version. The evaluation, attack, and search-value modules will be added next.
+The engine speaks UCI through libtrioxide and replies to `go` with the first legal move. The evaluation, attack, and search-value modules will be added next.
 
 ## Build and run
 

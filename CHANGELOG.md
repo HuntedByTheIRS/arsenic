@@ -2,7 +2,15 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.3)
+## Unreleased (0.1.4)
+
+### Added
+
+- UCI move conversion in `uci.hpp` and `uci/uci.cpp` with `move_to_uci` and `parse_uci_move` for quiet moves, captures, castling, en passant, and promotions, with tests (`8453b68`).
+- UCI command loop in `trioxide::uci::run` for `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, and `quit`, with a legal `bestmove` reply and scripted session tests (`8453b68`).
+- Arsenic and Ratsbane entry points now run the UCI loop (`a0449d8`).
+
+## 0.1.3
 
 ### Added
 
