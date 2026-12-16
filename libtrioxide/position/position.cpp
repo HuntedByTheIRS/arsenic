@@ -1,5 +1,7 @@
 #include "trioxide/position.hpp"
 
+#include "trioxide/zobrist.hpp"
+
 namespace trioxide::position {
 
 using types::Bitboard;
@@ -18,6 +20,10 @@ using types::type_of;
 using bitboard::lsb;
 using bitboard::square_bb;
 using move::Move;
+using zobrist::castling_key;
+using zobrist::ep_key;
+using zobrist::piece_key;
+using zobrist::side_key;
 
 Color Position::side_to_move() const noexcept {
   return side_to_move_;
@@ -37,6 +43,10 @@ std::uint32_t Position::halfmove_clock() const noexcept {
 
 std::uint32_t Position::fullmove_number() const noexcept {
   return fullmove_number_;
+}
+
+types::Key Position::key() const noexcept {
+  return key_;
 }
 
 Bitboard Position::pieces(Color color, PieceType type) const noexcept {
@@ -81,6 +91,7 @@ void Position::put_piece(Square square, Piece piece) noexcept {
   pieces_[color][type] |= mask;
   occupied_[color] |= mask;
   board_[static_cast<unsigned>(square)] = piece;
+  key_ ^= piece_key(piece, square);
 }
 
 void Position::clear_square(Square square) noexcept {
@@ -98,17 +109,26 @@ void Position::clear_square(Square square) noexcept {
   pieces_[color][type] &= ~mask;
   occupied_[color] &= ~mask;
   board_[index] = Piece::None;
+  key_ ^= piece_key(piece, square);
 }
 
 void Position::set_side_to_move(Color color) noexcept {
+  if (side_to_move_ == color) {
+    return;
+  }
+  key_ ^= side_key();
   side_to_move_ = color;
 }
 
 void Position::set_castling_rights(CastlingRight rights) noexcept {
+  key_ ^= castling_key(castling_rights_);
+  key_ ^= castling_key(rights);
   castling_rights_ = rights;
 }
 
 void Position::set_ep_square(Square square) noexcept {
+  key_ ^= ep_key(ep_square_);
+  key_ ^= ep_key(square);
   ep_square_ = square;
 }
 
@@ -156,9 +176,9 @@ void Position::apply_move(const Move& move) noexcept {
   put_piece(to, placed);
 
   const auto strip_rights = [this](CastlingRight rights) noexcept {
-    castling_rights_ = static_cast<CastlingRight>(
+    set_castling_rights(static_cast<CastlingRight>(
         static_cast<std::uint8_t>(castling_rights_) &
-        ~static_cast<std::uint8_t>(rights));
+        ~static_cast<std::uint8_t>(rights)));
   };
   const auto update_corner = [&strip_rights](Square square) noexcept {
     switch (square) {
@@ -191,9 +211,9 @@ void Position::apply_move(const Move& move) noexcept {
   }
 
   if (move.is_double_push()) {
-    ep_square_ = make_square(file_of(from), (rank_of(from) + rank_of(to)) / 2);
+    set_ep_square(make_square(file_of(from), (rank_of(from) + rank_of(to)) / 2));
   } else {
-    ep_square_ = Square::None;
+    set_ep_square(Square::None);
   }
 
   if (moved_type == PieceType::Pawn || is_capture) {
@@ -204,7 +224,11 @@ void Position::apply_move(const Move& move) noexcept {
   if (us == Color::Black) {
     ++fullmove_number_;
   }
-  side_to_move_ = them;
+  set_side_to_move(them);
+}
+
+void Position::refresh_key() noexcept {
+  key_ = zobrist::compute_key(*this);
 }
 
 }  // namespace trioxide::position

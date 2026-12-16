@@ -18,6 +18,7 @@ class Position {
   types::Square ep_square() const noexcept;
   std::uint32_t halfmove_clock() const noexcept;
   std::uint32_t fullmove_number() const noexcept;
+  types::Key key() const noexcept;
 
   types::Bitboard pieces(types::Color color, types::PieceType type) const noexcept;
   types::Bitboard occupancy(types::Color color) const noexcept;
@@ -34,11 +35,13 @@ class Position {
   void set_halfmove_clock(std::uint32_t clock) noexcept;
   void set_fullmove_number(std::uint32_t number) noexcept;
   void apply_move(const move::Move& move) noexcept;
+  void refresh_key() noexcept;
 
  private:
   types::Bitboard pieces_[2][6] = {};
   types::Bitboard occupied_[2] = {};
   std::array<types::Piece, 64> board_{};
+  types::Key key_ = 0;
   types::Color side_to_move_ = types::Color::White;
   types::CastlingRight castling_rights_ = types::CastlingRight::None;
   types::Square ep_square_ = types::Square::None;
