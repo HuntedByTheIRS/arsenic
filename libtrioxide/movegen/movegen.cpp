@@ -175,6 +175,72 @@ void generate_castling_moves(const position::Position& position, Color us,
   }
 }
 
+bool is_king_in_check_after(const position::Position& position, Color us,
+                            const Move& move) noexcept {
+  const Color them = opposite(us);
+  const Square from = move.from();
+  const Square to = move.to();
+  const Square king_before = position.king_square(us);
+  if (king_before == Square::None) {
+    return false;
+  }
+
+  const Bitboard from_bb = square_bb(from);
+  const Bitboard to_bb = square_bb(to);
+  Bitboard occupied = position.occupancy() ^ from_bb;
+  Bitboard captured_enemy = 0;
+  Square king_sq = king_before;
+
+  if (move.is_castle()) {
+    const bool king_side = file_of(to) == 6;
+    const int rank = rank_of(from);
+    const Square rook_from = make_square(king_side ? 7 : 0, rank);
+    const Square rook_to = make_square(king_side ? 5 : 3, rank);
+    occupied &= ~square_bb(rook_from);
+    occupied |= to_bb;
+    occupied |= square_bb(rook_to);
+    king_sq = to;
+  } else {
+    occupied |= to_bb;
+    if (move.is_en_passant()) {
+      captured_enemy =
+          square_bb(make_square(file_of(to), rank_of(from)));
+      occupied &= ~captured_enemy;
+    } else {
+      captured_enemy = position.occupancy(them) & to_bb;
+    }
+    if (from == king_before) {
+      king_sq = to;
+    }
+  }
+
+  const Bitboard surviving_enemy = ~captured_enemy;
+  if ((attack::pawn_attacks(us, king_sq) &
+       (position.pieces(them, PieceType::Pawn) & surviving_enemy)) != 0) {
+    return true;
+  }
+  if ((attack::knight_attacks(king_sq) &
+       (position.pieces(them, PieceType::Knight) & surviving_enemy)) != 0) {
+    return true;
+  }
+  if ((attack::king_attacks(king_sq) &
+       (position.pieces(them, PieceType::King) & surviving_enemy)) != 0) {
+    return true;
+  }
+  const Bitboard diagonal =
+      (position.pieces(them, PieceType::Bishop) |
+       position.pieces(them, PieceType::Queen)) &
+      surviving_enemy;
+  if ((attack::bishop_attacks(king_sq, occupied) & diagonal) != 0) {
+    return true;
+  }
+  const Bitboard straight =
+      (position.pieces(them, PieceType::Rook) |
+       position.pieces(them, PieceType::Queen)) &
+      surviving_enemy;
+  return (attack::rook_attacks(king_sq, occupied) & straight) != 0;
+}
+
 }  // namespace
 
 void generate_pseudo_legal(const position::Position& position,
@@ -230,21 +296,17 @@ void generate_pseudo_legal(const position::Position& position,
 
 void generate_legal(const position::Position& position,
                     std::vector<Move>& moves) {
-  std::vector<Move> pseudo;
-  generate_pseudo_legal(position, pseudo);
-  moves.clear();
-  if (moves.capacity() < 256) {
-    moves.reserve(256);
-  }
+  generate_pseudo_legal(position, moves);
 
   const Color us = position.side_to_move();
-  for (const Move& move : pseudo) {
-    position::Position next = position;
-    next.apply_move(move);
-    if (!attack::is_in_check(next, us)) {
-      moves.push_back(move);
+  std::size_t legal_count = 0;
+  for (std::size_t i = 0; i < moves.size(); ++i) {
+    const Move move = moves[i];
+    if (!is_king_in_check_after(position, us, move)) {
+      moves[legal_count++] = move;
     }
   }
+  moves.resize(legal_count);
 }
 
 std::vector<Move> generate_legal(const position::Position& position) {
