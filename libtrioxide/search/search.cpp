@@ -34,6 +34,10 @@ constexpr Score kDeltaMargin = 200;
 constexpr int kHistoryLimit = 100000;
 constexpr int kRfpMaxDepth = 6;
 constexpr int kRfpMargin = 100;
+constexpr int kRfpImprovingMargin = 75;
+constexpr int kRfpDecliningBonus = 15;
+constexpr int kNullMoveNonImprovingMargin = 50;
+constexpr int kUnknownEval = kInfinity + 1;
 constexpr int kFutilityMaxDepth = 4;
 constexpr int kFutilityMargin = 100;
 constexpr int kLateMoveMargin = 50;
@@ -467,6 +471,10 @@ class Searcher {
     Score best = -kInfinity;
     move::Move best_move_found = move::Move::none();
     pv_length_[0] = 0;
+    static_eval_stack_[0] =
+        attack::is_in_check(position, position.side_to_move())
+            ? static_cast<Score>(kUnknownEval)
+            : eval_(position);
     int move_index = 0;
     for (std::size_t index = 0; index < ordered.size(); ++index) {
       std::size_t best_index = index;
@@ -898,18 +906,41 @@ class Searcher {
 
     Score static_eval = 0;
     bool have_static_eval = false;
+    if (!in_check && depth >= 2) {
+      static_eval = eval_(position);
+      have_static_eval = true;
+    }
+    static_eval_stack_[static_cast<std::size_t>(ply)] =
+        (in_check || !have_static_eval) ? static_cast<Score>(kUnknownEval)
+                                        : static_eval;
     const auto ensure_static_eval = [&]() noexcept -> Score {
       if (!have_static_eval) {
         static_eval = eval_(position);
         have_static_eval = true;
+        static_eval_stack_[static_cast<std::size_t>(ply)] = static_eval;
       }
       return static_eval;
     };
+    const Score eval_two_plies_ago =
+        ply >= 2 ? static_eval_stack_[static_cast<std::size_t>(ply - 2)]
+                 : static_cast<Score>(kUnknownEval);
+    const bool improving =
+        !in_check && ply >= 2 && have_static_eval &&
+        (eval_two_plies_ago == kUnknownEval || static_eval > eval_two_plies_ago);
+    const Score eval_one_ply_ago =
+        ply >= 1 ? static_eval_stack_[static_cast<std::size_t>(ply - 1)]
+                 : static_cast<Score>(kUnknownEval);
+    const bool opponent_declining =
+        !in_check && have_static_eval &&
+        eval_one_ply_ago != kUnknownEval &&
+        static_eval + eval_one_ply_ago > 1;
 
     if (!in_check && !pv_node && depth >= 3 && depth <= kRfpMaxDepth &&
         beta < kMateBound && beta > -kMateBound) {
       const Score eval_score = ensure_static_eval();
-      if (eval_score - static_cast<Score>(kRfpMargin * depth) >= beta) {
+      const int margin = (improving ? kRfpImprovingMargin : kRfpMargin) -
+                         (opponent_declining ? kRfpDecliningBonus : 0);
+      if (eval_score - static_cast<Score>(margin * depth) >= beta) {
         return eval_score;
       }
     }
@@ -917,7 +948,9 @@ class Searcher {
     if (null_move_allowed && !in_check && depth >= 3 && beta < kMateBound &&
         non_pawn_material(position, position.side_to_move()) >= 500) {
       const Score eval_score = ensure_static_eval();
-      if (eval_score >= beta) {
+      const Score null_threshold =
+          beta + (improving ? 0 : kNullMoveNonImprovingMargin);
+      if (eval_score >= null_threshold) {
         const Depth reduction = 2 + (depth >= 6 ? 1 : 0);
         move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
         position::Position null_position = position;
@@ -1014,9 +1047,11 @@ class Searcher {
       const bool quiet = !move.is_capture() && !move.is_promotion();
       const int move_index = static_cast<int>(index);
 
+      const int lmp_base = 4 + depth * depth;
+      const int lmp_limit = improving ? (lmp_base * 3) / 2 : lmp_base;
       const bool lmp_candidate =
           !in_check && !pv_node && depth <= kLateMoveMaxDepth && quiet &&
-          move_index >= 4 + depth * depth;
+          move_index >= lmp_limit;
       // Late quiet moves are only pruned when static eval is already well
       // below alpha, and never when the move gives check.
 
@@ -1122,6 +1157,7 @@ class Searcher {
              static_cast<std::size_t>(kMaxPly)>
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
+  std::array<Score, static_cast<std::size_t>(kMaxPly)> static_eval_stack_{};
   std::array<std::vector<move::Move>, static_cast<std::size_t>(kMaxPly)>
       move_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
