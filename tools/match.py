@@ -649,6 +649,10 @@ class EngineError(Exception):
     pass
 
 
+class GameAborted(Exception):
+    pass
+
+
 class EngineTimeout(EngineError):
     pass
 
@@ -1121,7 +1125,10 @@ def play_game(
     opening_entry: dict,
     max_plies: int | None,
     timeout_override: float | None,
+    abort_event: threading.Event | None = None,
 ) -> dict:
+    if abort_event is not None and abort_event.is_set():
+        raise GameAborted()
     opening = prepare_opening(opening_entry)
     board: Board = opening["board"]
     base_fen = opening["base_fen"]
@@ -1166,6 +1173,8 @@ def play_game(
             try:
                 engine.start()
             except EngineError as exc:
+                if abort_event is not None and abort_event.is_set():
+                    raise GameAborted()
                 loser_result(side, f"{engine.label} failed to start: {exc}", "abandoned")
                 return _finish_game(
                     game_no, spec_a, spec_b, a_is_white, opening, board,
@@ -1176,6 +1185,8 @@ def play_game(
             try:
                 engine.send("ucinewgame")
             except EngineError as exc:
+                if abort_event is not None and abort_event.is_set():
+                    raise GameAborted()
                 loser_result(side, f"{engine.label} protocol error: {exc}", "abandoned")
                 return _finish_game(
                     game_no, spec_a, spec_b, a_is_white, opening, board,
@@ -1202,6 +1213,8 @@ def play_game(
             )
 
         while True:
+            if abort_event is not None and abort_event.is_set():
+                raise GameAborted()
             if max_plies is not None and len(all_uci) >= max_plies:
                 reason = f"move limit ({max_plies // 2} moves)"
                 termination = "adjudication"
@@ -1225,12 +1238,18 @@ def play_game(
                     move_timeout(control, timeout_override, remaining_ms)
                 )
             except EngineTimeout as exc:
+                if abort_event is not None and abort_event.is_set():
+                    raise GameAborted()
                 loser_result(mover, f"{engine.label} timeout: {exc}", "time forfeit")
                 break
             except EngineCrash as exc:
+                if abort_event is not None and abort_event.is_set():
+                    raise GameAborted()
                 loser_result(mover, f"{engine.label} crash: {exc}", "abandoned")
                 break
             except EngineError as exc:
+                if abort_event is not None and abort_event.is_set():
+                    raise GameAborted()
                 loser_result(mover, f"{engine.label} protocol error: {exc}", "abandoned")
                 break
 
@@ -1394,6 +1413,117 @@ def elo_from_score(score_fraction: float) -> float | None:
     return -400.0 * math.log10(1.0 / score_fraction - 1.0)
 
 
+def logistic_expected_score(elo: float) -> float:
+    return 1.0 / (1.0 + 10.0 ** (-elo / 400.0))
+
+
+class Sprt:
+    """Sequential probability ratio test on per-game scores.
+
+    The likelihood uses a logistic score model: a game score of 1, 0.5, or 0
+    has probability p^s * (1 - p)^(1 - s) under p = logistic(Elo). The SPRT
+    compares H0: Elo = elo0 against H1: Elo = elo1.
+    """
+
+    def __init__(
+        self,
+        elo0: float,
+        elo1: float,
+        alpha: float = 0.05,
+        beta: float = 0.05,
+    ) -> None:
+        if not (math.isfinite(elo0) and math.isfinite(elo1)):
+            raise ValueError("SPRT Elo bounds must be finite")
+        if elo0 >= elo1:
+            raise ValueError("SPRT requires elo0 < elo1")
+        if not (0.0 < alpha < 1.0):
+            raise ValueError("SPRT alpha must be between 0 and 1")
+        if not (0.0 < beta < 1.0):
+            raise ValueError("SPRT beta must be between 0 and 1")
+        self.elo0 = float(elo0)
+        self.elo1 = float(elo1)
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.p0 = logistic_expected_score(self.elo0)
+        self.p1 = logistic_expected_score(self.elo1)
+        self.lower = math.log(self.beta / (1.0 - self.alpha))
+        self.upper = math.log((1.0 - self.beta) / self.alpha)
+        self._win_term = math.log(self.p1 / self.p0)
+        self._loss_term = math.log((1.0 - self.p1) / (1.0 - self.p0))
+        self.llr = 0.0
+        self.games = 0
+
+    def add_score(self, score: float) -> str | None:
+        if not 0.0 <= score <= 1.0:
+            raise ValueError("game score must be between 0 and 1")
+        self.llr += score * self._win_term + (1.0 - score) * self._loss_term
+        self.games += 1
+        return self.decision()
+
+    def add_winner(self, winner: str | None) -> str | None:
+        if winner == "A":
+            score = 1.0
+        elif winner == "B":
+            score = 0.0
+        else:
+            score = 0.5
+        return self.add_score(score)
+
+    def decision(self) -> str | None:
+        if self.llr >= self.upper:
+            return "accept_h1"
+        if self.llr <= self.lower:
+            return "accept_h0"
+        return None
+
+
+def print_sprt_report(report: dict) -> None:
+    decision = report["decision"]
+    if decision == "accept_h1":
+        label = "accept H1"
+        relation = f"LLR {report['llr']:+.2f} >= upper {report['upper']:+.2f}"
+    elif decision == "accept_h0":
+        label = "accept H0"
+        relation = f"LLR {report['llr']:+.2f} <= lower {report['lower']:+.2f}"
+    else:
+        label = "continue"
+        relation = (
+            f"LLR {report['llr']:+.2f} within "
+            f"[{report['lower']:+.2f}, {report['upper']:+.2f}]"
+        )
+    print(
+        f"SPRT: {label} after {report['games']} games "
+        f"({relation}; elo0={report['elo0']:g}, elo1={report['elo1']:g}, "
+        f"alpha={report['alpha']:g}, beta={report['beta']:g})"
+    )
+
+
+def make_sprt_report(
+    sprt: Sprt,
+    decision: str | None,
+    games: int | None = None,
+    llr: float | None = None,
+) -> dict:
+    if decision is None:
+        decision = "continue"
+        games = sprt.games
+        llr = sprt.llr
+    elif games is None or llr is None:
+        games = sprt.games
+        llr = sprt.llr
+    return {
+        "decision": decision,
+        "games": games,
+        "llr": llr,
+        "lower": sprt.lower,
+        "upper": sprt.upper,
+        "elo0": sprt.elo0,
+        "elo1": sprt.elo1,
+        "alpha": sprt.alpha,
+        "beta": sprt.beta,
+    }
+
+
 def print_summary(
     spec_a: EngineSpec,
     spec_b: EngineSpec,
@@ -1402,6 +1532,7 @@ def print_summary(
     control_a: Control,
     control_b: Control,
     confidence: float = 0.95,
+    sprt_report: dict | None = None,
 ) -> None:
     games = len(results)
     a_wins = sum(1 for r in results if r["winner"] == "A")
@@ -1437,6 +1568,8 @@ def print_summary(
         f"Elo difference {conf_pct} CI ({spec_a.label} - {spec_b.label}, 400 scale): "
         f"{lo_text} to {hi_text} (margin {margin_text})"
     )
+    if sprt_report is not None:
+        print_sprt_report(sprt_report)
     print(f"Total time: {total_elapsed:.1f}s")
     failures = [r for r in results if "failed to start" in (r["reason"] or "")
                 or "timeout" in (r["reason"] or "")
@@ -1482,7 +1615,9 @@ def build_parser() -> argparse.ArgumentParser:
             "  tools/match.py --a arsenic --b stockfish --games 2 --a-tc 5+0.05 --b-tc 5+0.05\n"
             "  tools/match.py --a build/arsenic/arsenic --b build/ratsbane/ratsbane "
             "--games 2 --a-movetime 100 --b-movetime 100\n"
-            "  tools/match.py --a arsenic --b stockfish --openings tools/openings.txt --seed 7"
+            "  tools/match.py --a arsenic --b stockfish --openings tools/openings.txt --seed 7\n"
+            "  tools/match.py --a arsenic --b stockfish --games 400 --sprt 0 10 "
+            "--alpha 0.05 --beta 0.05"
         ),
     )
     parser.add_argument("--a", metavar="ENGINE", help="engine A: path, arsenic, ratsbane, or stockfish")
@@ -1541,6 +1676,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="confidence level for score and Elo intervals, 0 < LEVEL < 1 (default: 0.95)",
     )
     parser.add_argument(
+        "--sprt",
+        nargs=2,
+        type=float,
+        default=None,
+        metavar=("ELO0", "ELO1"),
+        help="stop early with a logistic GSPRT between ELO0 and ELO1",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=0.05,
+        metavar="VALUE",
+        help="SPRT false positive rate for accepting H1 (default: 0.05)",
+    )
+    parser.add_argument(
+        "--beta",
+        type=float,
+        default=0.05,
+        metavar="VALUE",
+        help="SPRT false negative rate for accepting H0 (default: 0.05)",
+    )
+    parser.add_argument(
         "--a-option",
         action="append",
         default=[],
@@ -1575,6 +1732,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--parallel must be at least 1")
     if not 0.0 < args.confidence < 1.0:
         parser.error("--confidence must be between 0 and 1")
+
+    sprt: Sprt | None = None
+    if args.sprt is not None:
+        try:
+            sprt = Sprt(args.sprt[0], args.sprt[1], args.alpha, args.beta)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     spec_a = resolve_engine(args.a)
     spec_b = resolve_engine(args.b)
@@ -1612,6 +1776,7 @@ def main(argv: list[str] | None = None) -> int:
     max_plies = args.max_moves * 2 if args.max_moves > 0 else None
     results: list[dict] = []
     pending: dict[int, dict] = {}
+    finished: set[int] = set()
     next_game = 1
     match_start = time.monotonic()
 
@@ -1623,26 +1788,138 @@ def main(argv: list[str] | None = None) -> int:
             print(result["line"], flush=True)
         results.append(result)
 
+    def flush_games() -> None:
+        nonlocal next_game
+        while next_game in finished:
+            result = pending.pop(next_game, None)
+            if result is not None:
+                emit_game(result)
+            next_game += 1
+
+    def submit_game(
+        pool: concurrent.futures.ThreadPoolExecutor,
+        game_no: int,
+        abort_event: threading.Event | None = None,
+    ) -> concurrent.futures.Future:
+        a_is_white = game_no % 2 == 1
+        entry = openings[(game_no - 1) % len(openings)]
+        return pool.submit(
+            play_game,
+            game_no,
+            spec_a,
+            spec_b,
+            a_is_white,
+            control_a,
+            control_b,
+            options_a,
+            options_b,
+            entry,
+            max_plies,
+            args.move_timeout,
+            abort_event=abort_event,
+        )
+
+    if sprt is not None:
+        abort_event = threading.Event()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.parallel)
+        running: dict[concurrent.futures.Future, int] = {}
+        submitted = 0
+        sprt_decision: str | None = None
+        sprt_eval_games: int | None = None
+        sprt_eval_llr: float | None = None
+
+        def record_result(game_no: int, result: dict) -> None:
+            sprt.add_winner(result["winner"])
+            pending[game_no] = result
+            finished.add(game_no)
+            flush_games()
+
+        try:
+            while (submitted < args.games or running) and sprt_decision is None:
+                while len(running) < args.parallel and submitted < args.games:
+                    submitted += 1
+                    future = submit_game(pool, submitted, abort_event=abort_event)
+                    running[future] = submitted
+                if not running:
+                    break
+                done, _ = concurrent.futures.wait(
+                    running, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                for future in done:
+                    game_no = running.pop(future)
+                    try:
+                        result = future.result()
+                    except GameAborted:
+                        finished.add(game_no)
+                        flush_games()
+                        continue
+                    record_result(game_no, result)
+                if sprt_decision is None:
+                    decision = sprt.decision()
+                    if decision is not None:
+                        sprt_decision = decision
+                        sprt_eval_games = sprt.games
+                        sprt_eval_llr = sprt.llr
+
+            if running:
+                abort_event.set()
+                _cleanup_engines()
+                for future in list(running):
+                    future.cancel()
+                for future, game_no in list(running.items()):
+                    if future.cancelled():
+                        finished.add(game_no)
+                        continue
+                    try:
+                        result = future.result()
+                    except (GameAborted, concurrent.futures.CancelledError):
+                        finished.add(game_no)
+                    else:
+                        record_result(game_no, result)
+                running.clear()
+                flush_games()
+            pool.shutdown(wait=True, cancel_futures=True)
+        except KeyboardInterrupt:
+            print("\ninterrupted", file=sys.stderr)
+            abort_event.set()
+            for future in running:
+                future.cancel()
+            _cleanup_engines()
+            pool.shutdown(wait=False, cancel_futures=True)
+            if results:
+                print_summary(
+                    spec_a, spec_b, results, time.monotonic() - match_start,
+                    control_a, control_b, args.confidence,
+                    sprt_report=make_sprt_report(
+                        sprt, sprt_decision, sprt_eval_games, sprt_eval_llr
+                    ),
+                )
+            return 130
+        except BaseException:
+            abort_event.set()
+            for future in running:
+                future.cancel()
+            _cleanup_engines()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            _cleanup_engines()
+
+        flush_games()
+        print_summary(
+            spec_a, spec_b, results, time.monotonic() - match_start,
+            control_a, control_b, args.confidence,
+            sprt_report=make_sprt_report(
+                sprt, sprt_decision, sprt_eval_games, sprt_eval_llr
+            ),
+        )
+        return 0
+
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=args.parallel)
     futures: dict[concurrent.futures.Future, int] = {}
     try:
         for game_no in range(1, args.games + 1):
-            a_is_white = game_no % 2 == 1
-            entry = openings[(game_no - 1) % len(openings)]
-            future = pool.submit(
-                play_game,
-                game_no,
-                spec_a,
-                spec_b,
-                a_is_white,
-                control_a,
-                control_b,
-                options_a,
-                options_b,
-                entry,
-                max_plies,
-                args.move_timeout,
-            )
+            future = submit_game(pool, game_no)
             futures[future] = game_no
         for future in concurrent.futures.as_completed(futures):
             game_no = futures[future]
