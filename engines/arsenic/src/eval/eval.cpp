@@ -60,6 +60,16 @@ Parameters make_parameters() noexcept {
   parameters.pawn_threat_penalty = {};
   parameters.connected_pawn_bonus = {};
   parameters.king_open_file_penalty = {};
+  // A/B matches favored safer slider mobility, an enemy king proximity
+  // penalty for passed pawns, and a threat penalty for undefended pieces.
+  using trioxide::types::PieceType;
+  parameters.safe_mobility[static_cast<int>(PieceType::Rook)] = {3, 4};
+  parameters.safe_mobility[static_cast<int>(PieceType::Queen)] = {2, 3};
+  parameters.passed_pawn_enemy_king_penalty = {0, 12};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Knight)] = {10, 10};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Bishop)] = {10, 10};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Rook)] = {12, 12};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Queen)] = {15, 15};
   return parameters;
 }
 
