@@ -9,7 +9,7 @@ SETUP_ONLY=0
 SETUP_BOT=0
 
 usage() {
-  echo "usage: tools/lichess.sh [arsenic|ratsbane] [--setup] [--setup-bot]"
+  echo "usage: tools/lichess.sh [--bot=arsenic|ratsbane] [arsenic|ratsbane] [--setup] [--setup-bot]"
   echo
   echo "Downloads lichess-bot, installs its Python dependencies, points it at the"
   echo "chosen engine, and runs the bot. LICHESS_API_KEY must be set in the environment."
@@ -17,9 +17,32 @@ usage() {
   echo "  --setup-bot   upgrade the Lichess account to a bot account, with confirmation"
 }
 
-for arg in "$@"; do
+select_bot() {
+  case "$1" in
+    arsenic|ratsbane) ENGINE="$1" ;;
+    *)
+      echo "invalid bot: $1 (expected arsenic or ratsbane)" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+while [[ $# -gt 0 ]]; do
+  arg="$1"
+  shift
   case "$arg" in
     arsenic|ratsbane) ENGINE="$arg" ;;
+    --bot=*) select_bot "${arg#--bot=}" ;;
+    --bot)
+      if [[ $# -eq 0 ]]; then
+        echo "--bot requires a value: arsenic or ratsbane" >&2
+        usage >&2
+        exit 2
+      fi
+      select_bot "$1"
+      shift
+      ;;
     --setup) SETUP_ONLY=1 ;;
     --setup-bot) SETUP_BOT=1 ;;
     -h|--help) usage; exit 0 ;;
