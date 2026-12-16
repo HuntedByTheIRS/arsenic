@@ -293,6 +293,20 @@ void run_search(const position::Position& position,
   if (params.ponder) {
     limits.ponderhit_flag = &ponderhit_requested;
   }
+  for (std::size_t index = 1; index < fields.size(); ++index) {
+    if (fields[index] != "searchmoves") {
+      continue;
+    }
+    for (std::size_t move_index = index + 1; move_index < fields.size();
+         ++move_index) {
+      const auto move = parse_uci_move(position, fields[move_index]);
+      if (!move.has_value()) {
+        break;
+      }
+      limits.search_moves.push_back(*move);
+    }
+    break;
+  }
   const std::int64_t time_ms = time::allocate(params.clock, time_values);
   if (params.infinite) {
     limits.max_depth = kInfiniteDepth;
@@ -321,7 +335,8 @@ void run_search(const position::Position& position,
 
 struct Options {
   std::size_t hash_mb = 16;
-  int move_overhead_ms = 30;
+  int move_overhead_ms = 0;
+  bool move_overhead_set = false;
   bool ponder = false;
 };
 
@@ -357,6 +372,7 @@ bool apply_setoption(const std::vector<std::string_view>& fields,
       return false;
     }
     options.move_overhead_ms = static_cast<int>(milliseconds);
+    options.move_overhead_set = true;
     return false;
   }
   if (name == "ponder") {
@@ -425,6 +441,11 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
   };
 
   Options options;
+  const int default_overhead =
+      info.time_values.move_overhead_ms > 0
+          ? static_cast<int>(info.time_values.move_overhead_ms)
+          : 30;
+  options.move_overhead_ms = default_overhead;
   search::set_hash_size(options.hash_mb);
 
   std::thread worker;
@@ -458,7 +479,8 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
            std::string(info.version));
       emit("id author " + std::string(info.author));
       emit("option name Hash type spin default 16 min 1 max 4096");
-      emit("option name Move Overhead type spin default 30 min 0 max 5000");
+      emit("option name Move Overhead type spin default " +
+           std::to_string(default_overhead) + " min 0 max 5000");
       emit("option name Ponder type check default false");
       emit("uciok");
     } else if (command == "isready") {
@@ -495,7 +517,11 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       std::string go_line = line;
       const position::Position search_position = position;
       time::Values time_values = info.time_values;
-      time_values.move_overhead_ms = options.move_overhead_ms;
+      if (options.move_overhead_set) {
+        time_values.move_overhead_ms = options.move_overhead_ms;
+      } else if (time_values.move_overhead_ms <= 0) {
+        time_values.move_overhead_ms = default_overhead;
+      }
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
                             search_position, go_line, eval,
                             time_values]() {

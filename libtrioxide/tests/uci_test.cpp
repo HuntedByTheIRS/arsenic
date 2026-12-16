@@ -391,6 +391,36 @@ int main() {
             is_legal_in(*start, options_moves[0]),
         "malformed setoption and unknown commands are ignored safely");
 
+  std::istringstream searchmoves_script(
+      "position startpos\n"
+      "go depth 1 searchmoves e2e4\n"
+      "go depth 1 searchmoves e2e4 z9z9\n"
+      "go depth 1 searchmoves notamove\n"
+      "quit\n");
+  std::ostringstream searchmoves_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, searchmoves_script,
+      searchmoves_output);
+  const auto searchmoves_replies = bestmoves(searchmoves_output.str());
+  check(searchmoves_replies.size() == 3, "searchmoves returns bestmoves");
+  if (searchmoves_replies.size() == 3 && start.has_value()) {
+    check(searchmoves_replies[0] == "e2e4" &&
+              searchmoves_replies[1] == "e2e4",
+          "searchmoves restricts the root choices");
+    check(is_legal_in(*start, searchmoves_replies[2]),
+          "invalid searchmoves falls back to a legal search");
+  }
+
+  std::istringstream ratsbane_options(
+      "uci\n"
+      "quit\n");
+  std::ostringstream ratsbane_options_output;
+  trioxide::uci::EngineInfo fast{"TestEngine", "tester", "1.2.3"};
+  fast.time_values.move_overhead_ms = 10;
+  run(fast, ratsbane_options, ratsbane_options_output);
+  check(contains(ratsbane_options_output.str(),
+                 "option name Move Overhead type spin default 10 min 0 max 5000"),
+        "engine time values set the advertised overhead default");
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
