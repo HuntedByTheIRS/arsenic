@@ -19,7 +19,8 @@ inline constexpr Bitboard kLightSquares = ~kDarkSquares;
 inline constexpr Bitboard kAllSquares   = ~Bitboard{0};
 
 constexpr Bitboard square_bb(Square sq) noexcept {
-  return sq == Square::None ? Bitboard{0} : (Bitboard{1} << static_cast<unsigned>(sq));
+  const auto index = static_cast<unsigned>(sq);
+  return Bitboard{index < 64} << (index & 63);
 }
 
 constexpr bool test(Bitboard bb, Square sq) noexcept {
@@ -55,7 +56,7 @@ constexpr int popcount(Bitboard bb) noexcept {
 }
 
 constexpr Square lsb(Bitboard bb) noexcept {
-  return bb == 0 ? Square::None : static_cast<Square>(std::countr_zero(bb));
+  return static_cast<Square>(std::countr_zero(bb));
 }
 
 constexpr Square msb(Bitboard bb) noexcept {
@@ -63,10 +64,8 @@ constexpr Square msb(Bitboard bb) noexcept {
 }
 
 constexpr Square pop_lsb(Bitboard& bb) noexcept {
-  const Square sq = lsb(bb);
-  if (sq != Square::None) {
-    bb &= bb - 1;
-  }
+  const Square sq = static_cast<Square>(std::countr_zero(bb));
+  bb &= bb - 1;
   return sq;
 }
 
