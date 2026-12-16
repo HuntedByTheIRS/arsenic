@@ -30,9 +30,9 @@ Parameters make_parameters() noexcept {
     value = value * 5 / 4;
   }
 
-  scale_tapered(parameters.bishop_pair_bonus, 5, 4);
-  scale_tapered(parameters.doubled_pawn_penalty, 3, 2);
-  scale_tapered(parameters.isolated_pawn_penalty, 3, 2);
+  // A/B matches at fixed depth favored a larger bishop pair bonus and the
+  // unscaled doubled and isolated pawn penalties.
+  scale_tapered(parameters.bishop_pair_bonus, 5, 2);
   for (auto& bonus : parameters.passed_pawn_bonus) {
     scale_tapered(bonus, 3, 2);
   }
