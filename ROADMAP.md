@@ -26,7 +26,7 @@ The engine must accept a game over UCI, make legal moves, manage its clock, and 
 
 Arsenic must score a clear match win against Stockfish limited to depth 2. Ratsbane should also win or draw at practical blitz clocks.
 
-- 0.2.1 Move ordering: hash move, MVV-LVA captures, kilter and history heuristics.
+- 0.2.1 Move ordering: hash move, MVV-LVA captures, killer and history heuristics.
 - 0.2.2 Transposition table with bound flags and replacement policy.
 - 0.2.3 Search improvements: aspiration windows, null-move pruning, late move reductions, check extensions.
 - 0.2.4 Stronger evaluation: pawn structure, king safety, mobility, and tapered middlegame/endgame scores.
@@ -34,4 +34,4 @@ Arsenic must score a clear match win against Stockfish limited to depth 2. Ratsb
 - 0.2.6 Match harness and benchmark script that runs games against Stockfish at fixed depth and records Elo or score.
 - 0.2.7 Release 0.2: pass tests and sanitizers, verify the depth-2 match win, and tag the milestone.
 
-Milestone 0.2 verification: all tests pass in debug and sanitizer builds, and Arsenic scored 9 wins, 10 draws, 1 loss (70%, +147 Elo) in 20 games at 200 ms per move against Stockfish 19 limited to depth 2.
+Milestone 0.2 verification: all tests pass in debug and sanitizer builds, and Arsenic scored 8 wins, 12 draws, 0 losses (70%, +147 Elo) in 20 games at depth 7 against Stockfish 19 limited to depth 2.

@@ -4,7 +4,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ## 0.2.7
 
-Milestone 0.2: beat Stockfish at depth 2. Verified with 9 wins, 10 draws, and 1 loss (70%, +147 Elo) in 20 games at 200 ms per move against Stockfish 19 limited to depth 2.
+Milestone 0.2: beat Stockfish at depth 2. Verified with 8 wins, 12 draws, and 0 losses (70%, +147 Elo) in 20 games at depth 7 against Stockfish 19 limited to depth 2.
 
 ### Added
 
@@ -15,6 +15,7 @@ Milestone 0.2: beat Stockfish at depth 2. Verified with 9 wins, 10 draws, and 1 
 - Engine-specific evaluation tuning: Arsenic favors positional terms, Ratsbane favors passed pawns and king attacks (`e3670fc`, `e0eebff`).
 - UCI options `Hash` and `Move Overhead` next to `Ponder`, `setoption` parsing, `go perft`, `d` for FEN output, and `info` lines with seldepth, hashfull, and a full principal variation (`00fb383`).
 - `go searchmoves` root move restriction in the search `Limits` struct and UCI parser (`78bc82f`, `1882455`).
+- Repetition awareness: the search tracks keys along its path and accepts game history keys from UCI, scoring repeated positions as draws (`e5561f0`).
 - Per-engine time values with configurable move overhead, advertised and overridable through the UCI option (`3b01762`, `1882455`).
 - Match harness `tools/match.py`, benchmark wrapper `tools/bench.sh`, and tools documentation (`a7ff2e2`, `5892d7f`).
 

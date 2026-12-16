@@ -25,17 +25,17 @@ Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a
 
 ## Strength
 
-Arsenic scored **9 wins, 10 draws, and 1 loss (70%, +147 Elo)** in a 20-game match at 200 ms per move against Stockfish 19 limited to depth 2.
+Arsenic scored **8 wins, 12 draws, and 0 losses (70%, +147 Elo)** in a 20-game match at fixed depth 7 against Stockfish 19 limited to depth 2.
 
 ```
-tools/bench.sh --games 20 --movetime 200 --seed 11
+tools/match.py --a arsenic --b stockfish --games 20 --a-depth 7 --b-depth 2 --seed 11
 ```
 
-That is the milestone 0.2 target, verified against the installed Stockfish 19 binary. `tools/match.py` can run the same kind of match between any two UCI engines, with fixed depth or fixed movetime per side, opening book lines, and PGN output.
+That is the milestone 0.2 target, verified against the installed Stockfish 19 binary. The same harness also runs at fixed movetime through `tools/bench.sh`, between any two UCI engines, with opening book lines and PGN output.
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, late move reductions, check extensions, mate distance pruning, and ordered quiescence with delta pruning.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, late move reductions, check extensions, mate distance pruning, ordered quiescence with delta pruning, and repetition awareness.
 - Move ordering with hash move, MVV-LVA captures, promotions, killer moves, and history heuristic.
 - Transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
 - Tapered evaluation with pawn structure (doubled, isolated, passed), mobility, bishop pair, pawn shield, king attack pressure, and separate middlegame and endgame king tables.
