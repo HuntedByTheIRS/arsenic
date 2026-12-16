@@ -221,6 +221,17 @@ int main() {
 
   {
     clear_tables();
+    const Position quiet_check_mate =
+        must_parse("7k/8/5K2/8/8/8/8/2Q5 w - - 0 1");
+    const auto result = search(quiet_check_mate, Limits{.max_depth = 3});
+    check(result.best_move == Move(Square::C1, Square::H6),
+          "finds mate with quiet checking move");
+    check(result.score > kMateScore - 1000,
+          "quiet checking move reports mate");
+  }
+
+  {
+    clear_tables();
     const Position wins_queen = must_parse("4k3/8/8/8/3q4/5N2/8/4K3 w - - 0 1");
     const auto result = search(wins_queen, Limits{.max_depth = 3});
     check(result.best_move ==
