@@ -45,6 +45,31 @@ int main() {
   check(pop_lsb(bb) == Square::None, "pop_lsb empty");
   check(bb == 0, "pop_lsb leaves empty");
 
+  bb = square_bb(Square::A1) | square_bb(Square::D1) | square_bb(Square::H1);
+  check(pop_msb(bb) == Square::H1, "pop_msb H1");
+  check(pop_msb(bb) == Square::D1, "pop_msb D1");
+  check(pop_msb(bb) == Square::A1, "pop_msb A1");
+  check(pop_msb(bb) == Square::None, "pop_msb empty");
+  check(bb == 0, "pop_msb leaves empty");
+
+  check(!test(0, Square::A1), "test empty");
+  check(test(square_bb(Square::E4), Square::E4), "test E4");
+  check(!test(square_bb(Square::E4), Square::D4), "test wrong square");
+  check(set(0, Square::E4) == square_bb(Square::E4), "set E4");
+  check(set(square_bb(Square::E4), Square::E4) == square_bb(Square::E4), "set already set");
+  check(clear(square_bb(Square::E4), Square::E4) == 0, "clear E4");
+  check(toggle(0, Square::E4) == square_bb(Square::E4), "toggle on");
+  check(toggle(square_bb(Square::E4), Square::E4) == 0, "toggle off");
+
+  check(empty(0), "empty empty");
+  check(!empty(square_bb(Square::A1)), "empty nonempty");
+  check(!more_than_one(0), "more_than_one empty");
+  check(!more_than_one(square_bb(Square::A1)), "more_than_one single");
+  check(more_than_one(square_bb(Square::A1) | square_bb(Square::H8)), "more_than_one two");
+  check(!is_single(0), "is_single empty");
+  check(is_single(square_bb(Square::A1)), "is_single single");
+  check(!is_single(square_bb(Square::A1) | square_bb(Square::H8)), "is_single two");
+
   check(file_bb(0) == kFileA, "file_bb A");
   check(file_bb(7) == kFileH, "file_bb H");
   check(rank_bb(0) == kRank1, "rank_bb 1");

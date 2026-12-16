@@ -19,6 +19,26 @@ constexpr Bitboard square_bb(Square sq) noexcept {
   return sq == Square::None ? Bitboard{0} : (Bitboard{1} << static_cast<unsigned>(sq));
 }
 
+constexpr bool test(Bitboard bb, Square sq) noexcept {
+  return (bb & square_bb(sq)) != 0;
+}
+
+constexpr Bitboard set(Bitboard bb, Square sq) noexcept {
+  return bb | square_bb(sq);
+}
+
+constexpr Bitboard clear(Bitboard bb, Square sq) noexcept {
+  return bb & ~square_bb(sq);
+}
+
+constexpr Bitboard toggle(Bitboard bb, Square sq) noexcept {
+  return bb ^ square_bb(sq);
+}
+
+constexpr bool empty(Bitboard bb) noexcept {
+  return bb == 0;
+}
+
 constexpr Bitboard file_bb(int file) noexcept {
   return kFileA << file;
 }
@@ -45,6 +65,22 @@ constexpr Square pop_lsb(Bitboard& bb) noexcept {
     bb &= bb - 1;
   }
   return sq;
+}
+
+constexpr Square pop_msb(Bitboard& bb) noexcept {
+  const Square sq = msb(bb);
+  if (sq != Square::None) {
+    bb ^= square_bb(sq);
+  }
+  return sq;
+}
+
+constexpr bool more_than_one(Bitboard bb) noexcept {
+  return (bb & (bb - 1)) != 0;
+}
+
+constexpr bool is_single(Bitboard bb) noexcept {
+  return std::has_single_bit(bb);
 }
 
 }  // namespace trioxide
