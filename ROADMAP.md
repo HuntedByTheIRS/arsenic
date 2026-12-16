@@ -7,7 +7,7 @@ Goals for the first two milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.1.5 complete (basic search). Next up is 0.1.6.
+Current state: 0.1.6 complete (basic evaluation). Next up is 0.1.7.
 
 ## 0.1 — Basic functioning usable engine
 

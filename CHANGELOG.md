@@ -2,7 +2,19 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.5)
+## Unreleased (0.1.6)
+
+### Added
+
+- Configurable evaluation parameters in `evaluation.hpp` and `evaluation/evaluation.cpp`: `Parameters` with piece values and piece-square tables, `make_table_from_view` for rank-8-first tables, mirrored black placement, and `default_parameters`, with tests (`4a7328d`).
+- UCI `run` accepts an `EvalFunction` so engines pass their evaluation into search (`2ecff98`).
+- Arsenic and Ratsbane evaluation modules with engine-specific piece values and piece-square tables, plus engine tests (`68d18f0`).
+
+### Changed
+
+- Engine test binaries link engine modules so tests can exercise engine evaluation code (`72686f1`).
+
+## 0.1.5
 
 ### Added
 

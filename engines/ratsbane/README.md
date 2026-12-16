@@ -17,7 +17,7 @@ tests/              engine tests
 
 ## Status
 
-The engine speaks UCI through libtrioxide and replies to `go` with a searched move using iterative deepening alpha-beta search, quiescence, and a material-only evaluation. The evaluation, time, attack, and sacrifice modules will be added next.
+The engine speaks UCI through libtrioxide and replies to `go` with a searched move using iterative deepening alpha-beta search and quiescence. Its evaluation module supplies Ratsbane values: leaner piece values and flatter piece-square tables. The time, attack, and sacrifice modules will be added next.
 
 ## Build and run
 
