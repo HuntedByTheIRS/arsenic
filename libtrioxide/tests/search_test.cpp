@@ -56,6 +56,7 @@ int main() {
     check(result.score > kMateScore - 1000, "reports winning mate score");
     check(result.depth == 1, "stops after finding mate");
     check(result.nodes > 0, "counts nodes");
+    check(result.nps > 0, "reports nps");
   }
 
   {
@@ -88,10 +89,15 @@ int main() {
   {
     const Position start = must_parse(trioxide::fen::kStartFen);
     std::vector<Depth> depths;
+    bool has_nps = false;
     const auto result = search(
         start, Limits{.max_depth = 2}, trioxide::evaluation::evaluate,
-        [&depths](const Info& info) { depths.push_back(info.depth); });
+        [&depths, &has_nps](const Info& info) {
+          depths.push_back(info.depth);
+          has_nps = has_nps || info.nps > 0;
+        });
     check(depths.size() == 2, "reports one info per completed depth");
+    check(has_nps, "info reports nps");
     if (depths.size() == 2) {
       check(depths[0] == 1 && depths[1] == 2, "depths increase");
     }
@@ -142,6 +148,49 @@ int main() {
     check(result.best_move.is_null() || is_legal(start, result.best_move),
           "stop flag still returns a legal move");
     check(elapsed < 2000, "stop flag ends search promptly");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    std::atomic<bool> hit{false};
+    std::atomic<bool> finished{false};
+    Move searched = Move::none();
+    std::thread ponderer([&hit, &finished, &searched, &start]() {
+      const auto result =
+          search(start, Limits{.max_depth = 1, .ponderhit_flag = &hit});
+      searched = result.best_move;
+      finished.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check(!finished.load(std::memory_order_acquire),
+          "ponder search waits for ponderhit");
+    hit.store(true, std::memory_order_relaxed);
+    ponderer.join();
+    check(finished.load(std::memory_order_acquire),
+          "ponder search returns after ponderhit");
+    check(searched.is_null() || is_legal(start, searched),
+          "ponder search returns a legal move");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    std::atomic<bool> hit{false};
+    std::atomic<bool> stop_requested{false};
+    std::thread stopper([&stop_requested]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      stop_requested.store(true, std::memory_order_relaxed);
+    });
+    const auto begin = std::chrono::steady_clock::now();
+    const auto result = search(
+        start, Limits{.max_depth = 1, .stop_flag = &stop_requested,
+                      .ponderhit_flag = &hit});
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - begin)
+                             .count();
+    stopper.join();
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "stop ends pondering with a legal move");
+    check(elapsed < 2000, "stop ends pondering promptly");
   }
 
   if (failures != 0) {

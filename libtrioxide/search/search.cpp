@@ -1,6 +1,7 @@
 #include "trioxide/search.hpp"
 
 #include <chrono>
+#include <thread>
 
 #include "trioxide/attack.hpp"
 #include "trioxide/movegen.hpp"
@@ -18,21 +19,59 @@ constexpr Score kInfinity = 32000;
 class Searcher {
  public:
   Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
-           const std::atomic<bool>* stop_flag)
+           const std::atomic<bool>* stop_flag,
+           const std::atomic<bool>* ponderhit_flag)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
         stop_flag_(stop_flag),
+        ponderhit_flag_(ponderhit_flag),
+        pondering_(ponderhit_flag != nullptr),
         start_(std::chrono::steady_clock::now()) {}
+
+  std::uint64_t elapsed_ms() const noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start_)
+            .count());
+  }
 
   bool out_of_time() const noexcept {
     if (max_time_ms_ == 0) {
       return false;
     }
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - start_)
-                             .count();
-    return elapsed >= static_cast<long long>(max_time_ms_);
+    return elapsed_ms() >= max_time_ms_;
+  }
+
+  std::uint64_t nps() const noexcept {
+    const std::uint64_t ms = elapsed_ms() > 0 ? elapsed_ms() : 1;
+    return nodes_ * 1000 / ms;
+  }
+
+  bool is_pondering() const noexcept {
+    return pondering_;
+  }
+
+  // Ends pondering the moment the hit flag is set and restarts the clock so
+  // the time budget is measured from the hit.
+  void refresh_ponder_state() noexcept {
+    if (pondering_ && ponderhit_flag_->load(std::memory_order_relaxed)) {
+      pondering_ = false;
+      start_ = std::chrono::steady_clock::now();
+    }
+  }
+
+  void wait_for_ponderhit() {
+    refresh_ponder_state();
+    while (pondering_) {
+      if (stop_flag_ != nullptr &&
+          stop_flag_->load(std::memory_order_relaxed)) {
+        stopped_ = true;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      refresh_ponder_state();
+    }
   }
 
   Score search_root(const position::Position& position, Depth depth,
@@ -70,9 +109,13 @@ class Searcher {
  private:
   void count_node() noexcept {
     ++nodes_;
+    refresh_ponder_state();
     if (stop_flag_ != nullptr &&
         stop_flag_->load(std::memory_order_relaxed)) {
       stopped_ = true;
+      return;
+    }
+    if (pondering_) {
       return;
     }
     if (max_nodes_ != 0 && nodes_ >= max_nodes_) {
@@ -161,6 +204,8 @@ class Searcher {
   std::uint64_t max_nodes_ = 0;
   std::uint64_t max_time_ms_ = 0;
   const std::atomic<bool>* stop_flag_ = nullptr;
+  const std::atomic<bool>* ponderhit_flag_ = nullptr;
+  bool pondering_ = false;
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
   bool stopped_ = false;
@@ -180,7 +225,7 @@ Result search(const position::Position& position, const Limits& limits,
   }
 
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
-                    limits.stop_flag);
+                    limits.stop_flag, limits.ponderhit_flag);
   Result result;
   result.best_move = legal.front();
   for (Depth depth = 1; depth <= limits.max_depth; ++depth) {
@@ -193,22 +238,28 @@ Result search(const position::Position& position, const Limits& limits,
     result.score = score;
     result.depth = depth;
     result.nodes = searcher.nodes();
+    result.nps = searcher.nps();
     if (info) {
       Info entry;
       entry.depth = depth;
       entry.score = score;
       entry.nodes = searcher.nodes();
+      entry.nps = searcher.nps();
       entry.best_move = best;
       info(entry);
     }
     if (score > kMateScore - 1000) {
       break;
     }
-    if (searcher.out_of_time()) {
+    if (!searcher.is_pondering() && searcher.out_of_time()) {
       break;
     }
   }
+  if (searcher.is_pondering()) {
+    searcher.wait_for_ponderhit();
+  }
   result.nodes = searcher.nodes();
+  result.nps = searcher.nps();
   return result;
 }
 

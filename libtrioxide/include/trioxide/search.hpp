@@ -20,12 +20,16 @@ struct Limits {
   std::uint64_t max_nodes = 0;
   std::uint64_t max_time_ms = 0;
   const std::atomic<bool>* stop_flag = nullptr;
+  // When set, the search ponders until the flag turns true: it ignores node and
+  // time limits and holds its result instead of returning early.
+  const std::atomic<bool>* ponderhit_flag = nullptr;
 };
 
 struct Info {
   types::Depth depth = 0;
   types::Score score = 0;
   std::uint64_t nodes = 0;
+  std::uint64_t nps = 0;
   move::Move best_move;
 };
 
@@ -34,6 +38,7 @@ struct Result {
   types::Score score = 0;
   types::Depth depth = 0;
   std::uint64_t nodes = 0;
+  std::uint64_t nps = 0;
 };
 
 using InfoCallback = std::function<void(const Info&)>;
