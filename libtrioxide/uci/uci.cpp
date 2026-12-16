@@ -151,9 +151,9 @@ std::string score_text(types::Score score) {
 
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
-                std::ostream& output) {
+                std::ostream& output, search::EvalFunction eval) {
   const auto result = search::search(
-      position, parse_limits(fields), evaluation::evaluate,
+      position, parse_limits(fields), eval,
       [&output](const search::Info& info) {
         output << "info depth " << info.depth << ' ' << score_text(info.score)
                << " nodes " << info.nodes << " pv "
@@ -211,7 +211,8 @@ std::optional<move::Move> parse_uci_move(const position::Position& position,
   return std::nullopt;
 }
 
-void run(const EngineInfo& info, std::istream& input, std::ostream& output) {
+void run(const EngineInfo& info, std::istream& input, std::ostream& output,
+         search::EvalFunction eval) {
   position::Position position = start_position();
   std::string line;
   while (std::getline(input, line)) {
@@ -235,7 +236,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output) {
     } else if (command == "position") {
       setup_position(fields, position);
     } else if (command == "go") {
-      run_search(position, fields, output);
+      run_search(position, fields, output, eval);
     } else if (command == "stop") {
       continue;
     } else if (command == "quit") {

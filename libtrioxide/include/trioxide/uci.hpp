@@ -8,6 +8,7 @@
 
 #include "trioxide/move.hpp"
 #include "trioxide/position.hpp"
+#include "trioxide/search.hpp"
 
 namespace trioxide::uci {
 
@@ -21,6 +22,7 @@ std::string move_to_uci(const move::Move& move);
 std::optional<move::Move> parse_uci_move(const position::Position& position,
                                         std::string_view text);
 
-void run(const EngineInfo& info, std::istream& input, std::ostream& output);
+void run(const EngineInfo& info, std::istream& input, std::ostream& output,
+         search::EvalFunction eval = evaluation::evaluate);
 
 }  // namespace trioxide::uci
