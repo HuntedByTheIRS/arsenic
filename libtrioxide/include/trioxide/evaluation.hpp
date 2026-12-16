@@ -52,6 +52,19 @@ struct Parameters {
   // Bonus per passed pawn scaled by the own king's closeness, from 4 times
   // the weight when adjacent down to zero at distance 5 or more.
   TaperedValue passed_pawn_king_bonus{};
+
+  // Penalty per own piece attacked by an enemy pawn, indexed by the attacked
+  // piece type. Kings are excluded.
+  std::array<TaperedValue, 6> pawn_threat_penalty{};
+
+  // Bonus per pawn with an own pawn on an adjacent file within one rank.
+  TaperedValue connected_pawn_bonus{};
+
+  // Bonus per rook on the same file behind an own passed pawn.
+  TaperedValue rook_behind_passed_pawn_bonus{};
+
+  // Penalty per file beside or under the king that has no own pawn.
+  TaperedValue king_open_file_penalty{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,

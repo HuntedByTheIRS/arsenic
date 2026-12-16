@@ -191,6 +191,51 @@ int main() {
   check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 4,
         "king attack stack penalty blends by phase");
 
+  evaluation::Parameters pawn_threat;
+  pawn_threat.pawn_threat_penalty[static_cast<int>(PieceType::Knight)] = {
+      15, 15};
+  check(score_of("4k3/8/8/3p4/4N3/8/8/4K3 w - - 0 1", pawn_threat) == -15,
+        "piece attacked by an enemy pawn takes a penalty");
+  check(score_of("4k3/8/8/4n3/3P4/8/8/4K3 w - - 0 1", pawn_threat) == 15,
+        "enemy piece attacked by a pawn scores for white");
+  check(score_of("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1", pawn_threat) == 0,
+        "unattacked piece gets no pawn threat penalty");
+  check(score_of("4k3/8/8/4n3/3P4/8/8/4K3 b - - 0 1", pawn_threat) == -15,
+        "black piece pawn threat is symmetric");
+
+  evaluation::Parameters connected;
+  connected.connected_pawn_bonus = {10, 10};
+  check(score_of("4k3/8/8/8/3PP3/8/8/4K3 w - - 0 1", connected) == 20,
+        "connected pawn phalanx scores");
+  check(score_of("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1", connected) == 0,
+        "single pawn gets no connected bonus");
+  check(score_of("4k3/8/8/8/4P3/8/3P4/4K3 w - - 0 1", connected) == 0,
+        "neighboring files two ranks apart are not connected");
+  check(score_of("4k3/8/8/8/4P3/8/3P4/4K3 b - - 0 1", connected) == 0,
+        "distant pawns are symmetric");
+  check(score_of("4k3/8/8/4p3/3p4/8/8/4K3 b - - 0 1", connected) == 20,
+        "black connected pawns are symmetric");
+
+  evaluation::Parameters rook_passed;
+  rook_passed.rook_behind_passed_pawn_bonus = {10, 10};
+  check(score_of("4k3/8/8/8/4P3/8/8/4R1K1 w - - 0 1", rook_passed) == 10,
+        "rook behind a passed pawn scores");
+  check(score_of("4k3/8/8/4R3/4P3/8/8/6K1 w - - 0 1", rook_passed) == 0,
+        "rook ahead of a passed pawn gets no bonus");
+  check(score_of("4k3/8/3p4/8/4P3/8/8/4R1K1 w - - 0 1", rook_passed) == 0,
+        "blocked pawn is not passed for rook bonus");
+  check(score_of("4r1k1/8/8/8/4p3/8/8/6K1 b - - 0 1", rook_passed) == 10,
+        "black rook behind passed pawn is symmetric");
+
+  evaluation::Parameters king_open;
+  king_open.king_open_file_penalty = {10, 10};
+  check(score_of("4k3/3ppp2/8/8/8/8/4P3/4K3 w - - 0 1", king_open) == -20,
+        "open files near the king take a penalty");
+  check(score_of("4k3/3ppp2/8/8/8/8/3PPP2/4K3 w - - 0 1", king_open) == 0,
+        "pawn cover removes the king open file penalty");
+  check(score_of("4k3/4p3/8/8/8/8/3PPP2/4K3 b - - 0 1", king_open) == -20,
+        "black king open file penalty is symmetric");
+
   evaluation::Parameters taper;
   taper.king_endgame_weight = 1;
   const int king_index = static_cast<int>(PieceType::King);
@@ -222,6 +267,10 @@ int main() {
   king_only.pawn_shield_bonus = {};
   king_only.king_attack_weight = {};
   king_only.tempo_bonus = 0;
+  king_only.pawn_threat_penalty = {};
+  king_only.connected_pawn_bonus = {};
+  king_only.rook_behind_passed_pawn_bonus = {};
+  king_only.king_open_file_penalty = {};
   const Score middlegame_safe =
       score_of("Q1Q1k3/rr6/8/8/8/8/RR6/QQ4K1 w - - 0 1", king_only);
   const Score middlegame_central =
