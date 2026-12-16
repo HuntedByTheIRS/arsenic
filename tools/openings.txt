@@ -1,0 +1,74 @@
+# Opening lines for tools/match.py.
+# One opening per line: optional name, then a legal UCI move sequence.
+# Blank lines and lines starting with # are ignored.
+
+# 1.e4 e5
+italian: e2e4 e7e5 g1f3 b8c6 f1c4 f8c5
+italian-pianissimo: e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 d7d6
+two-knights: e2e4 e7e5 g1f3 b8c6 f1c4 g8f6
+four-knights: e2e4 e7e5 g1f3 b8c6 b1c3 g8f6
+petrov: e2e4 e7e5 g1f3 g8f6 f3e5 d7d6
+philidor: e2e4 e7e5 g1f3 d7d6 d2d4 g8f6
+scotch: e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4
+ruy-lopez-morphy: e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6
+ruy-lopez-exchange: e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5c6 d7c6
+ruy-lopez-berlin: e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4
+ruy-lopez-closed: e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7
+vienna: e2e4 e7e5 b1c3 g8f6 f2f4 d7d5
+kings-gambit: e2e4 e7e5 f2f4 e5f4 g1f3 g8f6
+
+# Sicilian
+sicilian-najdorf: e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6
+sicilian-dragon: e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6
+sicilian-sveshnikov: e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5
+sicilian-taimanov: e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 b8c6
+sicilian-alapin: e2e4 c7c5 c2c3 g8f6 e4e5 f6d5
+sicilian-closed: e2e4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2 f8g7
+
+# French, Caro-Kann, Scandinavian and other 1.e4 defences
+french: e2e4 e7e6 d2d4 d7d5 b1c3 g8f6
+french-winawer: e2e4 e7e6 d2d4 d7d5 b1c3 f8b4
+french-advance: e2e4 e7e6 d2d4 d7d5 e4e5 c7c5
+french-exchange: e2e4 e7e6 d2d4 d7d5 e4d5 e6d5
+caro-kann: e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4
+caro-kann-advance: e2e4 c7c6 d2d4 d7d5 e4e5 c8f5
+caro-kann-classical: e2e4 c7c6 d2d4 d7d5 b1c3 g8f6
+scandinavian: e2e4 d7d5 e4d5 d8d5 b1c3 d5a5
+scandinavian-nf6: e2e4 d7d5 e4d5 g8f6 d2d4 f6d5
+alekhine: e2e4 g8f6 e4e5 f6d5 d2d4 d7d6
+pirc: e2e4 d7d6 d2d4 g8f6 b1c3 g7g6
+modern: e2e4 g7g6 d2d4 f8g7 b1c3 d7d6
+
+# 1.d4 d5
+queens-gambit: d2d4 d7d5 c2c4 e7e6 b1c3 g8f6
+queens-gambit-declined: d2d4 d7d5 c2c4 e7e6 g1f3 g8f6
+queens-gambit-accepted: d2d4 d7d5 c2c4 d5c4 g1f3 g8f6
+london: d2d4 d7d5 g1f3 g8f6 c1f4 e7e6
+slav: d2d4 d7d5 c2c4 c7c6 g1f3 g8f6
+semi-slav: d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 e7e6
+tarrasch: d2d4 d7d5 c2c4 e7e6 b1c3 c7c5
+
+# Indian and flank defences
+catalan: d2d4 g8f6 g1f3 e7e6 c2c4 d7d5 g2g3 f8e7
+trompowsky: d2d4 g8f6 c1g5 e7e6
+kings-indian: d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6
+nimzo-indian: d2d4 g8f6 c2c4 e7e6 b1c3 f8b4
+grunfeld: d2d4 g8f6 c2c4 g7g6 b1c3 d7d5
+benko-gambit: d2d4 g8f6 c2c4 c7c5 d4d5 b7b5
+benoni: d2d4 g8f6 c2c4 c7c5 d4d5 e7e6
+dutch: d2d4 f7f5 g1f3 g8f6 c2c4 e7e6
+dutch-stonewall: d2d4 f7f5 g2g3 g8f6 f1g2 e7e6
+nimzowitsch: d2d4 b8c6 e2e4 d7d5 e4e5 c8f5
+queens-indian: d2d4 g8f6 c2c4 e7e6 g1f3 b7b6
+bogo-indian: d2d4 g8f6 c2c4 e7e6 g1f3 f8b4
+old-indian: d2d4 g8f6 c2c4 d7d6 b1c3 e7e5
+
+# Flank openings
+english: c2c4 e7e5 b1c3 g8f6 g1f3 b8c6
+english-symmetrical: c2c4 c7c5 b1c3 b8c6 g1f3 g8f6
+english-reversed-sicilian: c2c4 e7e5 g1f3 b8c6 d2d4 e5d4
+reti: g1f3 d7d5 c2c4 e7e6
+reti-kings-indian: g1f3 g8f6 c2c4 g7g6
+bird: f2f4 d7d5 g1f3 g8f6 e2e3 e7e6
+bird-from-gambit: f2f4 e7e5 f4e5 d7d6
+polish: b2b4 e7e5 c1b2 f8b4

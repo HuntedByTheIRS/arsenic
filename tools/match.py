@@ -8,10 +8,12 @@ move limit. Only the Python standard library is required.
 
 Engine arguments may be an executable path, the alias `arsenic` or `ratsbane`
 (resolved under build/ in this repository), or `stockfish` (resolved from the
-STOCKFISH environment variable or PATH and common install locations).
+STOCKFISH environment variable, the user's org.encroissant.app engines
+directory, PATH, and common install locations).
 
 Examples:
   tools/match.py --a arsenic --b stockfish --games 10 --a-movetime 150 --b-depth 2
+  tools/match.py --a arsenic --b stockfish --games 2 --a-tc 5+0.05 --b-tc 5+0.05
   tools/match.py --a build/arsenic/arsenic --b build/ratsbane/ratsbane \\
       --games 2 --a-movetime 100 --b-movetime 100
   tools/match.py --list-openings
@@ -41,15 +43,60 @@ ROOT = Path(__file__).resolve().parent.parent
 
 BUILTIN_OPENINGS = [
     ("italian", "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5"),
-    ("ruy-lopez", "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6"),
-    ("sicilian-najdorf", "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6"),
+    ("italian-pianissimo", "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 d2d3 d7d6"),
+    ("two-knights", "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6"),
+    ("petrov", "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6"),
+    ("philidor", "e2e4 e7e5 g1f3 d7d6 d2d4 g8f6"),
+    ("scotch", "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4"),
+    ("ruy-lopez-morphy", "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6"),
+    ("ruy-lopez-exchange", "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5c6 d7c6"),
+    ("ruy-lopez-berlin", "e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4"),
+    ("ruy-lopez-closed", "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7"),
+    ("sicilian-najdorf", "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6"),
+    ("sicilian-dragon", "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6"),
+    ("sicilian-sveshnikov", "e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5"),
+    ("sicilian-taimanov", "e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 b8c6"),
+    ("sicilian-alapin", "e2e4 c7c5 c2c3 g8f6 e4e5 f6d5"),
     ("french", "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6"),
+    ("french-winawer", "e2e4 e7e6 d2d4 d7d5 b1c3 f8b4"),
+    ("french-advance", "e2e4 e7e6 d2d4 d7d5 e4e5 c7c5"),
     ("caro-kann", "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4"),
-    ("queens-gambit", "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6"),
-    ("kings-indian", "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7"),
-    ("nimzo-indian", "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4"),
-    ("english", "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6"),
+    ("caro-kann-advance", "e2e4 c7c6 d2d4 d7d5 e4e5 c8f5"),
     ("scandinavian", "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5"),
+    ("scandinavian-nf6", "e2e4 d7d5 e4d5 g8f6 d2d4 f6d5"),
+    ("alekhine", "e2e4 g8f6 e4e5 f6d5 d2d4 d7d6"),
+    ("pirc", "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6"),
+    ("modern", "e2e4 g7g6 d2d4 f8g7 b1c3 d7d6"),
+    ("vienna", "e2e4 e7e5 b1c3 g8f6 f2f4 d7d5"),
+    ("kings-gambit", "e2e4 e7e5 f2f4 e5f4 g1f3 g8f6"),
+    ("queens-gambit", "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6"),
+    ("queens-gambit-declined", "d2d4 d7d5 c2c4 e7e6 g1f3 g8f6"),
+    ("queens-gambit-accepted", "d2d4 d7d5 c2c4 d5c4 g1f3 g8f6"),
+    ("london", "d2d4 d7d5 g1f3 g8f6 c1f4 e7e6"),
+    ("catalan", "d2d4 g8f6 g1f3 e7e6 c2c4 d7d5 g2g3 f8e7"),
+    ("trompowsky", "d2d4 g8f6 c1g5 e7e6"),
+    ("kings-indian", "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6"),
+    ("nimzo-indian", "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4"),
+    ("grunfeld", "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5"),
+    ("slav", "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6"),
+    ("semi-slav", "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 e7e6"),
+    ("benko-gambit", "d2d4 g8f6 c2c4 c7c5 d4d5 b7b5"),
+    ("benoni", "d2d4 g8f6 c2c4 c7c5 d4d5 e7e6"),
+    ("dutch", "d2d4 f7f5 g1f3 g8f6 c2c4 e7e6"),
+    ("dutch-stonewall", "d2d4 f7f5 g2g3 g8f6 f1g2 e7e6"),
+    ("nimzowitsch", "d2d4 b8c6 e2e4 d7d5 e4e5 c8f5"),
+    ("queens-indian", "d2d4 g8f6 c2c4 e7e6 g1f3 b7b6"),
+    ("bogo-indian", "d2d4 g8f6 c2c4 e7e6 g1f3 f8b4"),
+    ("old-indian", "d2d4 g8f6 c2c4 d7d6 b1c3 e7e5"),
+    ("tarrasch", "d2d4 d7d5 c2c4 e7e6 b1c3 c7c5"),
+    ("english", "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6"),
+    ("english-symmetrical", "c2c4 c7c5 b1c3 b8c6 g1f3 g8f6"),
+    ("english-reversed-sicilian", "c2c4 e7e5 g1f3 b8c6 d2d4 e5d4"),
+    ("reti", "g1f3 d7d5 c2c4 e7e6"),
+    ("reti-kings-indian", "g1f3 g8f6 c2c4 g7g6"),
+    ("bird", "f2f4 d7d5 g1f3 g8f6 e2e3 e7e6"),
+    ("bird-from-gambit", "f2f4 e7e5 f4e5 d7d6"),
+    ("polish", "b2b4 e7e5 c1b2 f8b4"),
 ]
 
 # ---------------------------------------------------------------------------
@@ -781,11 +828,35 @@ class EngineSpec:
         self.is_stockfish = is_stockfish
 
 
+def _stockfish_dir_candidates(directory: Path) -> list[str]:
+    if not directory.is_dir():
+        return []
+    try:
+        entries = sorted(directory.glob("stockfish*"))
+    except OSError:
+        return []
+    return [
+        str(entry)
+        for entry in entries
+        if entry.is_file() and os.access(entry, os.X_OK)
+    ]
+
+
 def resolve_stockfish() -> str | None:
     env = os.environ.get("STOCKFISH")
     candidates = []
     if env:
-        candidates.append(env)
+        candidates.append(os.path.expanduser(env))
+    candidates.extend(
+        _stockfish_dir_candidates(
+            Path.home()
+            / ".local"
+            / "share"
+            / "org.encroissant.app"
+            / "engines"
+            / "stockfish"
+        )
+    )
     found = shutil.which("stockfish")
     if found:
         candidates.append(found)
@@ -842,35 +913,119 @@ def parse_option(text: str) -> tuple[str, str]:
     return name.strip(), value.strip()
 
 
+TC_GRACE_MS = 100.0
+
+
+class Control:
+    __slots__ = ("kind", "value", "base_ms", "inc_ms")
+
+    def __init__(
+        self,
+        kind: str,
+        value: int | None = None,
+        base_ms: int = 0,
+        inc_ms: int = 0,
+    ) -> None:
+        self.kind = kind
+        self.value = value
+        self.base_ms = base_ms
+        self.inc_ms = inc_ms
+
+
+def parse_tc(text: str) -> tuple[int, int]:
+    raw = text.strip().lower()
+    if "+" not in raw:
+        raise SystemExit(
+            f"error: time control must look like SECONDS+INCREMENT, got {text!r}"
+        )
+    base_text, inc_text = raw.split("+", 1)
+    try:
+        base = float(base_text)
+        inc = float(inc_text)
+    except ValueError as exc:
+        raise SystemExit(
+            f"error: time control must look like SECONDS+INCREMENT, got {text!r}"
+        ) from exc
+    if not math.isfinite(base) or not math.isfinite(inc):
+        raise SystemExit(f"error: time control has a non-finite value: {text!r}")
+    if base <= 0:
+        raise SystemExit("error: time control base must be positive")
+    if inc < 0:
+        raise SystemExit("error: time control increment must be non-negative")
+    return round(base * 1000), round(inc * 1000)
+
+
 def effective_control(
-    depth: int | None, movetime: int | None, is_stockfish: bool
-) -> tuple[str, int]:
-    if depth is not None and movetime is not None:
+    depth: int | None,
+    movetime: int | None,
+    tc_text: str | None,
+    is_stockfish: bool,
+) -> Control:
+    chosen = [name for name, value in (("depth", depth), ("movetime", movetime), ("tc", tc_text)) if value is not None]
+    if len(chosen) > 1:
+        if "tc" in chosen:
+            other = "depth" if depth is not None else "movetime"
+            raise SystemExit(
+                f"error: cannot combine tc with {other} for the same engine"
+            )
         raise SystemExit("error: cannot set both depth and movetime for the same engine")
     if depth is not None:
         if depth < 1:
             raise SystemExit("error: depth must be positive")
-        return ("depth", depth)
+        return Control("depth", value=depth)
     if movetime is not None:
         if movetime < 1:
             raise SystemExit("error: movetime must be positive")
-        return ("movetime", movetime)
+        return Control("movetime", value=movetime)
+    if tc_text is not None:
+        base_ms, inc_ms = parse_tc(tc_text)
+        return Control("tc", base_ms=base_ms, inc_ms=inc_ms)
     if is_stockfish:
-        return ("depth", 2)
-    return ("movetime", 200)
+        return Control("depth", value=2)
+    return Control("movetime", value=200)
 
 
-def go_command(control: tuple[str, int]) -> str:
-    kind, value = control
-    return f"go {kind} {value}"
+def _format_ms(ms: int) -> str:
+    text = f"{ms / 1000.0:.3f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
-def move_timeout(control: tuple[str, int], override: float | None) -> float:
+def go_command(control: Control, clocks: dict[str, float] | None = None) -> str:
+    if control.kind == "tc":
+        if clocks is None:
+            white_ms = black_ms = control.base_ms
+        else:
+            white_ms = clocks["w"]
+            black_ms = clocks["b"]
+        wtime = max(0, round(white_ms))
+        btime = max(0, round(black_ms))
+        return (
+            f"go wtime {wtime} btime {btime} "
+            f"winc {control.inc_ms} binc {control.inc_ms}"
+        )
+    return f"go {control.kind} {control.value}"
+
+
+def describe_control(control: Control) -> str:
+    if control.kind == "tc":
+        return f"tc {_format_ms(control.base_ms)}+{_format_ms(control.inc_ms)}"
+    return go_command(control)
+
+
+def move_timeout(
+    control: Control,
+    override: float | None,
+    remaining_ms: float | None = None,
+    grace_ms: float = TC_GRACE_MS,
+) -> float:
     if override is not None:
         return override
-    kind, value = control
-    if kind == "movetime":
-        return max(10.0, value / 1000.0 * 3.0 + 5.0)
+    if control.kind == "movetime":
+        assert control.value is not None
+        return max(10.0, control.value / 1000.0 * 3.0 + 5.0)
+    if control.kind == "tc":
+        remaining = remaining_ms if remaining_ms is not None else control.base_ms
+        return max(5.0, max(0.0, remaining) / 1000.0 + grace_ms / 1000.0 + 2.0)
     return 30.0
 
 
@@ -950,8 +1105,8 @@ def play_game(
     spec_a: EngineSpec,
     spec_b: EngineSpec,
     a_is_white: bool,
-    control_a: tuple[str, int],
-    control_b: tuple[str, int],
+    control_a: Control,
+    control_b: Control,
     options_a: list[tuple[str, str]],
     options_b: list[tuple[str, str]],
     opening_entry: dict,
@@ -977,6 +1132,18 @@ def play_game(
     specs = {"A": spec_a, "B": spec_b}
     controls = {"A": control_a, "B": control_b}
     options = {"A": options_a, "B": options_b}
+    default_base = 0
+    for candidate in (control_a, control_b):
+        if candidate.kind == "tc":
+            default_base = candidate.base_ms
+            break
+    clocks: dict[str, float] = {"w": float(default_base), "b": float(default_base)}
+    color_a = "w" if a_is_white else "b"
+    color_b = "b" if a_is_white else "w"
+    if control_a.kind == "tc":
+        clocks[color_a] = float(control_a.base_ms)
+    if control_b.kind == "tc":
+        clocks[color_b] = float(control_b.base_ms)
 
     def loser_result(loser: str, why: str, term: str) -> None:
         nonlocal winner, reason, termination
@@ -1037,13 +1204,19 @@ def play_game(
             engine = engines[mover]
             assert engine is not None
             control = controls[mover]
+            side_color = board.side
+            remaining_ms = clocks[side_color] if control.kind == "tc" else None
+            go = go_command(control, clocks if control.kind == "tc" else None)
             position = base_command
             if all_uci:
                 position += " moves " + " ".join(all_uci)
             try:
                 engine.send(position)
-                engine.send(go_command(control))
-                best = engine.read_bestmove(move_timeout(control, timeout_override))
+                move_started = time.monotonic()
+                engine.send(go)
+                best = engine.read_bestmove(
+                    move_timeout(control, timeout_override, remaining_ms)
+                )
             except EngineTimeout as exc:
                 loser_result(mover, f"{engine.label} timeout: {exc}", "time forfeit")
                 break
@@ -1053,6 +1226,20 @@ def play_game(
             except EngineError as exc:
                 loser_result(mover, f"{engine.label} protocol error: {exc}", "abandoned")
                 break
+
+            elapsed_ms = (time.monotonic() - move_started) * 1000.0
+            if control.kind == "tc":
+                clocks[side_color] -= elapsed_ms
+                if clocks[side_color] < -TC_GRACE_MS:
+                    loser_result(
+                        mover,
+                        f"{engine.label} lost on time "
+                        f"(had {remaining_ms:.0f} ms, move took {elapsed_ms:.0f} ms, "
+                        f"grace {TC_GRACE_MS:.0f} ms)",
+                        "time forfeit",
+                    )
+                    break
+                clocks[side_color] = max(0.0, clocks[side_color]) + control.inc_ms
 
             if best is None:
                 loser_result(mover, f"{engine.label} returned no move (bestmove (none))", "illegal move")
@@ -1194,8 +1381,8 @@ def print_summary(
     spec_b: EngineSpec,
     results: list[dict],
     total_elapsed: float,
-    control_a: tuple[str, int],
-    control_b: tuple[str, int],
+    control_a: Control,
+    control_b: Control,
 ) -> None:
     games = len(results)
     a_wins = sum(1 for r in results if r["winner"] == "A")
@@ -1206,7 +1393,7 @@ def print_summary(
     elo, elo_text = estimated_elo(score / games if games else 0.0)
 
     print()
-    print(f"Match: {spec_a.label} ({go_command(control_a)}) vs {spec_b.label} ({go_command(control_b)})")
+    print(f"Match: {spec_a.label} ({describe_control(control_a)}) vs {spec_b.label} ({describe_control(control_b)})")
     print(f"Games: {games} (A white on odd games)")
     print(f"{spec_a.label} wins: {a_wins}, draws: {draws}, {spec_b.label} wins: {b_wins}")
     print(f"Score ({spec_a.label}): {score:g}/{games} ({pct:.1f}%)")
@@ -1214,6 +1401,7 @@ def print_summary(
     print(f"Total time: {total_elapsed:.1f}s")
     failures = [r for r in results if "failed to start" in (r["reason"] or "")
                 or "timeout" in (r["reason"] or "")
+                or "lost on time" in (r["reason"] or "")
                 or "crash" in (r["reason"] or "")
                 or "illegal move" in (r["reason"] or "")
                 or "protocol error" in (r["reason"] or "")]
@@ -1245,15 +1433,17 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Engine arguments: an executable path, `arsenic` or `ratsbane` "
             "(the release binary under build/), or `stockfish` (STOCKFISH env "
-            "var or PATH).\n\n"
-            "Search controls: each engine takes either --a-movetime/--b-movetime "
-            "(milliseconds) or --a-depth/--b-depth (plies). Defaults: stockfish "
-            "uses depth 2, other engines use movetime 200 ms.\n\n"
+            "var, the org.encroissant.app engines directory, or PATH).\n\n"
+            "Search controls: each engine takes one of --a-movetime/--b-movetime "
+            "(milliseconds), --a-depth/--b-depth (plies), or --a-tc/--b-tc "
+            "(SECONDS+INCREMENT, e.g. 10+0.1). Defaults: stockfish uses depth 2, "
+            "other engines use movetime 200 ms.\n\n"
             "Examples:\n"
             "  tools/match.py --a arsenic --b stockfish --games 10 --a-movetime 150 --b-depth 2\n"
+            "  tools/match.py --a arsenic --b stockfish --games 2 --a-tc 5+0.05 --b-tc 5+0.05\n"
             "  tools/match.py --a build/arsenic/arsenic --b build/ratsbane/ratsbane "
             "--games 2 --a-movetime 100 --b-movetime 100\n"
-            "  tools/match.py --a arsenic --b stockfish --openings my_openings.txt --seed 7"
+            "  tools/match.py --a arsenic --b stockfish --openings tools/openings.txt --seed 7"
         ),
     )
     parser.add_argument("--a", metavar="ENGINE", help="engine A: path, arsenic, ratsbane, or stockfish")
@@ -1261,8 +1451,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--games", type=int, default=10, help="number of games (default: 10)")
     parser.add_argument("--a-movetime", type=int, metavar="MS", help="engine A go movetime in ms")
     parser.add_argument("--a-depth", type=int, metavar="N", help="engine A go depth N")
+    parser.add_argument(
+        "--a-tc",
+        metavar="SEC+INC",
+        help="engine A clock time control in seconds plus increment (e.g. 10+0.1)",
+    )
     parser.add_argument("--b-movetime", type=int, metavar="MS", help="engine B go movetime in ms")
     parser.add_argument("--b-depth", type=int, metavar="N", help="engine B go depth N (default: 2 for stockfish)")
+    parser.add_argument(
+        "--b-tc",
+        metavar="SEC+INC",
+        help="engine B clock time control in seconds plus increment (e.g. 10+0.1)",
+    )
     parser.add_argument(
         "--max-moves",
         type=int,
@@ -1321,8 +1521,12 @@ def main(argv: list[str] | None = None) -> int:
 
     spec_a = resolve_engine(args.a)
     spec_b = resolve_engine(args.b)
-    control_a = effective_control(args.a_depth, args.a_movetime, spec_a.is_stockfish)
-    control_b = effective_control(args.b_depth, args.b_movetime, spec_b.is_stockfish)
+    control_a = effective_control(
+        args.a_depth, args.a_movetime, args.a_tc, spec_a.is_stockfish
+    )
+    control_b = effective_control(
+        args.b_depth, args.b_movetime, args.b_tc, spec_b.is_stockfish
+    )
     options_a = [parse_option(opt) for opt in args.a_option]
     options_b = [parse_option(opt) for opt in args.b_option]
 

@@ -6,15 +6,18 @@ ENGINE="arsenic"
 GAMES=10
 MOVETIME=150
 SF_DEPTH=2
+TC=""
 EXTRA=()
 
 usage() {
   echo "usage: tools/bench.sh [--engine=arsenic|ratsbane] [--games N] [--movetime MS]"
-  echo "                      [--depth N] [--pgn FILE] [extra match.py options]"
+  echo "                      [--depth N] [--tc SEC+INC] [--pgn FILE] [extra match.py options]"
   echo
   echo "Builds the chosen engine release binary if it is missing and runs it against"
   echo "Stockfish at a fixed search depth, then prints the score and Elo estimate."
   echo "Defaults: arsenic, 10 games, 150 ms per move, Stockfish depth 2."
+  echo "Use --tc SEC+INC (for example --tc 10+0.1) for clock time controls instead"
+  echo "of the default movetime and depth."
   echo
   echo "Extra arguments are passed to tools/match.py (for example --seed 7 or"
   echo "--openings tools/openings.txt)."
@@ -57,6 +60,12 @@ while [[ $# -gt 0 ]]; do
       SF_DEPTH="$1"
       shift
       ;;
+    --tc=*) TC="${arg#--tc=}" ;;
+    --tc)
+      require_value "$arg" "$@"
+      TC="$1"
+      shift
+      ;;
     -h|--help) usage; exit 0 ;;
     *)
       if [[ "$arg" == --pgn && $# -gt 0 ]]; then
@@ -84,10 +93,20 @@ if [[ ! -x "$BIN" ]]; then
   "$ROOT/build.sh" --release "$ENGINE"
 fi
 
-exec python3 "$ROOT/tools/match.py" \
-  --a "$BIN" \
-  --b stockfish \
-  --games "$GAMES" \
-  --a-movetime "$MOVETIME" \
-  --b-depth "$SF_DEPTH" \
-  ${EXTRA[@]+"${EXTRA[@]}"}
+if [[ -n "$TC" ]]; then
+  exec python3 "$ROOT/tools/match.py" \
+    --a "$BIN" \
+    --b stockfish \
+    --games "$GAMES" \
+    --a-tc "$TC" \
+    --b-tc "$TC" \
+    ${EXTRA[@]+"${EXTRA[@]}"}
+else
+  exec python3 "$ROOT/tools/match.py" \
+    --a "$BIN" \
+    --b stockfish \
+    --games "$GAMES" \
+    --a-movetime "$MOVETIME" \
+    --b-depth "$SF_DEPTH" \
+    ${EXTRA[@]+"${EXTRA[@]}"}
+fi
