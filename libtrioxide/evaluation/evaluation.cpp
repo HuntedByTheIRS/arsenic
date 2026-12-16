@@ -302,6 +302,65 @@ Score pawn_structure_score(const position::Position& position, Color color,
   return total;
 }
 
+Score pawn_island_score(const position::Position& position, Color color,
+                        const Parameters& parameters, int phase) noexcept {
+  const Score penalty = blend(parameters.pawn_island_penalty, phase);
+  if (penalty == 0) {
+    return 0;
+  }
+  const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+  int islands = 0;
+  bool previous = false;
+  for (int file = 0; file < 8; ++file) {
+    const bool present = (pawns & bitboard::file_bb(file)) != 0;
+    if (present && !previous) {
+      ++islands;
+    }
+    previous = present;
+  }
+  if (islands <= 1) {
+    return 0;
+  }
+  return -penalty * static_cast<Score>(islands - 1);
+}
+
+Score hanging_piece_score(const position::Position& position, Color color,
+                          const Parameters& parameters, int phase) noexcept {
+  Score penalties[5] = {};
+  bool any = false;
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    penalties[index] = blend(parameters.hanging_piece_penalty[index], phase);
+    if (penalties[index] != 0) {
+      any = true;
+    }
+  }
+  if (!any) {
+    return 0;
+  }
+  const Color enemy = types::opposite(color);
+  Score total = 0;
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    if (penalties[index] == 0) {
+      continue;
+    }
+    const auto type = static_cast<PieceType>(index);
+    Bitboard pieces = position.pieces(color, type);
+    while (pieces != 0) {
+      const Square square = bitboard::pop_lsb(pieces);
+      if (attack::attackers_to(position, square, enemy) == 0) {
+        continue;
+      }
+      if (attack::attackers_to(position, square, color) != 0) {
+        continue;
+      }
+      total -= penalties[index];
+    }
+  }
+  return total;
+}
+
 Score rook_placement_score(const position::Position& position, Color color,
                            const Parameters& parameters, int phase) noexcept {
   const Score open = blend(parameters.rook_open_file_bonus, phase);
@@ -689,6 +748,24 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
+  const Score front_pawn = blend(parameters.king_front_pawn_bonus, phase);
+  if (front_pawn != 0) {
+    const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    const int direction = color == Color::White ? 1 : -1;
+    const int file = types::file_of(king);
+    const int king_rank = types::rank_of(king);
+    for (int step = 1; step <= 2; ++step) {
+      const int rank = king_rank + direction * step;
+      if (rank < 0 || rank > 7) {
+        continue;
+      }
+      if ((pawns & bitboard::square_bb(types::make_square(file, rank))) != 0) {
+        total += front_pawn;
+        break;
+      }
+    }
+  }
+
   const Score open_file = blend(parameters.king_open_file_penalty, phase);
   if (open_file != 0) {
     const Bitboard pawns = position.pieces(color, PieceType::Pawn);
@@ -762,6 +839,7 @@ Score score_for_color(const position::Position& position, Color color,
     total += blend(parameters.bishop_pair_bonus, phase);
   }
   total += pawn_structure_score(position, color, parameters, phase);
+  total += pawn_island_score(position, color, parameters, phase);
   total += mobility_score(position, color, parameters, phase);
   total += king_safety_score(position, color, parameters, phase);
   total += rook_placement_score(position, color, parameters, phase);
@@ -771,6 +849,7 @@ Score score_for_color(const position::Position& position, Color color,
   total += central_pawn_score(position, color, parameters, phase);
   total += pawn_storm_score(position, color, parameters, phase);
   total += pawn_threat_score(position, color, parameters, phase);
+  total += hanging_piece_score(position, color, parameters, phase);
   total += connected_pawn_score(position, color, parameters, phase);
   total += rook_behind_passed_pawn_score(position, color, parameters, phase);
   return total;
@@ -791,7 +870,12 @@ types::Score evaluate(const position::Position& position,
   const Score difference = white - black;
   const Score relative = position.side_to_move() == Color::White ? difference
                                                                  : -difference;
-  return relative + parameters.tempo_bonus;
+  Score score = relative + parameters.tempo_bonus +
+                blend(parameters.tapered_tempo_bonus, phase);
+  if (parameters.eval_scale_permille != 0) {
+    score = score * parameters.eval_scale_permille / 1000;
+  }
+  return score;
 }
 
 types::Score evaluate(const position::Position& position) noexcept {

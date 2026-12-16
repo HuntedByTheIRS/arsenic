@@ -369,6 +369,57 @@ int main() {
   check(score_of("4k3/8/8/8/8/8/8/4K3 b - - 0 1", tempo) == 10,
         "black receives tempo bonus");
 
+  evaluation::Parameters island;
+  island.pawn_island_penalty = {10, 10};
+  check(score_of("4k3/8/8/8/8/8/PP2P1P1/4K3 w - - 0 1", island) == -20,
+        "extra pawn islands take a penalty");
+  check(score_of("4k3/8/8/8/8/8/PP6/4K3 w - - 0 1", island) == 0,
+        "one pawn island gets no penalty");
+  check(score_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1", island) == 0,
+        "no pawns get no island penalty");
+  check(score_of("4k3/8/8/8/8/8/pp2p1p1/4K3 b - - 0 1", island) == -20,
+        "black pawn islands are symmetric");
+
+  evaluation::Parameters hanging;
+  hanging.hanging_piece_penalty[static_cast<int>(PieceType::Knight)] = {15,
+                                                                        15};
+  check(score_of("4k3/8/8/8/4r3/8/4N3/K7 w - - 0 1", hanging) == -15,
+        "undefended piece attacked by an enemy piece takes a penalty");
+  check(score_of("4k3/8/8/8/4r3/8/4N3/K3R3 w - - 0 1", hanging) == 0,
+        "defended piece gets no hanging penalty");
+  check(score_of("4k3/8/8/8/8/8/4N3/K7 w - - 0 1", hanging) == 0,
+        "unattacked piece gets no hanging penalty");
+  check(score_of("k7/4n3/8/4R3/8/8/8/4K3 b - - 0 1", hanging) == -15,
+        "black hanging piece is symmetric");
+
+  evaluation::Parameters front_pawn;
+  front_pawn.king_front_pawn_bonus = {10, 10};
+  check(score_of("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", front_pawn) == 10,
+        "pawn directly in front of the king scores");
+  check(score_of("4k3/8/8/8/8/8/3P4/4K3 w - - 0 1", front_pawn) == 0,
+        "pawn on a neighboring file gets no front bonus");
+  check(score_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1", front_pawn) == 0,
+        "no pawn in front of the king gets no bonus");
+  check(score_of("4k3/4p3/8/8/8/8/8/4K3 b - - 0 1", front_pawn) == 10,
+        "black front pawn is symmetric");
+
+  evaluation::Parameters tapered_tempo;
+  tapered_tempo.tapered_tempo_bonus = {0, 20};
+  check(score_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1", tapered_tempo) == 20,
+        "tapered tempo adds its endgame value");
+  check(score_of("4k3/8/8/8/8/8/8/4K3 b - - 0 1", tapered_tempo) == 20,
+        "tapered tempo goes to the side to move");
+  check(score_of(fen::kStartFen, tapered_tempo) == 0,
+        "tapered tempo uses the middlegame value");
+
+  evaluation::Parameters scaled = material;
+  scaled.eval_scale_permille = 2000;
+  check(score_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", scaled) == 18,
+        "eval scale permille scales the score");
+  scaled.eval_scale_permille = 0;
+  check(score_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", scaled) == 9,
+        "zero eval scale leaves the score unchanged");
+
   check(score_of("4k3/2p2ppp/8/3n4/8/5N2/PPP2PPP/4K3 w - - 0 1", defaults) ==
             score_of("4k3/ppp2ppp/5n2/8/3N4/8/2P2PPP/4K3 b - - 0 1", defaults),
         "evaluation is symmetric under color swap");

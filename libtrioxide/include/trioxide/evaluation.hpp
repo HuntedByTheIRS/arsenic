@@ -89,6 +89,23 @@ struct Parameters {
 
   // Penalty per own passed pawn whose advance square holds an enemy piece.
   TaperedValue passed_pawn_blockade_penalty{};
+
+  // Penalty per own non-pawn piece attacked by an enemy piece and not
+  // defended by an own piece, indexed by the attacked piece type. Pawns and
+  // kings are ignored.
+  std::array<TaperedValue, 6> hanging_piece_penalty{};
+
+  // Penalty per additional pawn island beyond the first.
+  TaperedValue pawn_island_penalty{};
+
+  // Bonus per own pawn directly in front of the king within two ranks.
+  TaperedValue king_front_pawn_bonus{};
+
+  // Tempo bonus blended by game phase, added to the side to move.
+  TaperedValue tapered_tempo_bonus{};
+
+  // Scales the final side-to-move score by this value over 1000 when nonzero.
+  types::Score eval_scale_permille{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
