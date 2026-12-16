@@ -99,6 +99,8 @@ build syntax-check: phony libtrioxide-syntax-check engines-syntax-check
 default all
 EOF
 
+ninja -C "$BUILD_DIR" -f build.ninja -t compdb cxx > "$BUILD_DIR/compile_commands.json"
+
 ninja_targets=()
 if [[ $check_only -eq 1 ]]; then
   ninja_targets+=("syntax-check")
