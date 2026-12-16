@@ -153,6 +153,22 @@ int main() {
     check(replies[3] == "0000", "checkmate gives 0000");
   }
 
+  std::istringstream search_script(
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go depth 2\n"
+      "position startpos\n"
+      "go nodes 50\n"
+      "quit\n");
+  std::ostringstream search_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, search_script, search_output);
+  const std::string search_text = search_output.str();
+  check(contains(search_text, "info depth 1 score mate 1"), "reports mate info");
+  check(contains(search_text, "bestmove a1a8"), "prints mating bestmove");
+  const auto limited_moves = bestmoves(search_text);
+  check(limited_moves.size() == 2 && start.has_value() &&
+            is_legal_in(*start, limited_moves[1]),
+        "go nodes returns a legal bestmove");
+
   std::istringstream recovery(
       "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1\n"
       "position startpos moves e2e5\n"

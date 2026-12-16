@@ -1,12 +1,15 @@
 #include "trioxide/uci.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/movegen.hpp"
 #include "trioxide/position.hpp"
+#include "trioxide/search.hpp"
 #include "trioxide/types.hpp"
 #include "trioxide/util.hpp"
 
@@ -111,13 +114,56 @@ bool setup_position(const std::vector<std::string_view>& fields,
   return true;
 }
 
-void print_bestmove(const position::Position& position, std::ostream& output) {
-  const auto moves = movegen::generate_legal(position);
-  if (moves.empty()) {
+search::Limits parse_limits(const std::vector<std::string_view>& fields) {
+  search::Limits limits;
+  std::size_t index = 1;
+  while (index < fields.size()) {
+    if (fields[index] == "depth" && index + 1 < fields.size()) {
+      std::uint32_t depth = 0;
+      if (util::parse_unsigned(fields[index + 1], 1, depth)) {
+        limits.max_depth = static_cast<types::Depth>(depth);
+      }
+      index += 2;
+    } else if (fields[index] == "nodes" && index + 1 < fields.size()) {
+      std::uint32_t nodes = 0;
+      if (util::parse_unsigned(fields[index + 1], 1, nodes)) {
+        limits.max_nodes = nodes;
+      }
+      index += 2;
+    } else {
+      ++index;
+    }
+  }
+  return limits;
+}
+
+std::string score_text(types::Score score) {
+  if (score > search::kMateScore - 1000) {
+    const int moves = (search::kMateScore - score + 1) / 2;
+    return "score mate " + std::to_string(moves);
+  }
+  if (score < -search::kMateScore + 1000) {
+    const int moves = (search::kMateScore + score + 1) / 2;
+    return "score mate -" + std::to_string(moves);
+  }
+  return "score cp " + std::to_string(score);
+}
+
+void run_search(const position::Position& position,
+                const std::vector<std::string_view>& fields,
+                std::ostream& output) {
+  const auto result = search::search(
+      position, parse_limits(fields), evaluation::evaluate,
+      [&output](const search::Info& info) {
+        output << "info depth " << info.depth << ' ' << score_text(info.score)
+               << " nodes " << info.nodes << " pv "
+               << move_to_uci(info.best_move) << std::endl;
+      });
+  if (result.best_move.is_null()) {
     output << "bestmove 0000" << std::endl;
     return;
   }
-  output << "bestmove " << move_to_uci(moves.front()) << std::endl;
+  output << "bestmove " << move_to_uci(result.best_move) << std::endl;
 }
 
 }  // namespace
@@ -189,7 +235,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output) {
     } else if (command == "position") {
       setup_position(fields, position);
     } else if (command == "go") {
-      print_bestmove(position, output);
+      run_search(position, fields, output);
     } else if (command == "stop") {
       continue;
     } else if (command == "quit") {
