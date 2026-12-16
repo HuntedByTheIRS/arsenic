@@ -1,0 +1,25 @@
+#pragma once
+
+#include <cstdint>
+
+namespace trioxide::time {
+
+struct Clock {
+  std::int64_t remaining_ms = 0;
+  std::int64_t increment_ms = 0;
+  int moves_to_go = 0;
+  std::int64_t move_time_ms = 0;
+};
+
+struct Values {
+  int default_moves = 30;
+  int increment_percent = 75;
+  std::int64_t safety_margin_ms = 50;
+};
+
+constexpr Values kDefaultValues{};
+
+std::int64_t allocate(const Clock& clock,
+                      const Values& values = kDefaultValues) noexcept;
+
+}  // namespace trioxide::time
