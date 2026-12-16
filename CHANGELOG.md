@@ -2,7 +2,15 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.4)
+## Unreleased (0.1.5)
+
+### Added
+
+- Material evaluation in `evaluation.hpp` and `evaluation/evaluation.cpp` with `evaluate` scoring from the side to move perspective, with tests (`5736914`).
+- Iterative deepening alpha-beta search with quiescence in `search.hpp` and `search/search.cpp`, with depth and node limits, mate scoring, and tests for mate detection, captures, stalemate, node limits, and info callbacks (`14d91f8`).
+- `go` runs the search and prints `info depth` lines with score and node counts, supporting `go depth N` and `go nodes N` (`7cc6667`).
+
+## 0.1.4
 
 ### Added
 
