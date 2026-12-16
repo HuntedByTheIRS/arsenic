@@ -166,7 +166,7 @@ constexpr std::array<std::uint8_t, 64> make_shifts(
 }
 
 template <std::size_t Size>
-std::array<Bitboard, Size> make_sliding_table(
+constexpr std::array<Bitboard, Size> make_sliding_table(
     const std::array<Bitboard, 64>& masks,
     const std::array<Bitboard, 64>& magics,
     const std::array<std::uint8_t, 64>& shifts,
@@ -260,28 +260,68 @@ constexpr std::array<std::uint32_t, 65> kBishopOffsets =
 constexpr std::uint32_t kRookTableSize = kRookOffsets[64];
 constexpr std::uint32_t kBishopTableSize = kBishopOffsets[64];
 
-// Built once during static initialization and immutable afterwards, so
-// lookups need no synchronization.
-const std::array<Bitboard, kRookTableSize> kRookTable =
+constexpr std::array<Bitboard, kRookTableSize> kRookTable =
     make_sliding_table<kRookTableSize>(kRookMasks, kRookMagics, kRookShifts,
                                       kRookOffsets, kRookDeltas);
-const std::array<Bitboard, kBishopTableSize> kBishopTable =
+constexpr std::array<Bitboard, kBishopTableSize> kBishopTable =
     make_sliding_table<kBishopTableSize>(kBishopMasks, kBishopMagics,
                                         kBishopShifts, kBishopOffsets,
                                         kBishopDeltas);
 
+struct SliderEntry {
+  Bitboard mask;
+  Bitboard magic;
+  const Bitboard* table;
+  std::uint8_t shift;
+};
+
 template <std::size_t Size>
-Bitboard lookup_sliding(Square square, Bitboard occupied,
-                        const std::array<Bitboard, 64>& masks,
-                        const std::array<Bitboard, 64>& magics,
-                        const std::array<std::uint8_t, 64>& shifts,
-                        const std::array<std::uint32_t, 65>& offsets,
-                        const std::array<Bitboard, Size>& table) noexcept {
-  const auto index = static_cast<std::size_t>(square);
-  const Bitboard relevant = occupied & masks[index];
+constexpr std::array<SliderEntry, 64> make_slider_entries(
+    const std::array<Bitboard, 64>& masks,
+    const std::array<Bitboard, 64>& magics,
+    const std::array<std::uint8_t, 64>& shifts,
+    const std::array<std::uint32_t, 65>& offsets,
+    const std::array<Bitboard, Size>& table) noexcept {
+  std::array<SliderEntry, 64> entries{};
+  for (std::size_t i = 0; i < 64; ++i) {
+    entries[i] = SliderEntry{masks[i], magics[i],
+                             table.data() + offsets[i], shifts[i]};
+  }
+  return entries;
+}
+
+constexpr std::array<SliderEntry, 64> kRookEntries =
+    make_slider_entries(kRookMasks, kRookMagics, kRookShifts, kRookOffsets,
+                        kRookTable);
+constexpr std::array<SliderEntry, 64> kBishopEntries =
+    make_slider_entries(kBishopMasks, kBishopMagics, kBishopShifts,
+                        kBishopOffsets, kBishopTable);
+
+inline Bitboard rook_sliding(Square square, Bitboard occupied) noexcept {
+  const SliderEntry& entry = kRookEntries[static_cast<std::size_t>(square)];
   const auto slot = static_cast<std::size_t>(
-      (relevant * magics[index]) >> shifts[index]);
-  return table[static_cast<std::size_t>(offsets[index]) + slot];
+      ((occupied & entry.mask) * entry.magic) >> entry.shift);
+  return entry.table[slot];
+}
+
+inline Bitboard bishop_sliding(Square square, Bitboard occupied) noexcept {
+  const SliderEntry& entry = kBishopEntries[static_cast<std::size_t>(square)];
+  const auto slot = static_cast<std::size_t>(
+      ((occupied & entry.mask) * entry.magic) >> entry.shift);
+  return entry.table[slot];
+}
+
+inline Bitboard pawn_table(Color color, Square square) noexcept {
+  return kPawnAttacks[static_cast<std::size_t>(color)][
+      static_cast<std::size_t>(square)];
+}
+
+inline Bitboard knight_table(Square square) noexcept {
+  return kKnightAttacks[static_cast<std::size_t>(square)];
+}
+
+inline Bitboard king_table(Square square) noexcept {
+  return kKingAttacks[static_cast<std::size_t>(square)];
 }
 
 }  // namespace
@@ -290,62 +330,63 @@ Bitboard pawn_attacks(Color color, Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  const std::size_t color_index = color == Color::White ? 0 : 1;
-  return kPawnAttacks[color_index][static_cast<std::size_t>(square)];
+  return pawn_table(color, square);
 }
 
 Bitboard knight_attacks(Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return kKnightAttacks[static_cast<std::size_t>(square)];
+  return knight_table(square);
 }
 
 Bitboard king_attacks(Square square) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return kKingAttacks[static_cast<std::size_t>(square)];
+  return king_table(square);
 }
 
 Bitboard bishop_attacks(Square square, Bitboard occupied) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return lookup_sliding(square, occupied, kBishopMasks, kBishopMagics,
-                        kBishopShifts, kBishopOffsets, kBishopTable);
+  return bishop_sliding(square, occupied);
 }
 
 Bitboard rook_attacks(Square square, Bitboard occupied) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return lookup_sliding(square, occupied, kRookMasks, kRookMagics, kRookShifts,
-                        kRookOffsets, kRookTable);
+  return rook_sliding(square, occupied);
 }
 
 Bitboard queen_attacks(Square square, Bitboard occupied) noexcept {
   if (square == Square::None) {
     return 0;
   }
-  return bishop_attacks(square, occupied) | rook_attacks(square, occupied);
+  return bishop_sliding(square, occupied) | rook_sliding(square, occupied);
 }
 
 Bitboard attacks_from(PieceType type, Color color, Square square,
                       Bitboard occupied) noexcept {
+  if (square == Square::None) {
+    return 0;
+  }
   switch (type) {
     case PieceType::Pawn:
-      return pawn_attacks(color, square);
+      return pawn_table(color, square);
     case PieceType::Knight:
-      return knight_attacks(square);
+      return knight_table(square);
     case PieceType::Bishop:
-      return bishop_attacks(square, occupied);
+      return bishop_sliding(square, occupied);
     case PieceType::Rook:
-      return rook_attacks(square, occupied);
+      return rook_sliding(square, occupied);
     case PieceType::Queen:
-      return queen_attacks(square, occupied);
+      return bishop_sliding(square, occupied) |
+             rook_sliding(square, occupied);
     case PieceType::King:
-      return king_attacks(square);
+      return king_table(square);
     case PieceType::None:
       return 0;
   }
@@ -359,16 +400,15 @@ Bitboard attackers_to(const position::Position& position, Square square,
   }
   Bitboard attackers = 0;
   const Bitboard occupied = position.occupancy();
-  attackers |= pawn_attacks(opposite(by), square) &
+  const Bitboard queen = position.pieces(by, PieceType::Queen);
+  attackers |= pawn_table(opposite(by), square) &
                position.pieces(by, PieceType::Pawn);
-  attackers |= knight_attacks(square) & position.pieces(by, PieceType::Knight);
-  attackers |= king_attacks(square) & position.pieces(by, PieceType::King);
-  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) |
-                            position.pieces(by, PieceType::Queen);
-  attackers |= bishop_attacks(square, occupied) & diagonal;
-  const Bitboard straight = position.pieces(by, PieceType::Rook) |
-                            position.pieces(by, PieceType::Queen);
-  attackers |= rook_attacks(square, occupied) & straight;
+  attackers |= knight_table(square) & position.pieces(by, PieceType::Knight);
+  attackers |= king_table(square) & position.pieces(by, PieceType::King);
+  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) | queen;
+  attackers |= bishop_sliding(square, occupied) & diagonal;
+  const Bitboard straight = position.pieces(by, PieceType::Rook) | queen;
+  attackers |= rook_sliding(square, occupied) & straight;
   return attackers;
 }
 
@@ -377,25 +417,24 @@ bool is_attacked(const position::Position& position, Square square,
   if (square == Square::None) {
     return false;
   }
-  if ((pawn_attacks(opposite(by), square) &
+  if ((pawn_table(opposite(by), square) &
        position.pieces(by, PieceType::Pawn)) != 0) {
     return true;
   }
-  if ((knight_attacks(square) & position.pieces(by, PieceType::Knight)) != 0) {
+  if ((knight_table(square) & position.pieces(by, PieceType::Knight)) != 0) {
     return true;
   }
-  if ((king_attacks(square) & position.pieces(by, PieceType::King)) != 0) {
+  if ((king_table(square) & position.pieces(by, PieceType::King)) != 0) {
     return true;
   }
   const Bitboard occupied = position.occupancy();
-  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) |
-                            position.pieces(by, PieceType::Queen);
-  if ((bishop_attacks(square, occupied) & diagonal) != 0) {
+  const Bitboard queen = position.pieces(by, PieceType::Queen);
+  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) | queen;
+  if ((bishop_sliding(square, occupied) & diagonal) != 0) {
     return true;
   }
-  const Bitboard straight = position.pieces(by, PieceType::Rook) |
-                            position.pieces(by, PieceType::Queen);
-  return (rook_attacks(square, occupied) & straight) != 0;
+  const Bitboard straight = position.pieces(by, PieceType::Rook) | queen;
+  return (rook_sliding(square, occupied) & straight) != 0;
 }
 
 bool is_in_check(const position::Position& position, Color color) noexcept {
