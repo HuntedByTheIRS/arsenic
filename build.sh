@@ -65,7 +65,7 @@ feature_flags="$base_feature_flags"
 export ROOT BUILD_DIR MODE CXX EXTRA_CXXFLAGS EXTRA_LDFLAGS
 
 refresh_flags() {
-  CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags -DTRIOXIDE_VERSION=\\\\\\\"$VERSION\\\\\\\" $EXTRA_CXXFLAGS"
+  CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags -DTRIOXIDE_VERSION=\\\"$VERSION\\\" $EXTRA_CXXFLAGS"
   LDFLAGS="$feature_flags $EXTRA_LDFLAGS"
   export CXXFLAGS LDFLAGS
 }
