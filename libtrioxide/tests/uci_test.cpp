@@ -391,6 +391,29 @@ int main() {
             is_legal_in(*start, options_moves[0]),
         "malformed setoption and unknown commands are ignored safely");
 
+  std::istringstream mate_script(
+      "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
+      "go mate 1\n"
+      "position fen 8/8/8/8/3Q4/k7/8/1K6 w - - 0 1\n"
+      "go mate 2\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream mate_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, mate_script, mate_output);
+  const std::string mate_text = mate_output.str();
+  check(contains(mate_text, "info depth 1 score mate 1"),
+        "go mate 1 finds mate in one");
+  check(contains(mate_text, "bestmove a1a8"),
+        "go mate 1 returns the mating move");
+  check(contains(mate_text, "info depth 3 score mate 2"),
+        "go mate 2 finds mate in two at depth three");
+  const auto mate_moves = bestmoves(mate_text);
+  const auto mate2_position =
+      trioxide::fen::parse_fen("8/8/8/8/3Q4/k7/8/1K6 w - - 0 1");
+  check(mate_moves.size() == 2 && mate2_position.has_value() &&
+            is_legal_in(*mate2_position, mate_moves[1]),
+        "go mate 2 returns a legal move");
+
   std::istringstream searchmoves_script(
       "position startpos\n"
       "go depth 1 searchmoves e2e4\n"

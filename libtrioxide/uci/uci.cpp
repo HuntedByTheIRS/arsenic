@@ -184,6 +184,17 @@ GoLimits parse_go(const std::vector<std::string_view>& fields,
         result.has_depth = true;
       }
       index += 2;
+    } else if (field == "mate" && index + 1 < fields.size()) {
+      std::uint32_t moves = 0;
+      if (util::parse_unsigned(fields[index + 1], 1, moves)) {
+        std::uint64_t depth = 2ULL * moves - 1ULL;
+        if (depth > static_cast<std::uint64_t>(kInfiniteDepth)) {
+          depth = static_cast<std::uint64_t>(kInfiniteDepth);
+        }
+        result.search.max_depth = static_cast<types::Depth>(depth);
+        result.has_depth = true;
+      }
+      index += 2;
     } else if (field == "nodes" && index + 1 < fields.size()) {
       std::uint32_t nodes = 0;
       if (util::parse_unsigned(fields[index + 1], 1, nodes)) {
