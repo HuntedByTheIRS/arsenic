@@ -51,6 +51,12 @@ Parameters make_parameters() noexcept {
   scale_tapered(parameters.knight_outpost_bonus, 1, 4);
   scale_tapered(parameters.king_attack_stack_bonus, 1, 4);
   scale_tapered(parameters.passed_pawn_king_bonus, 1, 4);
+  parameters.tempo_bonus = 10;
+  // A/B matches at fixed depth favored tempo and rook-behind-passed-pawn for
+  // Ratsbane too; the other new terms were left off.
+  parameters.pawn_threat_penalty = {};
+  parameters.connected_pawn_bonus = {};
+  parameters.king_open_file_penalty = {};
   return parameters;
 }
 

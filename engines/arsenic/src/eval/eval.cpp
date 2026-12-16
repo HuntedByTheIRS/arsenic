@@ -49,6 +49,12 @@ Parameters make_parameters() noexcept {
   // Long games scored better without the seventh-rank bonus, so Arsenic leaves
   // it off and rewards open files instead.
   parameters.rook_seventh_rank_bonus = {};
+  parameters.tempo_bonus = 12;
+  // A/B matches at fixed depth favored the tempo bonus and rook-behind-passed-pawn
+  // term; the other new terms were left off for Arsenic.
+  parameters.pawn_threat_penalty = {};
+  parameters.connected_pawn_bonus = {};
+  parameters.king_open_file_penalty = {};
   return parameters;
 }
 
