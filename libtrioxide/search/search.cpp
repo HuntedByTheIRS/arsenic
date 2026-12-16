@@ -38,6 +38,8 @@ constexpr int kFutilityMaxDepth = 4;
 constexpr int kFutilityMargin = 100;
 constexpr int kLateMoveMargin = 50;
 constexpr int kLateMoveMaxDepth = 4;
+constexpr int kProbCutDepth = 5;
+constexpr int kProbCutMargin = 185;
 constexpr int kLmrScale = 30;
 constexpr int kLmrMaxDepth = 64;
 constexpr int kLmrMaxMove = 64;
@@ -942,6 +944,41 @@ class Searcher {
 
     order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
     auto& ordered = scored_buffers_[ply];
+
+    if (!in_check && !pv_node && depth >= kProbCutDepth &&
+        beta > -kMateBound && beta < kMateBound) {
+      const Score prob_beta = beta + kProbCutMargin;
+      const Score static_eval = ensure_static_eval();
+      for (const ScoredMove& item : ordered) {
+        const move::Move move = item.move;
+        if (!move.is_capture() && !move.is_promotion()) {
+          continue;
+        }
+        if (evaluate_exchange(position, move) < prob_beta - static_eval) {
+          continue;
+        }
+        position::Position next = position;
+        next.apply_move(move);
+        move_stack_[static_cast<std::size_t>(ply)] = move;
+        Score score =
+            -quiescence(next, -prob_beta, -prob_beta + 1, ply + 1);
+        if (stopped_) {
+          return 0;
+        }
+        if (score >= prob_beta) {
+          score = -negamax(next, depth - 4, -prob_beta, -prob_beta + 1,
+                           ply + 1, true);
+          if (stopped_) {
+            return 0;
+          }
+        }
+        if (score >= prob_beta) {
+          tt::store(key, depth - 3, score_to_tt(score, ply),
+                    tt::Bound::Lower, move);
+          return score;
+        }
+      }
+    }
 
     const bool futility_allowed =
         !in_check && !pv_node && depth >= 3 && depth <= kFutilityMaxDepth;
