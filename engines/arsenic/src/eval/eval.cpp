@@ -39,13 +39,12 @@ Parameters make_parameters() noexcept {
   for (auto& weight : parameters.mobility) {
     scale_tapered(weight, 5, 4);
   }
-  // Pawn-safe mobility matched the raw mobility weights in 1200-game A/B
-  // samples and scored better than raw mobility; central pawn space adds a
-  // small further gain.
+  // Pawn-safe mobility with the same scaled weights scored better than raw
+  // mobility on both random and standard opening sets; a lighter pawn shield
+  // bonus helped as well.
   parameters.safe_mobility = parameters.mobility;
   parameters.mobility = {};
-  parameters.central_pawn_bonus = {20, 10};
-  scale_tapered(parameters.pawn_shield_bonus, 3, 2);
+  scale_tapered(parameters.pawn_shield_bonus, 5, 4);
   for (auto& weight : parameters.king_attack_weight) {
     scale_tapered(weight, 5, 4);
   }
