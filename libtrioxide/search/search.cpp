@@ -213,6 +213,12 @@ class Searcher {
 
 }  // namespace
 
+void set_hash_size(std::size_t megabytes) noexcept { (void)megabytes; }
+
+void clear_tables() noexcept {}
+
+std::uint64_t hashfull_permille() noexcept { return 0; }
+
 Result search(const position::Position& position, const Limits& limits,
               EvalFunction eval, const InfoCallback& info) {
   const auto legal = movegen::generate_legal(position);

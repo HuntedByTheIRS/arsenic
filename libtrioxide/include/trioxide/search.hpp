@@ -1,8 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 #include "trioxide/evaluation.hpp"
 #include "trioxide/move.hpp"
@@ -27,21 +29,32 @@ struct Limits {
 
 struct Info {
   types::Depth depth = 0;
+  types::Depth seldepth = 0;
   types::Score score = 0;
   std::uint64_t nodes = 0;
   std::uint64_t nps = 0;
+  std::uint64_t hashfull = 0;
   move::Move best_move;
+  std::vector<move::Move> pv;
 };
 
 struct Result {
   move::Move best_move;
   types::Score score = 0;
   types::Depth depth = 0;
+  types::Depth seldepth = 0;
   std::uint64_t nodes = 0;
   std::uint64_t nps = 0;
+  std::vector<move::Move> pv;
 };
 
 using InfoCallback = std::function<void(const Info&)>;
+
+// Hash table controls. Sizes are in megabytes; hashfull_permille reports the
+// current occupancy as a number from 0 to 1000.
+void set_hash_size(std::size_t megabytes) noexcept;
+void clear_tables() noexcept;
+std::uint64_t hashfull_permille() noexcept;
 
 Result search(const position::Position& position, const Limits& limits = {},
               EvalFunction eval = evaluation::evaluate,
