@@ -44,6 +44,8 @@ constexpr int kLateMoveMargin = 50;
 constexpr int kLateMoveMaxDepth = 4;
 constexpr int kProbCutDepth = 5;
 constexpr int kProbCutMargin = 185;
+constexpr int kSingularDepth = 5;
+constexpr int kSingularMargin = 2;
 constexpr int kLmrScale = 30;
 constexpr int kLmrMaxDepth = 64;
 constexpr int kLmrMaxMove = 64;
@@ -1227,7 +1229,53 @@ class Searcher {
     Score best_score = -kInfinity;
     move::Move best_move = move::Move::none();
     const Depth extension = in_check ? 1 : 0;
-    const Depth base_child_depth = depth - 1 + extension;
+
+    bool tt_move_singular = false;
+    if (!skip_singular_ && !in_check && depth >= kSingularDepth &&
+        entry.found && !tt_move.is_null() &&
+        entry.depth >= depth - 3 && entry.bound != tt::Bound::Upper &&
+        entry.score > -kMateBound && entry.score < kMateBound &&
+        legal_contains(moves, tt_move)) {
+      const Score tt_score = score_from_tt(entry.score, ply);
+      const Score singular_beta =
+          tt_score - static_cast<Score>(kSingularMargin * depth);
+      const Depth singular_depth = (depth - 1) / 2;
+      if (singular_depth >= 1) {
+        bool singular = true;
+        skip_singular_ = true;
+        init_picker(position, moves, tt_move, ply);
+        while (true) {
+          move::Move candidate;
+          int candidate_score = 0;
+          if (!next_picker_move(ply, candidate, candidate_score)) {
+            break;
+          }
+          if (candidate == tt_move) {
+            continue;
+          }
+          position::Position next = position;
+          next.apply_move(candidate);
+          move_stack_[static_cast<std::size_t>(ply)] = candidate;
+          const Score value =
+              -negamax(next, singular_depth - 1, -singular_beta,
+                       -singular_beta + 1, ply + 1, true);
+          if (stopped_) {
+            singular = false;
+            break;
+          }
+          if (value >= singular_beta) {
+            singular = false;
+            break;
+          }
+        }
+        skip_singular_ = false;
+        if (stopped_) {
+          return 0;
+        }
+        tt_move_singular = singular;
+      }
+    }
+
     init_picker(position, moves, tt_move, ply);
     for (int move_index = 0;; ++move_index) {
       move::Move move;
@@ -1239,6 +1287,9 @@ class Searcher {
         return 0;
       }
       const bool quiet = !move.is_capture() && !move.is_promotion();
+      const Depth base_child_depth =
+          depth - 1 + extension +
+          ((tt_move_singular && move == tt_move) ? 1 : 0);
 
       const int lmp_base = 4 + depth * depth;
       const int lmp_limit = improving ? (lmp_base * 3) / 2 : lmp_base;
@@ -1341,6 +1392,7 @@ class Searcher {
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
   bool stopped_ = false;
+  bool skip_singular_ = false;
   Depth seldepth_ = 0;
   std::array<std::array<move::Move, 2>, static_cast<std::size_t>(kMaxPly)>
       killers_{};
