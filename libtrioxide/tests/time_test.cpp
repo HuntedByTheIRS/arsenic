@@ -131,7 +131,7 @@ int main() {
     clock.remaining_ms = 3000;
     const Budget budget = allocate_budget(clock);
     check(budget.soft_ms == 100, "budget soft target matches allocate");
-    check(budget.hard_ms == 400, "budget hard cap scales from soft target");
+    check(budget.hard_ms == 200, "budget hard cap scales from soft target");
     check(budget.hard_ms > budget.soft_ms,
           "clock budget has room to extend unstable positions");
   }
@@ -142,7 +142,7 @@ int main() {
     clock.increment_ms = 100;
     const Budget budget = allocate_budget(clock);
     check(budget.soft_ms == 175, "budget includes increment in soft target");
-    check(budget.hard_ms == 700, "budget hard cap scales with increment");
+    check(budget.hard_ms == 350, "budget hard cap scales with increment");
   }
   {
     Clock clock;
@@ -187,7 +187,7 @@ int main() {
     const Budget budget = allocate_budget(clock, values);
     check(budget.soft_ms == 174,
           "budget soft target subtracts move overhead");
-    check(budget.hard_ms == 696,
+    check(budget.hard_ms == 348,
           "budget hard cap keeps the overhead margin");
   }
 

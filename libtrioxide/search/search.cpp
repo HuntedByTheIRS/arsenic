@@ -56,9 +56,11 @@ constexpr int kLosingCaptureScore = -kHistoryLimit;
 constexpr int kLosingCaptureLimit = 500000;
 constexpr int kKillerScore = 300000;
 constexpr int kCounterMoveScore = 280000;
-constexpr int kSoftScoreChangeLimit = 25;
-constexpr int kSoftBestSharePermille = 500;
-constexpr int kSoftStableIterations = 2;
+constexpr int kSoftMinFactorPermille = 600;
+constexpr int kSoftMaxFactorPermille = 1500;
+constexpr int kSoftNearScoreChange = 10;
+constexpr int kSoftMidScoreChange = 25;
+constexpr int kSoftWideScoreChange = 60;
 
 struct ScoredMove {
   move::Move move;
@@ -355,6 +357,46 @@ int lmr_reduction(Depth depth, int move_number) noexcept {
   return static_cast<int>(
       kLmrTable[static_cast<std::size_t>(clamped_depth)]
                [static_cast<std::size_t>(clamped_move)]);
+}
+
+int soft_time_factor_permille(int stable_iterations, bool have_previous,
+                              Score score, Score previous_score,
+                              int best_share) noexcept {
+  int stability = 1150;
+  if (stable_iterations >= 2) {
+    stability = 850;
+  } else if (stable_iterations == 1) {
+    stability = 950;
+  }
+  int score_factor = 1100;
+  if (have_previous) {
+    if (score > -kMateBound && score < kMateBound) {
+      const int delta = std::abs(score - previous_score);
+      if (delta <= kSoftNearScoreChange) {
+        score_factor = 900;
+      } else if (delta <= kSoftMidScoreChange) {
+        score_factor = 1000;
+      } else if (delta >= kSoftWideScoreChange) {
+        score_factor = 1250;
+      } else {
+        score_factor =
+            1000 + (delta - kSoftMidScoreChange) * 250 /
+                       (kSoftWideScoreChange - kSoftMidScoreChange);
+      }
+    } else {
+      score_factor = 1000;
+    }
+  }
+  int node_factor = 1150;
+  if (best_share >= 700) {
+    node_factor = 850;
+  } else if (best_share >= 500) {
+    node_factor = 950;
+  } else if (best_share >= 300) {
+    node_factor = 1050;
+  }
+  const int factor = stability * score_factor * node_factor / 1000000;
+  return std::clamp(factor, kSoftMinFactorPermille, kSoftMaxFactorPermille);
 }
 
 class Searcher {
@@ -1542,12 +1584,11 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     } else {
       stable_iterations = 0;
     }
-    const bool best_stable = stable_iterations >= kSoftStableIterations;
-    const bool score_stable =
-        have_previous && score > -kMateBound && score < kMateBound &&
-        std::abs(score - previous_score) <= kSoftScoreChangeLimit;
-    const bool root_concentrated =
-        searcher.root_best_share_permille() >= kSoftBestSharePermille;
+    const int soft_factor = soft_time_factor_permille(
+        stable_iterations, have_previous, score, previous_score,
+        searcher.root_best_share_permille());
+    const std::uint64_t soft_limit =
+        limits.soft_time_ms * static_cast<std::uint64_t>(soft_factor) / 1000;
     if (report_info && info) {
       Info entry;
       entry.depth = depth;
@@ -1571,8 +1612,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
       break;
     }
     if (!searcher.is_pondering() && limits.soft_time_ms > 0 &&
-        searcher.elapsed_ms() >= limits.soft_time_ms && best_stable &&
-        score_stable && root_concentrated) {
+        searcher.elapsed_ms() >= soft_limit) {
       break;
     }
   }

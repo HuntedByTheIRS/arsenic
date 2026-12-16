@@ -4,7 +4,7 @@ namespace trioxide::time {
 
 namespace {
 
-constexpr std::int64_t kHardTimeFactor = 4;
+constexpr std::int64_t kHardTimeFactor = 2;
 
 std::int64_t move_overhead(const Values& values) noexcept {
   return values.move_overhead_ms > 0 ? values.move_overhead_ms : 0;
@@ -73,6 +73,8 @@ Budget allocate_budget(const Clock& clock, const Values& values) noexcept {
     remaining = 1;
   }
   const std::int64_t cap = safe_clock_cap(remaining, values);
+  // Unstable positions can run to twice the soft target, but never past the
+  // time left after overhead and the safety margin.
   std::int64_t hard = soft;
   if (soft <= cap / kHardTimeFactor) {
     hard = soft * kHardTimeFactor;
