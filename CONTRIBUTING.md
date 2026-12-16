@@ -89,6 +89,7 @@ If a shell builder exceeds 300 lines, split the shell plumbing (flag parsing, sh
 - Commit changes often, one logical change per commit.
 - A series of commits does not have to compile at every step. Only the last commit in the chain must compile, unless it has a good reason not to.
 - Write plain commit messages: say what changed and why. The writing rules in AGENTS.md apply.
+- Record user-visible changes in `CHANGELOG.md`.
 
 ## Submitting changes
 

@@ -64,6 +64,7 @@ These rules come from the Humanizer skill and apply to READMEs, docs, comments, 
 
 - Commit changes often, one logical change per commit.
 - A series of commits does not have to compile at every step. Only the last commit in the chain must compile, unless it has a good reason not to.
+- Update `CHANGELOG.md` with user-visible changes, including the commit hash once known.
 - Do not push or rewrite history unless asked.
 
 ## Scope

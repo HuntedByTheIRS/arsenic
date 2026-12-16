@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
+
+## Unreleased (0.1.0)
+
+### Added
+
+- Ninja build system driven by `build.sh` and component `sub-build.sh` scripts, with debug and release modes, sanitizers, native CPU tuning, single-engine targets, syntax checks, tests, and clean (`e6eacc6`).
+- Job count subsystem in `buildstd/jobs.sh` for `-jN` and `--jobs=N` (`557a042`).
+- Generated `compile_commands.json` for clangd (`480d67a`).
+- Core types in `libtrioxide/include/trioxide/types.hpp` and bitboard mask and square helpers in `bitboard.hpp`, with `bitboard_test` (`2cc7f5c`).
+- Bitboard membership and scan operations: `test`, `set`, `clear`, `toggle`, `empty`, `pop_msb`, `more_than_one`, `is_single` (`2290bf7`).
+- Engine include directories and stub binaries for Arsenic and Ratsbane (`e6eacc6`).
+- Project version variable at the top of `build.sh`, passed to C++ as `TRIOXIDE_VERSION` and shown at the top of the README (`5970118`).
+- Component READMEs for libtrioxide, the engines, Arsenic, and Ratsbane (`c10c1cb`).
+- Contributor docs: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `STYLEGUIDE.md`, `AGENTS.md`, and `ROADMAP.md` (`abd49b0`, `ed01b6c`, `5ac55da`, `dfb1e03`).
+- Initial public repository with license and build scaffold (`e6eacc6`).
+
+### Changed
+
+- Default build mode is debug; release requires `--release`.
+- Style guide gained rules and examples for functions, structs and classes, enums, and namespaces (`ed01b6c`).
+- AGENTS.md carries the Humanizer writing rules and commit guidelines.
+- `libtrioxide/README.md` lists the current bitboard operations (`11ba0c0`).
