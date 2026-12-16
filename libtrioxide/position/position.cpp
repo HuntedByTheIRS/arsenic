@@ -1,6 +1,17 @@
 #include "trioxide/position.hpp"
 
-namespace trioxide {
+namespace trioxide::position {
+
+using types::Bitboard;
+using types::CastlingRight;
+using types::Color;
+using types::Piece;
+using types::PieceType;
+using types::Square;
+using types::color_of;
+using types::type_of;
+using bitboard::lsb;
+using bitboard::square_bb;
 
 Color Position::side_to_move() const noexcept {
   return side_to_move_;
@@ -103,4 +114,4 @@ void Position::set_fullmove_number(std::uint32_t number) noexcept {
   fullmove_number_ = number;
 }
 
-}  // namespace trioxide
+}  // namespace trioxide::position

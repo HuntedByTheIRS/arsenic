@@ -17,7 +17,9 @@ void check(bool cond, std::string_view what) {
 }  // namespace
 
 int main() {
-  using namespace trioxide;
+  using namespace trioxide::types;
+  using namespace trioxide::position;
+  using namespace trioxide::bitboard;
 
   static_assert(make_piece(Color::White, PieceType::King) == Piece::WhiteKing);
   static_assert(make_piece(Color::Black, PieceType::Pawn) == Piece::BlackPawn);

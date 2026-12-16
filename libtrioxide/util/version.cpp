@@ -1,6 +1,6 @@
 #include "trioxide/version.hpp"
 
-namespace trioxide {
+namespace trioxide::util {
 
 std::string_view version() noexcept {
   return kVersion;
@@ -10,4 +10,4 @@ std::string_view name() noexcept {
   return kName;
 }
 
-}  // namespace trioxide
+}  // namespace trioxide::util

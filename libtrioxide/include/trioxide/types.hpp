@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace trioxide {
+namespace trioxide::types {
 
 using Bitboard = std::uint64_t;
 using Key      = std::uint64_t;
@@ -114,4 +114,4 @@ constexpr bool has_castling(CastlingRight rights, CastlingRight right) noexcept 
   return (static_cast<std::uint8_t>(rights) & static_cast<std::uint8_t>(right)) != 0;
 }
 
-}  // namespace trioxide
+}  // namespace trioxide::types

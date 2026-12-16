@@ -5,7 +5,10 @@
 
 #include "trioxide/types.hpp"
 
-namespace trioxide {
+namespace trioxide::bitboard {
+
+using types::Bitboard;
+using types::Square;
 
 inline constexpr Bitboard kFileA = 0x0101010101010101ULL;
 inline constexpr Bitboard kFileH = kFileA << 7;
@@ -83,4 +86,4 @@ constexpr bool is_single(Bitboard bb) noexcept {
   return std::has_single_bit(bb);
 }
 
-}  // namespace trioxide
+}  // namespace trioxide::bitboard

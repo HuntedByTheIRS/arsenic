@@ -1,12 +1,27 @@
 #include "trioxide/fen.hpp"
 
-#include <charconv>
 #include <cstdint>
 #include <string>
-#include <system_error>
-#include <vector>
+#include <string_view>
 
-namespace trioxide {
+#include "trioxide/util.hpp"
+
+namespace trioxide::fen {
+
+using types::CastlingRight;
+using types::Color;
+using types::Piece;
+using types::PieceType;
+using types::Square;
+using types::file_of;
+using types::has_castling;
+using types::make_square;
+using types::rank_of;
+using bitboard::popcount;
+using position::Position;
+using util::parse_unsigned;
+using util::split_fields;
+
 namespace {
 
 constexpr std::string_view kPieceLetters = "PNBRQKpnbrqk";
@@ -24,43 +39,6 @@ Piece piece_from_char(char c) noexcept {
     return Piece::None;
   }
   return static_cast<Piece>(index + 1);
-}
-
-std::vector<std::string_view> split_fields(std::string_view text) {
-  std::vector<std::string_view> fields;
-  std::size_t i = 0;
-  while (i < text.size()) {
-    while (i < text.size() && text[i] == ' ') {
-      ++i;
-    }
-    if (i >= text.size()) {
-      break;
-    }
-    const std::size_t start = i;
-    while (i < text.size() && text[i] != ' ') {
-      ++i;
-    }
-    fields.push_back(text.substr(start, i - start));
-  }
-  return fields;
-}
-
-bool parse_unsigned(std::string_view text, std::uint32_t minimum, std::uint32_t& value) {
-  if (text.empty()) {
-    return false;
-  }
-  for (const char c : text) {
-    if (c < '0' || c > '9') {
-      return false;
-    }
-  }
-  std::uint32_t parsed = 0;
-  const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed < minimum) {
-    return false;
-  }
-  value = parsed;
-  return true;
 }
 
 Square parse_square(std::string_view text) noexcept {
@@ -106,8 +84,8 @@ bool parse_castling(std::string_view field, CastlingRight& rights) {
 
 }  // namespace
 
-std::optional<Position> parse_fen(std::string_view fen) {
-  const auto fields = split_fields(fen);
+std::optional<Position> parse_fen(std::string_view text) {
+  const auto fields = split_fields(text);
   if (fields.size() < 4 || fields.size() > 6) {
     return std::nullopt;
   }
@@ -250,4 +228,4 @@ std::string to_fen(const Position& position) {
   return fen;
 }
 
-}  // namespace trioxide
+}  // namespace trioxide::fen

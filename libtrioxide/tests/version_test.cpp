@@ -3,7 +3,7 @@
 #include "trioxide/version.hpp"
 
 int main() {
-  if (trioxide::name() != "libtrioxide" || trioxide::version().empty()) {
+  if (trioxide::util::name() != "libtrioxide" || trioxide::util::version().empty()) {
     std::cerr << "version_test failed\n";
     return 1;
   }

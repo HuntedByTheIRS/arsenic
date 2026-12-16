@@ -17,7 +17,8 @@ void check(bool cond, std::string_view what) {
 }  // namespace
 
 int main() {
-  using namespace trioxide;
+  using namespace trioxide::types;
+  using namespace trioxide::bitboard;
 
   static_assert(static_cast<int>(Square::A1) == 0);
   static_assert(static_cast<int>(Square::H1) == 7);

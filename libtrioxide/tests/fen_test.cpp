@@ -17,13 +17,16 @@ void check(bool cond, std::string_view what) {
 }
 
 void check_invalid(std::string_view fen, std::string_view what) {
-  check(!trioxide::parse_fen(fen).has_value(), what);
+  check(!trioxide::fen::parse_fen(fen).has_value(), what);
 }
 
 }  // namespace
 
 int main() {
-  using namespace trioxide;
+  using namespace trioxide::types;
+  using namespace trioxide::position;
+  using namespace trioxide::bitboard;
+  using namespace trioxide::fen;
 
   const auto start = parse_fen(kStartFen);
   check(start.has_value(), "parse start FEN");
