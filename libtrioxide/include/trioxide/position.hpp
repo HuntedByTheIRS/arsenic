@@ -13,19 +13,43 @@ class Position {
  public:
   Position() = default;
 
-  types::Color side_to_move() const noexcept;
-  types::CastlingRight castling_rights() const noexcept;
-  types::Square ep_square() const noexcept;
-  std::uint32_t halfmove_clock() const noexcept;
-  std::uint32_t fullmove_number() const noexcept;
-  types::Key key() const noexcept;
+  types::Color side_to_move() const noexcept { return side_to_move_; }
+  types::CastlingRight castling_rights() const noexcept {
+    return castling_rights_;
+  }
+  types::Square ep_square() const noexcept { return ep_square_; }
+  std::uint32_t halfmove_clock() const noexcept { return halfmove_clock_; }
+  std::uint32_t fullmove_number() const noexcept { return fullmove_number_; }
+  types::Key key() const noexcept { return key_; }
 
-  types::Bitboard pieces(types::Color color, types::PieceType type) const noexcept;
-  types::Bitboard occupancy(types::Color color) const noexcept;
-  types::Bitboard occupancy() const noexcept;
-  types::Piece piece_on(types::Square square) const noexcept;
-  bool is_empty(types::Square square) const noexcept;
-  types::Square king_square(types::Color color) const noexcept;
+  types::Bitboard pieces(types::Color color,
+                         types::PieceType type) const noexcept {
+    if (type == types::PieceType::None) {
+      return 0;
+    }
+    return pieces_[static_cast<unsigned>(color)][static_cast<unsigned>(type)];
+  }
+
+  types::Bitboard occupancy(types::Color color) const noexcept {
+    return occupied_[static_cast<unsigned>(color)];
+  }
+
+  types::Bitboard occupancy() const noexcept {
+    return occupied_[0] | occupied_[1];
+  }
+
+  types::Piece piece_on(types::Square square) const noexcept {
+    const auto index = static_cast<unsigned>(square);
+    return index < 64 ? board_[index] : types::Piece::None;
+  }
+
+  bool is_empty(types::Square square) const noexcept {
+    return piece_on(square) == types::Piece::None;
+  }
+
+  types::Square king_square(types::Color color) const noexcept {
+    return bitboard::lsb(pieces(color, types::PieceType::King));
+  }
 
   void put_piece(types::Square square, types::Piece piece) noexcept;
   void clear_square(types::Square square) noexcept;

@@ -17,65 +17,12 @@ using types::make_square;
 using types::opposite;
 using types::rank_of;
 using types::type_of;
-using bitboard::lsb;
 using bitboard::square_bb;
 using move::Move;
 using zobrist::castling_key;
 using zobrist::ep_key;
 using zobrist::piece_key;
 using zobrist::side_key;
-
-Color Position::side_to_move() const noexcept {
-  return side_to_move_;
-}
-
-CastlingRight Position::castling_rights() const noexcept {
-  return castling_rights_;
-}
-
-Square Position::ep_square() const noexcept {
-  return ep_square_;
-}
-
-std::uint32_t Position::halfmove_clock() const noexcept {
-  return halfmove_clock_;
-}
-
-std::uint32_t Position::fullmove_number() const noexcept {
-  return fullmove_number_;
-}
-
-types::Key Position::key() const noexcept {
-  return key_;
-}
-
-Bitboard Position::pieces(Color color, PieceType type) const noexcept {
-  if (type == PieceType::None) {
-    return 0;
-  }
-  return pieces_[static_cast<int>(color)][static_cast<int>(type)];
-}
-
-Bitboard Position::occupancy(Color color) const noexcept {
-  return occupied_[static_cast<int>(color)];
-}
-
-Bitboard Position::occupancy() const noexcept {
-  return occupied_[0] | occupied_[1];
-}
-
-Piece Position::piece_on(Square square) const noexcept {
-  const auto index = static_cast<unsigned>(square);
-  return index < 64 ? board_[index] : Piece::None;
-}
-
-bool Position::is_empty(Square square) const noexcept {
-  return piece_on(square) == Piece::None;
-}
-
-Square Position::king_square(Color color) const noexcept {
-  return lsb(pieces(color, PieceType::King));
-}
 
 void Position::put_piece(Square square, Piece piece) noexcept {
   if (static_cast<unsigned>(square) >= 64) {
