@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Smoke tests for the tools/ match harness and opening generator.
+"""Smoke tests for the tools/ match harness, opening tools, fastchess wrapper,
+and SPSA tuner.
 
 Runs with the standard library only:
 
   python3 tools/test_tools.py
 
 The match tests use a small fake UCI engine written to a temporary directory.
+The fastchess tests use a fake fastchess executable and the SPSA driver tests
+use a deterministic mock evaluator.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -27,6 +31,7 @@ sys.path.insert(0, str(TOOLS))
 import fastchess_ab  # noqa: E402
 import match  # noqa: E402
 import openings_to_epd  # noqa: E402
+import spsa  # noqa: E402
 
 
 FAKE_ENGINE_SOURCE = r'''#!/usr/bin/env python3
@@ -653,6 +658,486 @@ class ToolsSmokeTests(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("option must be NAME=VALUE", proc.stderr)
+
+    def test_spsa_math(self) -> None:
+        self.assertEqual(
+            spsa.schedules(1, a=1.0, c=1.0, alpha=0.5, gamma=0.5, A=0.0),
+            (1.0, 1.0),
+        )
+        a_k, c_k = spsa.schedules(
+            2, a=1.0, c=1.0, alpha=1.0, gamma=1.0, A=1.0
+        )
+        self.assertAlmostEqual(a_k, 1.0 / 3.0)
+        self.assertAlmostEqual(c_k, 0.5)
+        with self.assertRaises(ValueError):
+            spsa.schedules(0)
+        with self.assertRaises(ValueError):
+            spsa.schedules(1, a=0.0)
+        with self.assertRaises(ValueError):
+            spsa.schedules(1, c=0.0)
+        with self.assertRaises(ValueError):
+            spsa.schedules(1, alpha=-1.0)
+
+        rng_one = random.Random(12)
+        rng_two = random.Random(12)
+        deltas_one = spsa.sample_deltas(8, rng_one)
+        deltas_two = spsa.sample_deltas(8, rng_two)
+        self.assertEqual(deltas_one, deltas_two)
+        self.assertEqual(len(deltas_one), 8)
+        self.assertTrue(all(delta in (-1, 1) for delta in deltas_one))
+        with self.assertRaises(ValueError):
+            spsa.sample_deltas(0, rng_one)
+
+        plus, minus = spsa.propose_points(
+            [10.0, 2.0],
+            [1, -1],
+            2.0,
+            [5.0, 5.0],
+            [0.0, 0.0],
+            [20.0, 100.0],
+        )
+        self.assertEqual(plus, [20.0, 0.0])
+        self.assertEqual(minus, [0.0, 12.0])
+        with self.assertRaises(ValueError):
+            spsa.propose_points([1.0], [2], 1.0, [1.0], [0.0], [10.0])
+
+        gradient = spsa.estimate_gradient(0.6, 0.4, [1, -1], 0.5)
+        self.assertAlmostEqual(gradient[0], 0.2)
+        self.assertAlmostEqual(gradient[1], -0.2)
+        with self.assertRaises(ValueError):
+            spsa.estimate_gradient(0.5, 0.5, [1], 0.0)
+
+        updated = spsa.update_parameters(
+            [10.0, 10.0],
+            [0.1, -0.1],
+            2.0,
+            [5.0, 5.0],
+            [0.0, 0.0],
+            [100.0, 100.0],
+        )
+        self.assertAlmostEqual(updated[0], 11.0)
+        self.assertAlmostEqual(updated[1], 9.0)
+        masked = spsa.update_parameters(
+            [10.0, 10.0],
+            [0.1, -0.1],
+            2.0,
+            [5.0, 5.0],
+            [0.0, 0.0],
+            [100.0, 100.0],
+            active=[False, True],
+        )
+        self.assertAlmostEqual(masked[0], 10.0)
+        self.assertAlmostEqual(masked[1], 9.0)
+        clamped = spsa.update_parameters(
+            [9.9],
+            [1.0],
+            2.0,
+            [5.0],
+            [0.0],
+            [10.0],
+        )
+        self.assertEqual(clamped, [10.0])
+
+        parameters = [spsa.Parameter("X", 0, 10, 100, 5)]
+        settings = spsa.SpsaSettings(
+            a=1.0, c=1.0, alpha=0.0, gamma=0.0, A=0.0, iterations=1, seed=1
+        )
+        theta, details = spsa.spsa_iteration(
+            [10.0], [1], 0.6, 0.4, 1, parameters, settings
+        )
+        self.assertAlmostEqual(theta[0], 10.5)
+        self.assertAlmostEqual(details["gradient"]["X"], 0.1)
+        self.assertEqual(details["a_k"], 1.0)
+        self.assertEqual(details["c_k"], 1.0)
+
+        theta = [0.0]
+        rng = random.Random(5)
+        objective = lambda point: 1.0 / (1.0 + abs(point[0] - 10.0) / 10.0)
+        start_score = objective(theta)
+        for iteration in range(1, 51):
+            a_k, c_k = spsa.schedules(
+                iteration, a=20.0, c=1.0, alpha=0.602, gamma=0.101
+            )
+            deltas = spsa.sample_deltas(1, rng)
+            plus, minus = spsa.propose_points(
+                theta, deltas, c_k, [1.0], [-100.0], [100.0]
+            )
+            gradient = spsa.estimate_gradient(
+                objective(plus), objective(minus), deltas, c_k
+            )
+            theta = spsa.update_parameters(
+                theta, gradient, a_k, [1.0], [-100.0], [100.0]
+            )
+        self.assertGreater(theta[0], 5.0)
+        self.assertGreater(objective(theta), start_score)
+
+    def test_spsa_config_parsing(self) -> None:
+        parameters = spsa.parse_parameters(
+            [
+                {
+                    "name": "Move Overhead",
+                    "min": 0,
+                    "current": 30,
+                    "max": 200,
+                    "step": 5,
+                }
+            ]
+        )
+        self.assertEqual(
+            parameters, [spsa.Parameter("Move Overhead", 0, 30, 200, 5)]
+        )
+        settings = spsa.parse_settings(
+            {
+                "parameters": [],
+                "spsa": {
+                    "iterations": 4,
+                    "seed": 9,
+                    "a": 1.5,
+                    "c": 0.5,
+                    "alpha": 0.6,
+                    "gamma": 0.1,
+                    "A": 2.0,
+                },
+            }
+        )
+        self.assertEqual(settings.iterations, 4)
+        self.assertEqual(settings.seed, 9)
+        self.assertEqual(settings.a, 1.5)
+        self.assertEqual(settings.c, 0.5)
+        self.assertEqual(settings.A, 2.0)
+        defaults = spsa.parse_settings([])
+        self.assertEqual(defaults.iterations, spsa.DEFAULT_ITERATIONS)
+        self.assertEqual(defaults.seed, spsa.DEFAULT_SEED)
+
+        bad_cases = [
+            [],
+            {"parameters": []},
+            {"parameters": [{"name": "X", "min": 0, "current": 1, "max": 2}]},
+            {"parameters": [{"name": "X", "min": 5, "current": 5,
+                             "max": 5, "step": 1}]},
+            {"parameters": [{"name": "X", "min": 0, "current": 11,
+                             "max": 10, "step": 1}]},
+            {"parameters": [{"name": "X", "min": 0, "current": 5,
+                             "max": 10, "step": 0}]},
+            {"parameters": [{"name": "X", "min": 0, "current": 5,
+                             "max": 10, "step": 1},
+                            {"name": "x", "min": 0, "current": 5,
+                             "max": 10, "step": 1}]},
+            {"parameters": [{"name": "X", "min": 0, "current": 5.5,
+                             "max": 10, "step": 1}]},
+            {"parameters": [{"name": "X", "min": True, "current": 1,
+                             "max": 10, "step": 1}]},
+        ]
+        for data in bad_cases:
+            with self.assertRaises(spsa.ConfigError):
+                spsa.parse_parameters(data)
+        for data in (
+            {"spsa": {"iterations": 0}},
+            {"spsa": {"seed": -1}},
+            {"spsa": {"a": 0}},
+            {"spsa": {"bogus": 1}},
+        ):
+            with self.assertRaises(spsa.ConfigError):
+                spsa.parse_settings(data)
+
+        config_path = self.temp / "tuner_config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "parameters": [
+                        {"name": "Hash", "min": 1, "current": 16,
+                         "max": 64, "step": 8}
+                    ],
+                    "spsa": {"iterations": 2},
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded, loaded_settings = spsa.load_config(str(config_path))
+        self.assertEqual(loaded[0].name, "Hash")
+        self.assertEqual(loaded_settings.iterations, 2)
+
+        malformed = self.temp / "malformed.json"
+        malformed.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(spsa.ConfigError):
+            spsa.load_config(str(malformed))
+        with self.assertRaises(spsa.ConfigError):
+            spsa.load_config(str(self.temp / "missing_config.json"))
+
+    def test_spsa_driver_with_mock_evaluator(self) -> None:
+        parameters = [
+            spsa.Parameter("A", 0, 20, 100, 10),
+            spsa.Parameter("B", 0, 10, 50, 5),
+        ]
+        target = {"A": 60, "B": 30}
+        calls: list[dict[str, int]] = []
+
+        def evaluator(options: dict[str, int]) -> dict:
+            calls.append(dict(options))
+            self.assertIn(options["A"], range(0, 101))
+            self.assertIn(options["B"], range(0, 51))
+            distance = abs(options["A"] - target["A"]) + abs(options["B"] - target["B"])
+            score = 1.0 - distance / 200.0
+            return {
+                "score": score,
+                "games": 2,
+                "wins": 1,
+                "losses": 0,
+                "draws": 1,
+            }
+
+        settings = spsa.SpsaSettings(
+            a=2.0, c=1.0, alpha=0.602, gamma=0.101, A=0.0,
+            iterations=5, seed=4,
+        )
+        logs: list[str] = []
+        result = spsa.run_spsa(parameters, evaluator, settings, log=logs.append)
+        self.assertEqual(result["iterations"], 5)
+        self.assertEqual(result["evaluations"], len(calls))
+        self.assertLessEqual(result["evaluations"], 1 + 2 * 5)
+        self.assertEqual(len(result["history"]), 1 + 5 * 3)
+        self.assertEqual(len(logs), 1 + 5)
+        kinds = [entry["kind"] for entry in result["history"]]
+        self.assertEqual(kinds.count("initial"), 1)
+        self.assertEqual(kinds.count("plus"), 5)
+        self.assertEqual(kinds.count("minus"), 5)
+        self.assertEqual(kinds.count("update"), 5)
+        scored = [
+            entry for entry in result["history"]
+            if entry["kind"] in ("initial", "plus", "minus")
+        ]
+        max_entry = max(scored, key=lambda entry: entry["score"])
+        self.assertEqual(result["best_score"], max_entry["score"])
+        self.assertEqual(result["best_parameters"], max_entry["parameters"])
+        self.assertGreaterEqual(result["best_score"], result["initial_score"])
+        self.assertEqual(result["initial_parameters"], {"A": 20, "B": 10})
+        for name, value in result["best_parameters"].items():
+            parameter = next(p for p in parameters if p.name == name)
+            self.assertIsInstance(value, int)
+            self.assertGreaterEqual(value, parameter.minimum)
+            self.assertLessEqual(value, parameter.maximum)
+        self.assertEqual(result["best_stats"]["games"], 2)
+        self.assertEqual(result["spsa"]["a"], 2.0)
+
+        calls.clear()
+        repeated = spsa.run_spsa(parameters, evaluator, settings)
+        self.assertEqual(repeated, result)
+
+        bad_parameters = [spsa.Parameter("X", 0, 5, 10, 1)]
+        with self.assertRaises(ValueError):
+            spsa.run_spsa(
+                bad_parameters,
+                lambda options: {"score": 1.5},
+                spsa.SpsaSettings(iterations=1),
+            )
+
+    def test_spsa_parse_match_output(self) -> None:
+        text = "\n".join(
+            [
+                "game 1: A (W) vs B (B) | italian | 1-0 A wins (checkmate)",
+                "Match: A (depth 1) vs B (depth 1)",
+                "Games: 10 (A white on odd games)",
+                "A wins: 4, draws: 2, B wins: 4",
+                "Score (A): 5/10 (50.0%)",
+                "Elo difference (A - B, 400 scale): +0.0",
+                "Total time: 1.2s",
+            ]
+        )
+        parsed = spsa.parse_match_output(text)
+        self.assertEqual(parsed["games"], 10)
+        self.assertEqual(parsed["wins"], 4)
+        self.assertEqual(parsed["losses"], 4)
+        self.assertEqual(parsed["draws"], 2)
+        self.assertEqual(parsed["score"], 0.5)
+        self.assertEqual(parsed["elo"], 0.0)
+        with self.assertRaises(spsa.ConfigError):
+            spsa.parse_match_output("no score here")
+
+    def test_spsa_cli_with_fake_fastchess(self) -> None:
+        config_path = self.temp / "spsa_cli_config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "parameters": [
+                        {"name": "Move Overhead", "min": 0, "current": 30,
+                         "max": 200, "step": 5},
+                        {"name": "Hash", "min": 1, "current": 16,
+                         "max": 64, "step": 8},
+                    ],
+                    "spsa": {"iterations": 1, "seed": 2},
+                }
+            ),
+            encoding="utf-8",
+        )
+        openings = self.temp / "spsa_openings.txt"
+        openings.write_text("e2e4 e7e5\nd2d4 d7d5\n", encoding="utf-8")
+        log_path = self.temp / "spsa_fc_log.json"
+        if log_path.exists():
+            log_path.unlink()
+        output = self.temp / "spsa_best.json"
+        proc = self.run_tool(
+            "spsa.py",
+            [
+                "--config", str(config_path),
+                "--engine", str(self.fake_engine),
+                "--baseline", str(self.fake_engine),
+                "--runner", "fastchess",
+                "--fastchess", str(self.fake_fastchess),
+                "--rounds", "1",
+                "--depth", "1",
+                "--concurrency", "1",
+                "--match-seed", "4",
+                "--seed", "2",
+                "--iterations", "1",
+                "--openings", str(openings),
+                "--output", str(output),
+                "--quiet",
+            ],
+            env={"FAKE_FC_LOG": str(log_path)},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Best score:", proc.stdout)
+        self.assertIn("Wrote best parameters", proc.stdout)
+        self.assertTrue(output.exists())
+        result = json.loads(output.read_text())
+        self.assertEqual(result["best_parameters"], {"Move Overhead": 30, "Hash": 16})
+        self.assertAlmostEqual(result["best_score"], 0.75)
+        self.assertEqual(result["iterations"], 1)
+        self.assertEqual(result["evaluations"], 3)
+        self.assertEqual(len(result["history"]), 4)
+        self.assertEqual(result["best_stats"]["games"], 4)
+        self.assertEqual(result["best_stats"]["wins"], 3)
+        self.assertEqual(result["best_stats"]["losses"], 1)
+
+        entry = json.loads(log_path.read_text())
+        args = entry["argv"]
+        self.assertIn("name=fake_engine.py-candidate", args)
+        self.assertIn("name=fake_engine.py-baseline", args)
+        move_overhead_options = [
+            token for token in args if token.startswith("option.Move Overhead=")
+        ]
+        hash_options = [token for token in args if token.startswith("option.Hash=")]
+        self.assertIn("option.Move Overhead=30", move_overhead_options)
+        self.assertIn("option.Hash=16", hash_options)
+        self.assertTrue(
+            any(token in ("option.Move Overhead=25", "option.Move Overhead=35")
+                for token in move_overhead_options)
+        )
+        self.assertTrue(
+            any(token in ("option.Hash=8", "option.Hash=24")
+                for token in hash_options)
+        )
+        self.assertTrue(entry["openings_exists"])
+        self.assertEqual(len(entry["openings_text"].splitlines()), 2)
+        self.assertFalse(Path(entry["openings_path"]).exists())
+
+        if log_path.exists():
+            log_path.unlink()
+        stdout_run = self.run_tool(
+            "spsa.py",
+            [
+                "--config", str(config_path),
+                "--engine", str(self.fake_engine),
+                "--runner", "fastchess",
+                "--fastchess", str(self.fake_fastchess),
+                "--rounds", "1",
+                "--depth", "1",
+                "--concurrency", "1",
+                "--match-seed", "4",
+                "--seed", "2",
+                "--iterations", "1",
+                "--openings", str(openings),
+                "--quiet",
+            ],
+            env={"FAKE_FC_LOG": str(log_path)},
+        )
+        self.assertEqual(stdout_run.returncode, 0, stdout_run.stderr)
+        printed = json.loads(stdout_run.stdout)
+        self.assertEqual(printed["best_parameters"], {"Move Overhead": 30, "Hash": 16})
+
+    def test_spsa_cli_errors(self) -> None:
+        bad_config = self.temp / "spsa_bad_config.json"
+        bad_config.write_text(
+            json.dumps(
+                {
+                    "parameters": [
+                        {"name": "Move Overhead", "min": 100, "current": 30,
+                         "max": 10, "step": 5}
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = self.run_tool(
+            "spsa.py",
+            ["--config", str(bad_config), "--engine", str(self.fake_engine)],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error:", proc.stderr)
+        self.assertIn("min must be less than max", proc.stderr)
+
+        malformed = self.temp / "spsa_malformed.json"
+        malformed.write_text("{oops", encoding="utf-8")
+        proc = self.run_tool(
+            "spsa.py",
+            ["--config", str(malformed), "--engine", str(self.fake_engine)],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("invalid JSON", proc.stderr)
+
+        config_path = self.temp / "spsa_error_config.json"
+        config_path.write_text(
+            json.dumps(
+                {
+                    "parameters": [
+                        {"name": "Move Overhead", "min": 0, "current": 30,
+                         "max": 200, "step": 5}
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = self.run_tool(
+            "spsa.py",
+            [
+                "--config", str(config_path),
+                "--engine", str(self.fake_engine),
+                "--runner", "fastchess",
+                "--fastchess", str(self.fake_fastchess),
+                "--candidate-option", "Move Overhead=10",
+                "--iterations", "1",
+            ],
+            env={"FAKE_FC_LOG": str(self.temp / "spsa_error_log.json")},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("conflicts with a tuned parameter", proc.stderr)
+
+        proc = self.run_tool(
+            "spsa.py",
+            [
+                "--config", str(config_path),
+                "--engine", str(self.fake_engine),
+                "--runner", "fastchess",
+                "--fastchess", str(self.temp / "missing_fc"),
+                "--iterations", "1",
+            ],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("error:", proc.stderr)
+        self.assertIn("fastchess", proc.stderr)
+
+        proc = self.run_tool(
+            "spsa.py",
+            [
+                "--config", str(config_path),
+                "--engine", str(self.fake_engine),
+                "--runner", "match",
+                "--openings", str(self.temp / "missing_openings.txt"),
+                "--iterations", "1",
+            ],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("opening file not found", proc.stderr)
 
     def test_parallel_sprt_self_play_continues(self) -> None:
         proc = self.run_tool(

@@ -156,12 +156,59 @@ fastchess is missing or exits non-zero, the wrapper exits non-zero with an
 `error:` message. Set `FASTCHESS` or pass `--fastchess PATH` when fastchess is
 not in PATH or `/usr/sbin`.
 
+## SPSA tuner
+
+`tools/spsa.py` tunes UCI spin options with bounded SPSA. The JSON config lists
+each option with `name`, `min`, `current`, `max`, and `step`; an optional
+`spsa` object holds `iterations`, `seed`, `a`, `c`, `alpha`, `gamma`, and `A`.
+A bare list of parameter objects is also accepted. `step` sets the base
+perturbation and update unit for that option. The perturbation schedule is
+`c_k = c / k^gamma` and the update schedule is `a_k = a / (A + k)^alpha` for
+1-based iteration `k`, with values clamped to `min` and `max` and rounded to
+integers before they reach the engine.
+
+```json
+{
+  "parameters": [
+    {"name": "Move Overhead", "min": 0, "current": 30, "max": 200, "step": 5},
+    {"name": "Hash", "min": 1, "current": 16, "max": 64, "step": 8}
+  ],
+  "spsa": {"iterations": 10, "seed": 1}
+}
+```
+
+```bash
+tools/spsa.py --config tuner.json --engine build/arsenic/arsenic \
+  --baseline build/arsenic/arsenic --runner fastchess --rounds 10
+tools/spsa.py --config tuner.json --engine build/arsenic/arsenic \
+  --runner match --depth 5 --rounds 4 --iterations 5 --output best.json
+```
+
+`--runner fastchess` is the default and uses the same command builder and EPD
+conversion as `tools/fastchess_ab.py`. `--runner match` runs `tools/match.py`
+with `--games` set to twice `--rounds` and the same seed, options, and opening
+file. Each iteration runs two matches against the fixed baseline, one for the
+plus perturbation and one for the minus perturbation, after one initial
+evaluation of `current`. When the baseline resolves to the same executable as
+the candidate, the baseline keeps the initial `current` values fixed; with a
+different baseline executable, pass any fixed options through
+`--baseline-option`. `--candidate-option` sets fixed candidate options and
+cannot duplicate a tuned parameter name.
+
+Progress lines go to standard error unless `--quiet` is set. The result JSON is
+written to `--output FILE` or printed to standard output. It contains
+`best_parameters`, `best_score`, `best_stats`, `initial_parameters`,
+`initial_score`, `final_parameters`, `iterations`, `evaluations`, `seed`,
+`spsa`, and a `history` of evaluated points and updates. The best parameter set
+is the highest scoring point actually evaluated.
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,
 the committed random suite, the EPD converter, SPRT decisions, parallel SPRT
 early stopping and engine cleanup, the fastchess command builder, parser, and
-fake-runner path, and the normal match path without `--sprt`.
+fake-runner path, SPSA math, config validation, the mock-runner driver, and the
+SPSA CLI with a fake fastchess, plus the normal match path without `--sprt`.
 
 ```bash
 python3 tools/test_tools.py
