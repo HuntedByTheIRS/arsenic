@@ -125,6 +125,7 @@ struct GoLimits {
   bool has_depth = false;
   bool has_nodes = false;
   bool infinite = false;
+  bool ponder = false;
 };
 
 constexpr types::Depth kInfiniteDepth = 128;
@@ -176,6 +177,9 @@ GoLimits parse_go(const std::vector<std::string_view>& fields,
     } else if (field == "infinite") {
       result.infinite = true;
       ++index;
+    } else if (field == "ponder") {
+      result.ponder = true;
+      ++index;
     } else {
       ++index;
     }
@@ -206,10 +210,14 @@ using EmitFunction = std::function<void(std::string_view)>;
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
                 const EmitFunction& emit, search::EvalFunction eval,
-                const std::atomic<bool>& stop_requested) {
+                const std::atomic<bool>& stop_requested,
+                const std::atomic<bool>& ponderhit_requested) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
   limits.stop_flag = &stop_requested;
+  if (params.ponder) {
+    limits.ponderhit_flag = &ponderhit_requested;
+  }
   const std::int64_t time_ms = time::allocate(params.clock);
   if (params.infinite) {
     limits.max_depth = kInfiniteDepth;
@@ -224,7 +232,8 @@ void run_search(const position::Position& position,
       [&emit](const search::Info& info) {
         std::string line = "info depth " + std::to_string(info.depth) + ' ' +
                            score_text(info.score) + " nodes " +
-                           std::to_string(info.nodes) + " pv " +
+                           std::to_string(info.nodes) + " nps " +
+                           std::to_string(info.nps) + " pv " +
                            move_to_uci(info.best_move);
         emit(line);
       });
@@ -232,7 +241,14 @@ void run_search(const position::Position& position,
     emit("bestmove 0000");
     return;
   }
-  emit("bestmove " + move_to_uci(result.best_move));
+  std::string best = "bestmove " + move_to_uci(result.best_move);
+  position::Position next = position;
+  next.apply_move(result.best_move);
+  const auto replies = movegen::generate_legal(next);
+  if (!replies.empty()) {
+    best += " ponder " + move_to_uci(replies.front());
+  }
+  emit(best);
 }
 
 }  // namespace
@@ -291,6 +307,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
 
   std::thread worker;
   std::atomic<bool> stop_requested{false};
+  std::atomic<bool> ponderhit_requested{false};
   auto stop_search = [&worker, &stop_requested]() {
     stop_requested.store(true, std::memory_order_relaxed);
     if (worker.joinable()) {
@@ -318,6 +335,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       emit("id name " + std::string(info.name) + ' ' +
            std::string(info.version));
       emit("id author " + std::string(info.author));
+      emit("option name Ponder type check default false");
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
@@ -330,13 +348,17 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
     } else if (command == "go") {
       wait_search();
       stop_requested.store(false, std::memory_order_relaxed);
+      ponderhit_requested.store(false, std::memory_order_relaxed);
       std::string go_line = line;
       const position::Position search_position = position;
-      worker = std::thread([&emit, &stop_requested, search_position,
-                            go_line, eval]() {
+      worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
+                            search_position, go_line, eval]() {
         const auto go_fields = util::split_fields(go_line);
-        run_search(search_position, go_fields, emit, eval, stop_requested);
+        run_search(search_position, go_fields, emit, eval, stop_requested,
+                   ponderhit_requested);
       });
+    } else if (command == "ponderhit") {
+      ponderhit_requested.store(true, std::memory_order_relaxed);
     } else if (command == "stop") {
       stop_search();
     } else if (command == "quit") {

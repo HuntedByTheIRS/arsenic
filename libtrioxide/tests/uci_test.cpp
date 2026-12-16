@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -32,10 +33,52 @@ std::vector<std::string> bestmoves(std::string_view text) {
   std::string line;
   while (std::getline(stream, line)) {
     if (line.rfind("bestmove ", 0) == 0) {
-      moves.push_back(line.substr(9));
+      std::istringstream fields(line);
+      std::string tag;
+      std::string move;
+      fields >> tag >> move;
+      moves.push_back(move);
     }
   }
   return moves;
+}
+
+std::vector<std::string> pondermoves(std::string_view text) {
+  std::vector<std::string> moves;
+  std::istringstream stream{std::string(text)};
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (line.rfind("bestmove ", 0) == 0) {
+      std::istringstream fields(line);
+      std::string tag;
+      std::string move;
+      std::string ponder_key;
+      std::string ponder_move;
+      fields >> tag >> move >> ponder_key >> ponder_move;
+      if (ponder_key == "ponder") {
+        moves.push_back(ponder_move);
+      }
+    }
+  }
+  return moves;
+}
+
+bool has_positive_field(std::string_view text, std::string_view key) {
+  const std::string needle = " " + std::string(key) + " ";
+  std::istringstream stream{std::string(text)};
+  std::string line;
+  while (std::getline(stream, line)) {
+    const auto pos = line.find(needle);
+    if (pos == std::string::npos) {
+      continue;
+    }
+    std::uint64_t value = 0;
+    std::istringstream number(line.substr(pos + needle.size()));
+    if (number >> value && value > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool is_legal_in(const trioxide::position::Position& position,
@@ -128,6 +171,8 @@ int main() {
   const std::string text = output.str();
   check(contains(text, "id name TestEngine 1.2.3"), "uci id name");
   check(contains(text, "id author tester"), "uci id author");
+  check(contains(text, "option name Ponder type check default false"),
+        "advertises Ponder option");
   check(contains(text, "uciok"), "uciok reply");
   check(contains(text, "readyok"), "readyok reply");
 
@@ -153,6 +198,19 @@ int main() {
     check(replies[3] == "0000", "checkmate gives 0000");
   }
 
+  const auto ponders = pondermoves(text);
+  check(ponders.size() == 3, "legal positions include a ponder move");
+  if (ponders.size() == 3 && replies.size() == 4 && start.has_value()) {
+    Position after_best = *start;
+    const auto best = parse_uci_move(*start, replies[0]);
+    check(best.has_value(), "bestmove parsed for ponder check");
+    if (best.has_value()) {
+      after_best.apply_move(*best);
+      check(is_legal_in(after_best, ponders[0]),
+            "ponder move is legal after bestmove");
+    }
+  }
+
   std::istringstream search_script(
       "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1\n"
       "go depth 2\n"
@@ -163,6 +221,8 @@ int main() {
   run(EngineInfo{"TestEngine", "tester", "1.2.3"}, search_script, search_output);
   const std::string search_text = search_output.str();
   check(contains(search_text, "info depth 1 score mate 1"), "reports mate info");
+  check(contains(search_text, " nps "), "info includes nps");
+  check(has_positive_field(search_text, "nps"), "reported nps is positive");
   check(contains(search_text, "bestmove a1a8"), "prints mating bestmove");
   const auto limited_moves = bestmoves(search_text);
   check(limited_moves.size() == 2 && start.has_value() &&
@@ -225,6 +285,41 @@ int main() {
   check(infinite_moves.size() == 1 && start.has_value() &&
             is_legal_in(*start, infinite_moves[0]),
         "go infinite stops with a legal bestmove");
+
+  std::istringstream ponder_script(
+      "position startpos\n"
+      "go ponder\n"
+      "isready\n"
+      "ponderhit\n"
+      "quit\n");
+  std::ostringstream ponder_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, ponder_script,
+      ponder_output);
+  const std::string ponder_text = ponder_output.str();
+  check(contains(ponder_text, "readyok"),
+        "isready replies while pondering");
+  const auto ready_pos = ponder_text.find("readyok");
+  const auto best_pos = ponder_text.find("bestmove ");
+  check(ready_pos != std::string::npos && best_pos != std::string::npos &&
+            ready_pos < best_pos,
+        "ponder search waits for ponderhit before bestmove");
+  const auto ponder_moves = bestmoves(ponder_text);
+  check(ponder_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, ponder_moves[0]),
+        "go ponder followed by ponderhit returns a legal bestmove");
+
+  std::istringstream ponder_stop(
+      "position startpos\n"
+      "go ponder\n"
+      "stop\n"
+      "quit\n");
+  std::ostringstream ponder_stop_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, ponder_stop,
+      ponder_stop_output);
+  const auto ponder_stop_moves = bestmoves(ponder_stop_output.str());
+  check(ponder_stop_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, ponder_stop_moves[0]),
+        "stop ends pondering with a legal bestmove");
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
