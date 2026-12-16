@@ -352,13 +352,17 @@ class Searcher {
            const std::atomic<bool>* stop_flag,
            const std::atomic<bool>* ponderhit_flag,
            const std::vector<move::Move>& search_moves,
-           const std::vector<types::Key>& history_keys)
+           const std::vector<types::Key>& history_keys,
+           const std::atomic<bool>* shared_stop_flag = nullptr,
+           int variant = 0)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
         stop_flag_(stop_flag),
+        shared_stop_flag_(shared_stop_flag),
         ponderhit_flag_(ponderhit_flag),
         pondering_(ponderhit_flag != nullptr),
+        variant_(variant),
         start_(std::chrono::steady_clock::now()),
         search_moves_(search_moves),
         history_keys_(history_keys.begin(), history_keys.end()) {
@@ -403,6 +407,15 @@ class Searcher {
     return pondering_;
   }
 
+  bool stop_requested() const noexcept {
+    if (stop_flag_ != nullptr &&
+        stop_flag_->load(std::memory_order_relaxed)) {
+      return true;
+    }
+    return shared_stop_flag_ != nullptr &&
+           shared_stop_flag_->load(std::memory_order_relaxed);
+  }
+
   void refresh_ponder_state() noexcept {
     if (pondering_ && ponderhit_flag_->load(std::memory_order_relaxed)) {
       pondering_ = false;
@@ -413,8 +426,7 @@ class Searcher {
   void wait_for_ponderhit() {
     refresh_ponder_state();
     while (pondering_) {
-      if (stop_flag_ != nullptr &&
-          stop_flag_->load(std::memory_order_relaxed)) {
+      if (stop_requested()) {
         stopped_ = true;
         return;
       }
@@ -572,8 +584,7 @@ class Searcher {
   void count_node() noexcept {
     ++nodes_;
     refresh_ponder_state();
-    if (stop_flag_ != nullptr &&
-        stop_flag_->load(std::memory_order_relaxed)) {
+    if (stop_requested()) {
       stopped_ = true;
       return;
     }
@@ -648,7 +659,15 @@ class Searcher {
                    int ply) const {
     scored.clear();
     for (const move::Move& move : moves) {
-      scored.push_back(score_move(position, move, tt_move, ply));
+      ScoredMove item = score_move(position, move, tt_move, ply);
+      if (variant_ != 0 && item.score < kCounterMoveScore) {
+        // Small deterministic jitter gives each worker a different ordering.
+        const std::uint32_t mixed =
+            static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
+            static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
+        item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
+      }
+      scored.push_back(item);
     }
   }
 
@@ -1049,8 +1068,10 @@ class Searcher {
   std::uint64_t max_nodes_ = 0;
   std::uint64_t max_time_ms_ = 0;
   const std::atomic<bool>* stop_flag_ = nullptr;
+  const std::atomic<bool>* shared_stop_flag_ = nullptr;
   const std::atomic<bool>* ponderhit_flag_ = nullptr;
   bool pondering_ = false;
+  int variant_ = 0;
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
   bool stopped_ = false;
@@ -1074,55 +1095,24 @@ class Searcher {
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
 };
 
-}  // namespace
-
-void set_hash_size(std::size_t megabytes) noexcept {
-  tt::set_hash_size(megabytes);
-}
-
-void clear_tables() noexcept { tt::clear(); }
-
-std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
-
-Result search(const position::Position& position, const Limits& limits,
-              EvalFunction eval, const InfoCallback& info) {
-  std::vector<move::Move> legal;
-  legal.reserve(kMoveBufferCapacity);
-  movegen::generate_legal(position, legal);
-  if (!limits.search_moves.empty()) {
-    legal.erase(
-        std::remove_if(legal.begin(), legal.end(),
-                       [&limits](const move::Move& move) {
-                         return std::find(limits.search_moves.begin(),
-                                          limits.search_moves.end(),
-                                          move) == limits.search_moves.end();
-                       }),
-        legal.end());
-  }
-  if (legal.empty()) {
-    Result result;
-    if (limits.search_moves.empty()) {
-      result.score = attack::is_in_check(position, position.side_to_move())
-                         ? -kMateScore
-                         : 0;
-    }
-    return result;
-  }
-  if (position.halfmove_clock() >= 100 ||
-      is_insufficient_material(position)) {
-    Result result;
-    result.best_move = legal.front();
-    result.score = 0;
-    return result;
-  }
-
+Result run_deepening(const position::Position& position, const Limits& limits,
+                     EvalFunction eval, const std::atomic<bool>* shared_stop,
+                     int variant, move::Move fallback_best,
+                     const InfoCallback& info, bool report_info) {
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
-                    limits.search_moves, limits.history_keys);
+                    limits.search_moves, limits.history_keys, shared_stop,
+                    variant);
   Result result;
-  result.best_move = legal.front();
+  result.best_move = fallback_best;
   Score prev_score = 0;
-  for (Depth depth = 1; depth <= limits.max_depth; ++depth) {
+  const Depth start_depth =
+      variant == 0
+          ? 1
+          : std::max<Depth>(
+                1, std::min<Depth>(limits.max_depth,
+                                   static_cast<Depth>(1 + (variant % 2))));
+  for (Depth depth = start_depth; depth <= limits.max_depth; ++depth) {
     move::Move best = move::Move::none();
     Score score = 0;
     bool completed = false;
@@ -1170,7 +1160,7 @@ Result search(const position::Position& position, const Limits& limits,
     result.nodes = searcher.nodes();
     result.nps = searcher.nps();
     result.pv = searcher.pv();
-    if (info) {
+    if (report_info && info) {
       Info entry;
       entry.depth = depth;
       entry.seldepth = result.seldepth;
@@ -1195,6 +1185,86 @@ Result search(const position::Position& position, const Limits& limits,
   }
   result.nodes = searcher.nodes();
   result.nps = searcher.nps();
+  return result;
+}
+
+}  // namespace
+
+void set_hash_size(std::size_t megabytes) noexcept {
+  tt::set_hash_size(megabytes);
+}
+
+void clear_tables() noexcept { tt::clear(); }
+
+std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
+
+Result search(const position::Position& position, const Limits& limits,
+              EvalFunction eval, const InfoCallback& info) {
+  std::vector<move::Move> legal;
+  legal.reserve(kMoveBufferCapacity);
+  movegen::generate_legal(position, legal);
+  if (!limits.search_moves.empty()) {
+    legal.erase(
+        std::remove_if(legal.begin(), legal.end(),
+                       [&limits](const move::Move& move) {
+                         return std::find(limits.search_moves.begin(),
+                                          limits.search_moves.end(),
+                                          move) == limits.search_moves.end();
+                       }),
+        legal.end());
+  }
+  if (legal.empty()) {
+    Result result;
+    if (limits.search_moves.empty()) {
+      result.score = attack::is_in_check(position, position.side_to_move())
+                         ? -kMateScore
+                         : 0;
+    }
+    return result;
+  }
+  if (position.halfmove_clock() >= 100 ||
+      is_insufficient_material(position)) {
+    Result result;
+    result.best_move = legal.front();
+    result.score = 0;
+    return result;
+  }
+
+  // Workers only run outside pondering. A ponder search keeps one thread that
+  // owns the ponderhit wait and the time reset that follows it.
+  const int thread_count = std::clamp(limits.threads, 1, 256);
+  bool use_smp = thread_count > 1 && limits.ponderhit_flag == nullptr;
+  std::atomic<bool> smp_stop{false};
+  std::vector<std::thread> workers;
+  if (use_smp) {
+    workers.reserve(static_cast<std::size_t>(thread_count - 1));
+    try {
+      for (int index = 1; index < thread_count; ++index) {
+        workers.emplace_back([&position, &limits, eval, &smp_stop, index]() {
+          run_deepening(position, limits, eval, &smp_stop, index,
+                        move::Move::none(), InfoCallback{}, false);
+        });
+      }
+    } catch (...) {
+      smp_stop.store(true, std::memory_order_relaxed);
+      for (std::thread& worker : workers) {
+        if (worker.joinable()) {
+          worker.join();
+        }
+      }
+      workers.clear();
+      use_smp = false;
+    }
+  }
+  Result result = run_deepening(
+      position, limits, eval, use_smp ? &smp_stop : nullptr, 0, legal.front(),
+      info, true);
+  if (use_smp) {
+    smp_stop.store(true, std::memory_order_relaxed);
+    for (std::thread& worker : workers) {
+      worker.join();
+    }
+  }
   return result;
 }
 

@@ -507,6 +507,97 @@ int main() {
     check(promo_result.score > 500, "capture promotion wins material");
   }
 
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    for (const int threads : {2, 4}) {
+      clear_tables();
+      Limits limits{.max_depth = 3};
+      limits.threads = threads;
+      const auto result = search(start, limits);
+      check(result.best_move.is_null() || is_legal(start, result.best_move),
+            "multithreaded search returns a legal move");
+      check(!result.pv.empty() && result.pv.front() == result.best_move,
+            "multithreaded pv starts with best move");
+      if (!result.pv.empty()) {
+        Position walk = start;
+        bool legal_pv = true;
+        for (const Move& move : result.pv) {
+          if (!is_legal(walk, move)) {
+            legal_pv = false;
+            break;
+          }
+          walk.apply_move(move);
+        }
+        check(legal_pv, "multithreaded pv is a legal move sequence");
+      }
+    }
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    std::atomic<bool> stop_requested{false};
+    std::thread stopper([&stop_requested]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      stop_requested.store(true, std::memory_order_relaxed);
+    });
+    clear_tables();
+    Limits limits{.max_depth = 128};
+    limits.threads = 4;
+    limits.stop_flag = &stop_requested;
+    const auto begin = std::chrono::steady_clock::now();
+    const auto result = search(start, limits);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - begin)
+                             .count();
+    stopper.join();
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "multithreaded stop still returns a legal move");
+    check(elapsed < 2000, "multithreaded stop ends search promptly");
+  }
+
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const Move forced =
+        Move(Square::E2, Square::E4, PieceType::None, MoveFlags::DoublePush);
+    Limits limits{.max_depth = 2};
+    limits.threads = 4;
+    limits.search_moves = {forced};
+    const auto result = search(start, limits);
+    check(result.best_move == forced,
+          "multithreaded search honors searchmoves");
+  }
+
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    Limits limits{.max_depth = 6, .max_nodes = 50};
+    limits.threads = 4;
+    const auto result = search(start, limits);
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "multithreaded node limit returns a legal move");
+    check(result.nodes > 0, "multithreaded node limit counts nodes");
+  }
+
+  {
+    clear_tables();
+    const Position position =
+        must_parse("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+    const Move repeat =
+        Move(Square::D1, Square::D2, PieceType::None, MoveFlags::None);
+    Position after = position;
+    after.apply_move(repeat);
+    Limits limits{.max_depth = 2};
+    limits.threads = 4;
+    limits.search_moves = {repeat};
+    limits.history_keys = {trioxide::zobrist::compute_key(after)};
+    const auto drawn = search(position, limits);
+    check(drawn.best_move == repeat,
+          "multithreaded history repetition keeps a legal move");
+    check(drawn.score == 0,
+          "multithreaded history repetition scores as a draw");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

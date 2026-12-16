@@ -21,6 +21,8 @@ struct Limits {
   types::Depth max_depth = 4;
   std::uint64_t max_nodes = 0;
   std::uint64_t max_time_ms = 0;
+  // Number of search threads. Values below one are treated as one.
+  int threads = 1;
   const std::atomic<bool>* stop_flag = nullptr;
   // When set, the search ponders until the flag turns true: it ignores node and
   // time limits and holds its result instead of returning early.
