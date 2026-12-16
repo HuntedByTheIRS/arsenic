@@ -2,6 +2,25 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.6
+
+Roadmap mini-goal 0.3.6: modern search upgrades, lower board overhead, richer evaluation, and faster tuning tools.
+
+Verification: all tests pass in debug, sanitizer, and thread sanitizer builds, and the tools suite passes 19 tests. Bench depth 7 and 8 ran at 3.18M NPS against 2.36M to 2.47M in 0.3.5. CPU-pinned perft gained another 11% to 18% (startpos depth 5 370M NPS, kiwipete depth 4 445M NPS). Combined 0.3.6 scored +28.7 Elo over 0.3.5 in 800 games at depth 5, +96.7 Elo in 800 games at depth 6, and +146.2 Elo in 400 games at 3+0.03 seconds. Against Stockfish 19 at depth 5, Arsenic scored 69.4% over 400 games against depth 2 (+142 Elo) and 59.8% over 200 games against depth 3 (+69 Elo). At depth 7 it scored 79.2% over 200 games against depth 2 (+233 Elo).
+
+### Added
+
+- ProbCut pruning at depth 5 with a margin of 185, improving and declining flags feeding reverse futility pruning, late move pruning, and null move pruning, and singular extensions from depth 5 (`1902f50`, `73f8910`, `91a5cba`).
+- Staged move picking, replacing full per-node move sorting with phased selection (`861db0b`).
+- Transposition table static evaluation, a nine-bit generation age, and a PV flag with 24-byte entries and a compact 19-bit move encoding (`6ece212`).
+- Inline position accessors, inline attack and check queries with extern lookup tables, a BMI2 PEXT attack path with magic fallback, a key-free apply path for perft, and tests comparing cached state and keys against recomputation (`470ef22`, `06f0c02`, `e046b9b`, `5dcbfd2`, `692b8fc`).
+- Shared zero-default hanging piece, pawn island, king front, tapered tempo, and evaluation scale parameters with unit tests (`e4f2eca`).
+- `tools/openings_to_epd.py`, `tools/fastchess_ab.py`, and `tools/spsa.py`, with tests and documentation for fastchess conversion, paired matches, and config-driven SPSA tuning (`9a0653f`, `9c1838f`, `342005e`).
+
+### Changed
+
+- Arsenic uses safer rook and queen mobility weights, a passed pawn enemy king penalty, and penalties for undefended pieces after 3200 A/B games showing +40.8 Elo over 0.3.5 (`7b25c98`).
+
 ## 0.3.5
 
 Roadmap mini-goal 0.3.5: parallel search, faster move generation, and another round of engine tuning.

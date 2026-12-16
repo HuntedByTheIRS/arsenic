@@ -6,7 +6,7 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.3.5-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.6-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -25,7 +25,7 @@ Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a
 
 ## Strength
 
-Against Stockfish 19 at fixed depth 5, Arsenic scored **67.5% (159 wins, 222 draws, 19 losses, +127 Elo)** in 400 games against Stockfish depth 2, and **62.7% (64 wins, 123 draws, 13 losses, +91 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **76.5% (110 wins, 86 draws, 4 losses, +205 Elo)** over 200 games against Stockfish depth 2.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **69.4% (+142 Elo)** in 400 games against Stockfish depth 2, and **59.8% (+69 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **79.2% (+233 Elo)** over 200 games against Stockfish depth 2.
 
 ```
 tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --openings tools/openings_random.txt
@@ -37,12 +37,12 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
-- Move ordering with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
-- Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, depth-aware replacement, configurable size, and occupancy reporting.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
+- Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
+- Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table and per-thread search state.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, tempo, and optional pawn storm and passed pawn blockade terms, with separate Arsenic and Ratsbane weights.
-- Check and pin aware legal move generation, magic bitboard sliding attacks, precomputed leaper tables, incremental Zobrist hashing, and perft coverage across standard and deeper positions.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
+- Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, incremental Zobrist hashing, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead.
 - Full FEN parsing and writing and a UCI loop that answers `isready` during search.
@@ -106,11 +106,12 @@ Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizer
 
 `tools/match.py` runs UCI games between two engines using only the Python standard library. It handles legality, mate, stalemate, threefold repetition, the fifty-move rule, insufficient material, move limits, crashes, timeouts, and illegal moves, and it reports score, Elo, confidence intervals, and optional SPRT decisions. Games can run in parallel, and engines can use fixed depth, movetime, or full UCI clock time controls.
 
-`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, and `tools/test_tools.py` exercises the tooling.
+`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/fastchess_ab.py` runs paired matches through fastchess when speed matters, `tools/openings_to_epd.py` converts opening suites to EPD for fastchess, `tools/spsa.py` drives config-based parameter tuning, `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, and `tools/test_tools.py` exercises the tooling.
 
 ```bash
 tools/match.py --a arsenic --b stockfish --games 100 --a-depth 5 --b-depth 2 --parallel 8 --openings tools/openings_random.txt
-tools/ab.py --candidate build/arsenic/arsenic --baseline build/ratsbane/ratsbane --games 110 --depth 5
+tools/fastchess_ab.py --candidate build/arsenic/arsenic --baseline build/ratsbane/ratsbane --rounds 100 --depth 5 --concurrency 8
+tools/openings_to_epd.py --input tools/openings_random.txt --output /tmp/openings.epd
 tools/tactics.py --engine build/arsenic/arsenic
 tools/bench.sh --engine=arsenic --games 10 --movetime 150
 ```
