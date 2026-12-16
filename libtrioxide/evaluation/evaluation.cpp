@@ -254,6 +254,9 @@ Score pawn_structure_score(const position::Position& position, Color color,
   const Score king_support = blend(parameters.passed_pawn_king_bonus, phase);
   const Score enemy_king_block =
       blend(parameters.passed_pawn_enemy_king_penalty, phase);
+  const Score blockade = blend(parameters.passed_pawn_blockade_penalty, phase);
+  const Bitboard enemy_occupied = position.occupancy(types::opposite(color));
+  const int direction = color == Color::White ? 1 : -1;
   const Square king = position.king_square(color);
   const Square enemy_king = position.king_square(types::opposite(color));
   Bitboard remaining = pawns;
@@ -272,6 +275,16 @@ Score pawn_structure_score(const position::Position& position, Color color,
         const int distance = std::max(file_distance, rank_distance);
         if (distance < 5) {
           total += king_support * (5 - distance);
+        }
+      }
+      if (blockade != 0) {
+        const int advance_rank = types::rank_of(square) + direction;
+        if (advance_rank >= 0 && advance_rank < 8) {
+          const Square advance =
+              types::make_square(types::file_of(square), advance_rank);
+          if ((enemy_occupied & bitboard::square_bb(advance)) != 0) {
+            total -= blockade;
+          }
         }
       }
       if (enemy_king != Square::None && enemy_king_block != 0) {
@@ -450,6 +463,31 @@ Score central_pawn_score(const position::Position& position, Color color,
       continue;
     }
     if (relative_rank(color, square) >= 3) {
+      total += bonus;
+    }
+  }
+  return total;
+}
+
+Score pawn_storm_score(const position::Position& position, Color color,
+                       const Parameters& parameters, int phase) noexcept {
+  const Score bonus = blend(parameters.pawn_storm_bonus, phase);
+  if (bonus == 0) {
+    return 0;
+  }
+  const Square enemy_king = position.king_square(types::opposite(color));
+  if (enemy_king == Square::None) {
+    return 0;
+  }
+  const int enemy_king_file = types::file_of(enemy_king);
+  Score total = 0;
+  Bitboard pawns = position.pieces(color, PieceType::Pawn);
+  while (pawns != 0) {
+    const Square square = bitboard::pop_lsb(pawns);
+    if (relative_rank(color, square) < 4) {
+      continue;
+    }
+    if (std::abs(types::file_of(square) - enemy_king_file) <= 1) {
       total += bonus;
     }
   }
@@ -731,6 +769,7 @@ Score score_for_color(const position::Position& position, Color color,
   total += bishop_outpost_score(position, color, parameters, phase);
   total += backward_pawn_score(position, color, parameters, phase);
   total += central_pawn_score(position, color, parameters, phase);
+  total += pawn_storm_score(position, color, parameters, phase);
   total += pawn_threat_score(position, color, parameters, phase);
   total += connected_pawn_score(position, color, parameters, phase);
   total += rook_behind_passed_pawn_score(position, color, parameters, phase);

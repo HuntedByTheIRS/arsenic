@@ -291,6 +291,32 @@ int main() {
   check(score_of("4k3/8/8/4p3/8/8/8/4K3 b - - 0 1", central) == 10,
         "black central pawn bonus is symmetric");
 
+  evaluation::Parameters storm;
+  storm.pawn_storm_bonus = {10, 10};
+  check(score_of("6k1/8/5P2/8/8/8/8/4K3 w - - 0 1", storm) == 10,
+        "advanced pawn near the enemy king scores a storm bonus");
+  check(score_of("6k1/8/8/4P3/8/8/8/4K3 w - - 0 1", storm) == 0,
+        "pawn two files away from the enemy king gets no storm bonus");
+  check(score_of("6k1/8/5P2/8/8/8/8/4K3 w - - 0 1", storm) ==
+            score_of("4k3/8/8/8/8/5p2/8/6K1 b - - 0 1", storm),
+        "pawn storm is symmetric under color swap");
+  check(score_of("6k1/5P2/8/8/8/8/8/4K3 w - - 0 1", storm) == 10,
+        "seventh-rank pawn still counts for the storm bonus");
+  storm.pawn_storm_bonus = {24, 0};
+  check(score_of("6k1/8/5P2/8/8/8/8/Q3K2q w - - 0 1", storm) == 8,
+        "pawn storm bonus uses phase");
+
+  evaluation::Parameters blockade;
+  blockade.passed_pawn_blockade_penalty = {10, 10};
+  check(score_of("4k3/8/4n3/4P3/8/8/8/4K3 w - - 0 1", blockade) == -10,
+        "enemy piece blocking a passed pawn takes a penalty");
+  check(score_of("4k3/8/8/4P3/8/8/8/4K3 w - - 0 1", blockade) == 0,
+        "unblocked passed pawn gets no blockade penalty");
+  check(score_of("4k3/8/8/4r3/4P3/8/8/6K1 w - - 0 1", blockade) == -10,
+        "rook blockade counts like any enemy piece");
+  check(score_of("6k1/8/8/4p3/4N3/8/8/4K3 b - - 0 1", blockade) == -10,
+        "black blocked passed pawn is symmetric");
+
   evaluation::Parameters taper;
   taper.king_endgame_weight = 1;
   const int king_index = static_cast<int>(PieceType::King);

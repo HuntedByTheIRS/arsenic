@@ -82,6 +82,13 @@ struct Parameters {
 
   // Bonus per own pawn on the central four files from relative rank 4 up.
   TaperedValue central_pawn_bonus{};
+
+  // Bonus per own pawn in the enemy half on a file next to or on the enemy
+  // king's file.
+  TaperedValue pawn_storm_bonus{};
+
+  // Penalty per own passed pawn whose advance square holds an enemy piece.
+  TaperedValue passed_pawn_blockade_penalty{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
