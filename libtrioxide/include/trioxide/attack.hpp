@@ -146,10 +146,43 @@ inline Bitboard attacks_from(PieceType type, Color color, Square square,
   return 0;
 }
 
+inline bool is_attacked(const position::Position& position, Square square,
+                        Color by) noexcept {
+  if (square == Square::None) {
+    return false;
+  }
+  if ((pawn_attacks(types::opposite(by), square) &
+       position.pieces(by, PieceType::Pawn)) != 0) {
+    return true;
+  }
+  if ((knight_attacks(square) &
+       position.pieces(by, PieceType::Knight)) != 0) {
+    return true;
+  }
+  if ((king_attacks(square) &
+       position.pieces(by, PieceType::King)) != 0) {
+    return true;
+  }
+  const Bitboard occupied = position.occupancy();
+  const Bitboard queen = position.pieces(by, PieceType::Queen);
+  const Bitboard diagonal = position.pieces(by, PieceType::Bishop) | queen;
+  if ((bishop_attacks(square, occupied) & diagonal) != 0) {
+    return true;
+  }
+  const Bitboard straight = position.pieces(by, PieceType::Rook) | queen;
+  return (rook_attacks(square, occupied) & straight) != 0;
+}
+
+inline bool is_in_check(const position::Position& position,
+                        Color color) noexcept {
+  const Square king = position.king_square(color);
+  if (king == Square::None) {
+    return false;
+  }
+  return is_attacked(position, king, types::opposite(color));
+}
+
 Bitboard attackers_to(const position::Position& position, Square square,
                       Color by) noexcept;
-bool is_attacked(const position::Position& position, Square square,
-                 Color by) noexcept;
-bool is_in_check(const position::Position& position, Color color) noexcept;
 
 }  // namespace trioxide::attack
