@@ -107,6 +107,16 @@ int main() {
 
   {
     const Position start = must_parse(trioxide::fen::kStartFen);
+    const auto result = search(
+        start, Limits{.max_depth = 64, .max_time_ms = 1});
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "time limit still returns a legal move");
+    check(result.depth < 64, "time limit stops iterative deepening");
+    check(result.nodes > 0, "time limit counts visited nodes");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
     const auto result = search(start, Limits{.max_depth = 0});
     check(result.best_move.is_null() || is_legal(start, result.best_move),
           "zero depth returns a legal move");

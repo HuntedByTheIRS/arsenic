@@ -17,6 +17,7 @@ inline constexpr types::Score kMateScore = 30000;
 struct Limits {
   types::Depth max_depth = 4;
   std::uint64_t max_nodes = 0;
+  std::uint64_t max_time_ms = 0;
 };
 
 struct Info {
