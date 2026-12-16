@@ -193,6 +193,114 @@ int main() {
     check(elapsed < 2000, "stop ends pondering promptly");
   }
 
+  {
+    set_hash_size(1);
+    clear_tables();
+    const Position mate_in_two =
+        must_parse("7k/8/5K2/8/8/8/8/1Q6 w - - 0 1");
+    const auto result = search(mate_in_two, Limits{.max_depth = 5});
+    check(result.best_move.is_null() ||
+              is_legal(mate_in_two, result.best_move),
+          "mate in two returns legal move");
+    check(result.score > kMateScore - 1000, "finds forced mate");
+    check(result.depth <= 5, "mate search finishes at bounded depth");
+  }
+
+  {
+    clear_tables();
+    const Position checking_mate =
+        must_parse("7k/8/5K2/8/8/8/8/R1Q5 w - - 0 1");
+    const auto result = search(checking_mate, Limits{.max_depth = 2});
+    check(result.best_move.is_null() ||
+              is_legal(checking_mate, result.best_move),
+          "checking mate tactic returns legal move");
+    check(result.score > kMateScore - 1000,
+          "check extension finds mate with checking move");
+  }
+
+  {
+    clear_tables();
+    const Position wins_queen = must_parse("4k3/8/8/8/3q4/5N2/8/4K3 w - - 0 1");
+    const auto result = search(wins_queen, Limits{.max_depth = 3});
+    check(result.best_move ==
+              Move(Square::F3, Square::D4, PieceType::None, MoveFlags::Capture),
+          "captures undefended queen");
+    check(result.score > 300, "winning capture scores material");
+  }
+
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    std::vector<Move> reported_pv;
+    bool info_pv_ok = true;
+    const auto result = search(
+        start, Limits{.max_depth = 3}, trioxide::evaluation::evaluate,
+        [&reported_pv, &info_pv_ok, &start](const Info& info) {
+          if (!info.pv.empty()) {
+            reported_pv = info.pv;
+            if (info.pv.front() != info.best_move) {
+              info_pv_ok = false;
+            }
+            if (!is_legal(start, info.pv.front())) {
+              info_pv_ok = false;
+            }
+          }
+        });
+    check(!result.pv.empty(), "root search reports a principal variation");
+    check(result.pv.front() == result.best_move,
+          "pv starts with best move");
+    check(info_pv_ok, "info pv agrees with best move");
+    if (!result.pv.empty()) {
+      Position walk = start;
+      bool legal_pv = true;
+      for (const Move& move : result.pv) {
+        if (!is_legal(walk, move)) {
+          legal_pv = false;
+          break;
+        }
+        walk.apply_move(move);
+      }
+      check(legal_pv, "principal variation is a legal move sequence");
+    }
+    check(!reported_pv.empty(), "info callback carries pv");
+  }
+
+  {
+    set_hash_size(1);
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const auto first = search(start, Limits{.max_depth = 3});
+    const std::uint64_t full = hashfull_permille();
+    check(full > 0 && full <= 1000, "hashfull is in range after search");
+    check(first.seldepth >= first.depth && first.seldepth > 0,
+          "seldepth is at least depth");
+    clear_tables();
+    check(hashfull_permille() == 0, "clear_tables empties the hash");
+  }
+
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const auto first = search(start, Limits{.max_depth = 3});
+    clear_tables();
+    const auto second = search(start, Limits{.max_depth = 3});
+    check(first.best_move == second.best_move,
+          "repeated search picks the same move");
+    check(first.score == second.score, "repeated search reports same score");
+    check(first.depth == second.depth, "repeated search reaches same depth");
+  }
+
+  {
+    set_hash_size(0);
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const auto result = search(start, Limits{.max_depth = 2});
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "search works without a transposition table");
+    check(hashfull_permille() == 0, "disabled table reports zero hashfull");
+    set_hash_size(1);
+    clear_tables();
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
