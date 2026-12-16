@@ -36,6 +36,7 @@ constexpr int kRfpMaxDepth = 6;
 constexpr int kRfpMargin = 100;
 constexpr int kFutilityMaxDepth = 4;
 constexpr int kFutilityMargin = 100;
+constexpr int kLateMoveMargin = 50;
 constexpr int kLateMoveMaxDepth = 4;
 constexpr int kLmrMaxDepth = 64;
 constexpr int kLmrMaxMove = 64;
@@ -959,10 +960,8 @@ class Searcher {
       const bool lmp_candidate =
           !in_check && !pv_node && depth <= kLateMoveMaxDepth && quiet &&
           move_index >= 4 + depth * depth;
-      if (!in_check && !pv_node && depth <= 2 && move_index > 0 && !quiet &&
-          !move.is_promotion() && item.score < kLosingCaptureLimit) {
-        continue;
-      }
+      // Late quiet moves are only pruned when static eval is already well
+      // below alpha, and never when the move gives check.
 
       position::Position next = position;
       next.apply_move(move);
@@ -974,7 +973,11 @@ class Searcher {
         gives_check = attack::is_in_check(next, next.side_to_move());
       }
       if (lmp_candidate && !gives_check) {
-        continue;
+        const Score eval_score = ensure_static_eval();
+        if (eval_score + static_cast<Score>(kLateMoveMargin * depth) <=
+            alpha) {
+          continue;
+        }
       }
       if (futility_candidate && !gives_check) {
         continue;
