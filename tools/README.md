@@ -38,6 +38,24 @@ or a FEN string. Blank lines and lines starting with `#` are ignored. Every
 loaded opening is validated against the board before the first game starts.
 `--seed N` shuffles the order.
 
+`tools/gen_openings.py` generates random legal opening lines from the start
+position for `--openings`. It is deterministic for a given seed, plies, and
+restriction, skips lines that end in checkmate or stalemate, and drops
+duplicate move sequences and duplicate final positions.
+
+```bash
+tools/gen_openings.py --count 20 --plies 6 --seed 1
+tools/gen_openings.py --count 10 --first-move e2e4,d2d4
+tools/gen_openings.py --count 400 --plies 6 --seed 20261216 \
+  --out tools/openings_random.txt
+```
+
+`--count` defaults to 100, `--plies` to 6, and `--seed` to 1. `--first-move`
+restricts White's first move to the listed UCI moves; repeat the option or
+pass a comma-separated list. `--out FILE` writes to a file instead of standard
+output. `tools/openings_random.txt` is the committed 400-line suite generated
+with `--count 400 --plies 6 --seed 20261216`.
+
 Search controls are per engine. Choose one of `--a-movetime MS` or
 `--a-depth N` or `--a-tc SECONDS+INCREMENT`, and one of the matching `--b-*`
 options. Combining two controls for the same engine is an error. Defaults are
@@ -70,6 +88,32 @@ score confidence interval and the matching Elo confidence interval at
 `--confidence LEVEL` (default 0.95), with the error margin in percentage
 points and Elo. Intervals report `-inf` or `+inf` when an endpoint has no
 finite Elo. Engine failures are listed after the summary.
+
+`--sprt ELO0 ELO1` enables early stopping with a logistic generalized SPRT
+on per-game scores (win 1, draw 0.5, loss 0). It tests H0: Elo difference =
+ELO0 against H1: Elo difference = ELO1 with `--alpha` (default 0.05) and
+`--beta` (default 0.05). The summary prints the SPRT decision (accept H1,
+accept H0, or continue), the evaluated game count, and the log-likelihood
+ratio against its bounds. Without `--sprt`, match behavior and summary output
+are unchanged. With `--parallel N`, the runner checks the decision after each
+batch of completed games, stops scheduling new games once decided, aborts
+in-flight games, and closes their engine processes. Those cancelled games are
+excluded from the score summary.
+
+```bash
+tools/match.py --a arsenic --b stockfish --games 400 \
+  --openings tools/openings_random.txt --sprt 0 10 --alpha 0.05 --beta 0.05
+```
+
+## Smoke tests
+
+`tools/test_tools.py` runs standard-library tests for the opening generator,
+the committed random suite, SPRT decisions, parallel SPRT early stopping and
+engine cleanup, and the normal match path without `--sprt`.
+
+```bash
+python3 tools/test_tools.py
+```
 
 ## A/B helper
 
