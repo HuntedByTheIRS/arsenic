@@ -146,6 +146,7 @@ if [[ $use_pgo -eq 1 && $check_only -eq 0 ]]; then
   feature_flags="$base_feature_flags $(pgo_use_flags)"
   refresh_flags
   write_ninja
+  ninja_args+=("all")
 else
   refresh_flags
   write_ninja
