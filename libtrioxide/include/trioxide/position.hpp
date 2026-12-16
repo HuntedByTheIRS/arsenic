@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "trioxide/bitboard.hpp"
+#include "trioxide/move.hpp"
 #include "trioxide/types.hpp"
 
 namespace trioxide::position {
@@ -32,6 +33,7 @@ class Position {
   void set_ep_square(types::Square square) noexcept;
   void set_halfmove_clock(std::uint32_t clock) noexcept;
   void set_fullmove_number(std::uint32_t number) noexcept;
+  void apply_move(const move::Move& move) noexcept;
 
  private:
   types::Bitboard pieces_[2][6] = {};

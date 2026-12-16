@@ -9,9 +9,15 @@ using types::Piece;
 using types::PieceType;
 using types::Square;
 using types::color_of;
+using types::file_of;
+using types::make_piece;
+using types::make_square;
+using types::opposite;
+using types::rank_of;
 using types::type_of;
 using bitboard::lsb;
 using bitboard::square_bb;
+using move::Move;
 
 Color Position::side_to_move() const noexcept {
   return side_to_move_;
@@ -112,6 +118,93 @@ void Position::set_halfmove_clock(std::uint32_t clock) noexcept {
 
 void Position::set_fullmove_number(std::uint32_t number) noexcept {
   fullmove_number_ = number;
+}
+
+void Position::apply_move(const Move& move) noexcept {
+  const Square from = move.from();
+  const Square to = move.to();
+  const Piece moved = piece_on(from);
+  if (moved == Piece::None) {
+    return;
+  }
+
+  const Color us = side_to_move_;
+  const Color them = opposite(us);
+  const PieceType moved_type = type_of(moved);
+  const Piece captured = piece_on(to);
+  const bool is_capture = move.is_capture() || captured != Piece::None;
+
+  clear_square(from);
+
+  if (move.is_en_passant()) {
+    clear_square(make_square(file_of(to), rank_of(from)));
+  }
+
+  if (move.is_castle()) {
+    const bool king_side = file_of(to) == 6;
+    const int rank = rank_of(from);
+    const Square rook_from = make_square(king_side ? 7 : 0, rank);
+    const Square rook_to = make_square(king_side ? 5 : 3, rank);
+    const Piece rook = piece_on(rook_from);
+    if (rook != Piece::None) {
+      clear_square(rook_from);
+      put_piece(rook_to, rook);
+    }
+  }
+
+  const Piece placed = move.is_promotion() ? make_piece(us, move.promotion()) : moved;
+  put_piece(to, placed);
+
+  const auto strip_rights = [this](CastlingRight rights) noexcept {
+    castling_rights_ = static_cast<CastlingRight>(
+        static_cast<std::uint8_t>(castling_rights_) &
+        ~static_cast<std::uint8_t>(rights));
+  };
+  const auto update_corner = [&strip_rights](Square square) noexcept {
+    switch (square) {
+      case Square::H1:
+        strip_rights(CastlingRight::WhiteKingSide);
+        break;
+      case Square::A1:
+        strip_rights(CastlingRight::WhiteQueenSide);
+        break;
+      case Square::H8:
+        strip_rights(CastlingRight::BlackKingSide);
+        break;
+      case Square::A8:
+        strip_rights(CastlingRight::BlackQueenSide);
+        break;
+      default:
+        break;
+    }
+  };
+
+  if (moved_type == PieceType::King) {
+    strip_rights(us == Color::White
+                     ? CastlingRight::WhiteKingSide | CastlingRight::WhiteQueenSide
+                     : CastlingRight::BlackKingSide | CastlingRight::BlackQueenSide);
+  } else if (moved_type == PieceType::Rook) {
+    update_corner(from);
+  }
+  if (captured != Piece::None && type_of(captured) == PieceType::Rook) {
+    update_corner(to);
+  }
+
+  if (move.is_double_push()) {
+    ep_square_ = make_square(file_of(from), (rank_of(from) + rank_of(to)) / 2);
+  } else {
+    ep_square_ = Square::None;
+  }
+
+  if (moved_type == PieceType::Pawn || is_capture) {
+    halfmove_clock_ = 0;
+  } else {
+    ++halfmove_clock_;
+  }
+  if (us == Color::Black) {
+    ++fullmove_number_;
+  }
+  side_to_move_ = them;
 }
 
 }  // namespace trioxide::position
