@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "trioxide/fen.hpp"
+#include "trioxide/zobrist.hpp"
 
 namespace {
 
@@ -27,6 +28,7 @@ int main() {
   using namespace trioxide::position;
   using namespace trioxide::bitboard;
   using namespace trioxide::fen;
+  using namespace trioxide::zobrist;
 
   const auto start = parse_fen(kStartFen);
   check(start.has_value(), "parse start FEN");
@@ -48,6 +50,7 @@ int main() {
     check(popcount(start->occupancy()) == 32, "start piece count");
     check(popcount(start->occupancy(Color::White)) == 16, "start white count");
     check(popcount(start->occupancy(Color::Black)) == 16, "start black count");
+    check(start->key() == compute_key(*start), "start FEN key matches compute_key");
     check(to_fen(*start) == kStartFen, "start FEN round trip");
   }
 
@@ -59,6 +62,7 @@ int main() {
     check(kp->piece_on(Square::F3) == Piece::WhiteQueen, "Kiwipete white queen");
     check(kp->piece_on(Square::F6) == Piece::BlackKnight, "Kiwipete black knight");
     check(kp->piece_on(Square::E4) == Piece::WhitePawn, "Kiwipete white pawn");
+    check(kp->key() == compute_key(*kp), "Kiwipete FEN key matches compute_key");
     check(to_fen(*kp) == kiwipete, "Kiwipete FEN round trip");
   }
 
@@ -70,6 +74,7 @@ int main() {
     check(ep_pos->side_to_move() == Color::Black, "ep side");
     check(ep_pos->ep_square() == Square::D3, "ep square");
     check(ep_pos->fullmove_number() == 2, "ep fullmove");
+    check(ep_pos->key() == compute_key(*ep_pos), "ep FEN key matches compute_key");
     check(to_fen(*ep_pos) == ep_fen, "ep FEN round trip");
   }
 
@@ -83,6 +88,8 @@ int main() {
           "partial castling no Q");
     check(!has_castling(castle_pos->castling_rights(), CastlingRight::BlackKingSide),
           "partial castling no k");
+    check(castle_pos->key() == compute_key(*castle_pos),
+          "partial castling FEN key matches compute_key");
     check(to_fen(*castle_pos) == castle_fen, "partial castling round trip");
   }
 
@@ -91,6 +98,8 @@ int main() {
   if (short_fen.has_value()) {
     check(short_fen->halfmove_clock() == 0, "short FEN halfmove default");
     check(short_fen->fullmove_number() == 1, "short FEN fullmove default");
+    check(short_fen->key() == compute_key(*short_fen),
+          "short FEN key matches compute_key");
     check(to_fen(*short_fen) == "4k3/8/8/8/8/8/8/4K2R w K - 0 1", "short FEN writes six fields");
   }
 
