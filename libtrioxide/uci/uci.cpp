@@ -12,6 +12,7 @@
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/movegen.hpp"
+#include "trioxide/perft.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
 #include "trioxide/time.hpp"
@@ -63,6 +64,35 @@ std::optional<Square> parse_square(char file, char rank) noexcept {
     return std::nullopt;
   }
   return make_square(file - 'a', rank - '1');
+}
+
+std::string to_lower(std::string_view text) {
+  std::string result;
+  result.reserve(text.size());
+  for (const char c : text) {
+    if (c >= 'A' && c <= 'Z') {
+      result.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else {
+      result.push_back(c);
+    }
+  }
+  return result;
+}
+
+bool iequals(std::string_view a, std::string_view b) {
+  return to_lower(a) == to_lower(b);
+}
+
+std::string join_fields(const std::vector<std::string_view>& fields,
+                        std::size_t begin, std::size_t end) {
+  std::string result;
+  for (std::size_t index = begin; index < end; ++index) {
+    if (!result.empty()) {
+      result.push_back(' ');
+    }
+    result.append(fields[index]);
+  }
+  return result;
 }
 
 position::Position start_position() {
@@ -205,11 +235,56 @@ std::string score_text(types::Score score) {
   return "score cp " + std::to_string(score);
 }
 
+std::string pv_text(const search::Info& info) {
+  if (info.pv.empty()) {
+    return move_to_uci(info.best_move);
+  }
+  std::string text;
+  for (const move::Move& move : info.pv) {
+    if (!text.empty()) {
+      text.push_back(' ');
+    }
+    text.append(move_to_uci(move));
+  }
+  return text;
+}
+
 using EmitFunction = std::function<void(std::string_view)>;
+
+void emit_info(const search::Info& info, const EmitFunction& emit) {
+  const types::Depth seldepth =
+      info.seldepth > 0 ? info.seldepth : info.depth;
+  const std::string line = "info depth " + std::to_string(info.depth) + ' ' +
+                           score_text(info.score) + " seldepth " +
+                           std::to_string(seldepth) + " nodes " +
+                           std::to_string(info.nodes) + " nps " +
+                           std::to_string(info.nps) + " hashfull " +
+                           std::to_string(info.hashfull) + " pv " +
+                           pv_text(info);
+  emit(line);
+}
+
+void run_perft(const position::Position& position, int depth,
+               const EmitFunction& emit) {
+  std::uint64_t total = 0;
+  if (depth == 0) {
+    total = 1;
+  } else {
+    for (const move::Move& move : movegen::generate_legal(position)) {
+      position::Position next = position;
+      next.apply_move(move);
+      const std::uint64_t count = perft::perft(next, depth - 1);
+      total += count;
+      emit(move_to_uci(move) + ": " + std::to_string(count));
+    }
+  }
+  emit("nodes " + std::to_string(total));
+}
 
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
                 const EmitFunction& emit, search::EvalFunction eval,
+                time::Values time_values,
                 const std::atomic<bool>& stop_requested,
                 const std::atomic<bool>& ponderhit_requested) {
   const GoLimits params = parse_go(fields, position.side_to_move());
@@ -218,7 +293,7 @@ void run_search(const position::Position& position,
   if (params.ponder) {
     limits.ponderhit_flag = &ponderhit_requested;
   }
-  const std::int64_t time_ms = time::allocate(params.clock);
+  const std::int64_t time_ms = time::allocate(params.clock, time_values);
   if (params.infinite) {
     limits.max_depth = kInfiniteDepth;
   } else if (time_ms > 0) {
@@ -229,14 +304,7 @@ void run_search(const position::Position& position,
   }
   const auto result = search::search(
       position, limits, eval,
-      [&emit](const search::Info& info) {
-        std::string line = "info depth " + std::to_string(info.depth) + ' ' +
-                           score_text(info.score) + " nodes " +
-                           std::to_string(info.nodes) + " nps " +
-                           std::to_string(info.nps) + " pv " +
-                           move_to_uci(info.best_move);
-        emit(line);
-      });
+      [&emit](const search::Info& info) { emit_info(info, emit); });
   if (result.best_move.is_null()) {
     emit("bestmove 0000");
     return;
@@ -249,6 +317,57 @@ void run_search(const position::Position& position,
     best += " ponder " + move_to_uci(replies.front());
   }
   emit(best);
+}
+
+struct Options {
+  std::size_t hash_mb = 16;
+  int move_overhead_ms = 30;
+  bool ponder = false;
+};
+
+bool apply_setoption(const std::vector<std::string_view>& fields,
+                     Options& options) {
+  if (fields.size() < 3 || !iequals(fields[1], "name")) {
+    return false;
+  }
+  std::size_t value_index = fields.size();
+  for (std::size_t index = 2; index < fields.size(); ++index) {
+    if (iequals(fields[index], "value")) {
+      value_index = index;
+      break;
+    }
+  }
+  if (value_index <= 2 || value_index >= fields.size()) {
+    return false;
+  }
+  const std::string name = to_lower(join_fields(fields, 2, value_index));
+  const std::string value = join_fields(fields, value_index + 1, fields.size());
+  if (name == "hash") {
+    std::uint32_t megabytes = 0;
+    if (!util::parse_unsigned(value, 0, megabytes) || megabytes < 1 ||
+        megabytes > 4096) {
+      return false;
+    }
+    options.hash_mb = megabytes;
+    return true;
+  }
+  if (name == "move overhead") {
+    std::uint32_t milliseconds = 0;
+    if (!util::parse_unsigned(value, 0, milliseconds) || milliseconds > 5000) {
+      return false;
+    }
+    options.move_overhead_ms = static_cast<int>(milliseconds);
+    return false;
+  }
+  if (name == "ponder") {
+    const std::string lowered = to_lower(value);
+    if (lowered == "true" || lowered == "1") {
+      options.ponder = true;
+    } else if (lowered == "false" || lowered == "0") {
+      options.ponder = false;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -305,6 +424,9 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
     output << text << std::endl;
   };
 
+  Options options;
+  search::set_hash_size(options.hash_mb);
+
   std::thread worker;
   std::atomic<bool> stop_requested{false};
   std::atomic<bool> ponderhit_requested{false};
@@ -335,27 +457,51 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       emit("id name " + std::string(info.name) + ' ' +
            std::string(info.version));
       emit("id author " + std::string(info.author));
+      emit("option name Hash type spin default 16 min 1 max 4096");
+      emit("option name Move Overhead type spin default 30 min 0 max 5000");
       emit("option name Ponder type check default false");
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
+    } else if (command == "setoption") {
+      const bool hash_changed = apply_setoption(fields, options);
+      if (hash_changed) {
+        wait_search();
+        search::set_hash_size(options.hash_mb);
+      }
     } else if (command == "ucinewgame") {
       wait_search();
+      search::clear_tables();
       position = start_position();
     } else if (command == "position") {
       wait_search();
       setup_position(fields, position);
+    } else if (command == "d") {
+      emit("info string fen " + fen::to_fen(position));
     } else if (command == "go") {
       wait_search();
+      if (fields.size() >= 2 && fields[1] == "perft") {
+        std::uint32_t depth = 0;
+        if (fields.size() < 3 ||
+            !util::parse_unsigned(fields[2], 0, depth) || depth > 30) {
+          emit("info string invalid perft depth");
+          continue;
+        }
+        run_perft(position, static_cast<int>(depth), emit);
+        continue;
+      }
       stop_requested.store(false, std::memory_order_relaxed);
       ponderhit_requested.store(false, std::memory_order_relaxed);
       std::string go_line = line;
       const position::Position search_position = position;
+      time::Values time_values = info.time_values;
+      time_values.move_overhead_ms = options.move_overhead_ms;
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
-                            search_position, go_line, eval]() {
+                            search_position, go_line, eval,
+                            time_values]() {
         const auto go_fields = util::split_fields(go_line);
-        run_search(search_position, go_fields, emit, eval, stop_requested,
-                   ponderhit_requested);
+        run_search(search_position, go_fields, emit, eval, time_values,
+                   stop_requested, ponderhit_requested);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);

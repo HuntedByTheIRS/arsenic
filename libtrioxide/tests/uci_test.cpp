@@ -171,6 +171,12 @@ int main() {
   const std::string text = output.str();
   check(contains(text, "id name TestEngine 1.2.3"), "uci id name");
   check(contains(text, "id author tester"), "uci id author");
+  check(contains(text, "option name Hash type spin default 16 min 1 max 4096"),
+        "advertises Hash option");
+  check(contains(
+            text,
+            "option name Move Overhead type spin default 30 min 0 max 5000"),
+        "advertises Move Overhead option");
   check(contains(text, "option name Ponder type check default false"),
         "advertises Ponder option");
   check(contains(text, "uciok"), "uciok reply");
@@ -222,6 +228,9 @@ int main() {
   const std::string search_text = search_output.str();
   check(contains(search_text, "info depth 1 score mate 1"), "reports mate info");
   check(contains(search_text, " nps "), "info includes nps");
+  check(contains(search_text, " seldepth "), "info includes seldepth");
+  check(contains(search_text, " hashfull "), "info includes hashfull");
+  check(contains(search_text, " pv "), "info includes pv");
   check(has_positive_field(search_text, "nps"), "reported nps is positive");
   check(contains(search_text, "bestmove a1a8"), "prints mating bestmove");
   const auto limited_moves = bestmoves(search_text);
@@ -320,6 +329,67 @@ int main() {
   check(ponder_stop_moves.size() == 1 && start.has_value() &&
             is_legal_in(*start, ponder_stop_moves[0]),
         "stop ends pondering with a legal bestmove");
+
+  std::istringstream perft_script(
+      "position startpos\n"
+      "go perft 2\n"
+      "quit\n");
+  std::ostringstream perft_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, perft_script, perft_output);
+  const std::string perft_text = perft_output.str();
+  check(contains(perft_text, "e2e4: 20"), "perft prints divide counts");
+  check(contains(perft_text, "nodes 400"), "perft prints total nodes");
+  check(!contains(perft_text, "bestmove"), "perft does not start a search");
+
+  std::istringstream perft_bad_script(
+      "position startpos\n"
+      "go perft\n"
+      "go perft x\n"
+      "go perft -1\n"
+      "quit\n");
+  std::ostringstream perft_bad_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, perft_bad_script,
+      perft_bad_output);
+  check(contains(perft_bad_output.str(), "info string invalid perft depth"),
+        "invalid perft depth is reported");
+
+  std::istringstream debug_script(
+      "position startpos\n"
+      "d\n"
+      "quit\n");
+  std::ostringstream debug_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, debug_script, debug_output);
+  check(contains(debug_output.str(),
+                 "info string fen "
+                 "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+        "d prints position fen");
+
+  std::istringstream options_script(
+      "uci\n"
+      "setoption name Hash value 64\n"
+      "setoption name Move Overhead value 100\n"
+      "setoption name Ponder value true\n"
+      "setoption name hash value 32\n"
+      "setoption name Unknown value 1\n"
+      "setoption name Hash value abc\n"
+      "setoption\n"
+      "boguscommand\n"
+      "ucinewgame\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "quit\n");
+  std::ostringstream options_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, options_script,
+      options_output);
+  const std::string options_text = options_output.str();
+  check(contains(options_text, "option name Hash type spin default 16 min 1 max 4096"),
+        "options script advertises Hash");
+  check(contains(options_text, "option name Move Overhead type spin default 30 min 0 max 5000"),
+        "options script advertises Move Overhead");
+  const auto options_moves = bestmoves(options_text);
+  check(options_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, options_moves[0]),
+        "malformed setoption and unknown commands are ignored safely");
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
