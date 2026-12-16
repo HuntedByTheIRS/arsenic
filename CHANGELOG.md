@@ -2,7 +2,29 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.1.8)
+## 0.2.7
+
+Milestone 0.2: beat Stockfish at depth 2. Verified with 9 wins, 10 draws, and 1 loss (70%, +147 Elo) in 20 games at 200 ms per move against Stockfish 19 limited to depth 2.
+
+### Added
+
+- Transposition table module with 4-way buckets, exact/lower/upper bounds, depth-aware replacement, configurable size, clearing, and occupied permille reporting (`96351c1`).
+- Search rewrite with principal variation search, aspiration windows, null-move pruning, late move reductions, check extensions, mate distance pruning, ordered quiescence with delta pruning, hash/MVV-LVA/killer/history move ordering, full PV, seldepth, and hashfull reporting (`e68ba13`, `2bcf1c6`).
+- Search and transposition table tests for bounds, replacement, mate tactics, legal PV, determinism, and table controls (`2b4cb52`).
+- Tapered evaluation with separate middlegame and endgame king tables, doubled/isolated/passed pawn terms, bishop pair, mobility, pawn shield, king attack pressure, and tempo, all tunable through zero-default `Parameters` fields (`192bb84`).
+- Engine-specific evaluation tuning: Arsenic favors positional terms, Ratsbane favors passed pawns and king attacks (`e3670fc`, `e0eebff`).
+- UCI options `Hash` and `Move Overhead` next to `Ponder`, `setoption` parsing, `go perft`, `d` for FEN output, and `info` lines with seldepth, hashfull, and a full principal variation (`00fb383`).
+- `go searchmoves` root move restriction in the search `Limits` struct and UCI parser (`78bc82f`, `1882455`).
+- Per-engine time values with configurable move overhead, advertised and overridable through the UCI option (`3b01762`, `1882455`).
+- Match harness `tools/match.py`, benchmark wrapper `tools/bench.sh`, and tools documentation (`a7ff2e2`, `5892d7f`).
+
+### Changed
+
+- Attack lookups use precomputed leaper tables and magic bitboards for sliders; perft is about 2.4 times faster in release builds (`1a59141`, `9da9e64`, `3b121f6`).
+- Attack, movegen, and perft tests cover blockers, edges, colors, en passant pins, castling through check, promotions, check evasions, and deeper perft counts (`a174271`).
+- README rewritten with the logo, strength results, UCI options, and harness usage (`211b0e8`).
+
+## 0.1.8
 
 ### Added
 

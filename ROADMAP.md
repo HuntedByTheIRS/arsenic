@@ -7,7 +7,7 @@ Goals for the first two milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.1.8 complete (usable releases). Milestone 0.1 is closed; next up is 0.2.1.
+Current state: 0.2.7 complete (milestone 0.2 verified). Next up is planning milestone 0.3.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -33,3 +33,5 @@ Arsenic must score a clear match win against Stockfish limited to depth 2. Ratsb
 - 0.2.5 Time management tailored per engine: stable allocation for Arsenic, fast decisions for Ratsbane.
 - 0.2.6 Match harness and benchmark script that runs games against Stockfish at fixed depth and records Elo or score.
 - 0.2.7 Release 0.2: pass tests and sanitizers, verify the depth-2 match win, and tag the milestone.
+
+Milestone 0.2 verification: all tests pass in debug and sanitizer builds, and Arsenic scored 9 wins, 10 draws, 1 loss (70%, +147 Elo) in 20 games at 200 ms per move against Stockfish 19 limited to depth 2.
