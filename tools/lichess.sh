@@ -6,19 +6,22 @@ BOT_DIR="${LICHESS_BOT_DIR:-$ROOT/tools/lichess-bot}"
 CONFIG="${LICHESS_BOT_CONFIG:-$ROOT/tools/lichess-config.yml}"
 ENGINE="arsenic"
 SETUP_ONLY=0
+SETUP_BOT=0
 
 usage() {
-  echo "usage: tools/lichess.sh [arsenic|ratsbane] [--setup]"
+  echo "usage: tools/lichess.sh [arsenic|ratsbane] [--setup] [--setup-bot]"
   echo
   echo "Downloads lichess-bot, installs its Python dependencies, points it at the"
   echo "chosen engine, and runs the bot. LICHESS_API_KEY must be set in the environment."
-  echo "  --setup   prepare everything and write the config, but do not connect"
+  echo "  --setup       prepare everything and write the config, but do not connect"
+  echo "  --setup-bot   upgrade the Lichess account to a bot account, with confirmation"
 }
 
 for arg in "$@"; do
   case "$arg" in
     arsenic|ratsbane) ENGINE="$arg" ;;
     --setup) SETUP_ONLY=1 ;;
+    --setup-bot) SETUP_BOT=1 ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "unknown argument: $arg" >&2
@@ -97,6 +100,73 @@ replace_once(r"^  ponder: true.*$", "  ponder: false")
 Path(config_path).write_text(text)
 PY
 chmod 600 "$CONFIG"
+
+if [[ $SETUP_BOT -eq 1 ]]; then
+  account_info="$("$VENV/bin/python" - "$LICHESS_API_KEY" <<'PY'
+import sys
+
+import requests
+
+token = sys.argv[1]
+headers = {"Authorization": f"Bearer {token}"}
+
+try:
+    response = requests.get(
+        "https://lichess.org/api/account", headers=headers, timeout=30
+    )
+except requests.RequestException as exc:
+    raise SystemExit(f"error: could not contact lichess: {exc}")
+if response.status_code == 401:
+    raise SystemExit("error: LICHESS_API_KEY was rejected by lichess")
+if not response.ok:
+    raise SystemExit(
+        f"error: checking the account failed with HTTP {response.status_code}"
+    )
+
+account = response.json()
+print(account.get("username") or "unknown")
+print(account.get("title") or "")
+PY
+)"
+  username="${account_info%%$'\n'*}"
+  title="${account_info#*$'\n'}"
+  if [[ "${title,,}" == "bot" ]]; then
+    echo "Account $username is already a Lichess bot account."
+  else
+    echo "This will upgrade the Lichess account $username to a bot account."
+    echo "Bot accounts cannot play normal games and the upgrade cannot be undone."
+    answer=""
+    read -r -p "Upgrade to a bot account? [y/N] " answer || true
+    answer="${answer,,}"
+    if [[ "$answer" != "y" && "$answer" != "yes" ]]; then
+      echo "Upgrade cancelled." >&2
+      exit 1
+    fi
+    "$VENV/bin/python" - "$LICHESS_API_KEY" "$username" <<'PY'
+import sys
+
+import requests
+
+token, username = sys.argv[1], sys.argv[2]
+headers = {"Authorization": f"Bearer {token}"}
+
+try:
+    upgrade = requests.post(
+        "https://lichess.org/api/bot/account/upgrade", headers=headers, timeout=30
+    )
+except requests.RequestException as exc:
+    raise SystemExit(f"error: could not contact lichess: {exc}")
+if not upgrade.ok:
+    detail = upgrade.text.strip()
+    suffix = f": {detail}" if detail else ""
+    raise SystemExit(
+        f"error: bot account upgrade failed with HTTP {upgrade.status_code}{suffix}"
+    )
+
+print(f"Upgraded {username} to a Lichess bot account.")
+PY
+  fi
+fi
 
 if [[ $SETUP_ONLY -eq 1 ]]; then
   echo "setup complete"
