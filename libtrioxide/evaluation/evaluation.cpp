@@ -1,5 +1,8 @@
 #include "trioxide/evaluation.hpp"
 
+#include <array>
+
+#include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
 #include "trioxide/types.hpp"
 
@@ -7,10 +10,13 @@ namespace trioxide::evaluation {
 
 namespace {
 
+using types::Bitboard;
 using types::Color;
 using types::PieceType;
 using types::Score;
 using types::Square;
+
+constexpr int kMaxPhase = 24;
 
 constexpr PieceSquareTable kPawnView = {
     0,   0,   0,   0,   0,   0,   0,   0,
@@ -78,6 +84,44 @@ constexpr PieceSquareTable kKingView = {
     20,  30,  10,  0,   0,   10,  30,  20,
 };
 
+constexpr PieceSquareTable kKingEndgameView = {
+    -30, -20, -10, -5,  -5,  -10, -20, -30,
+    -20, -10, 0,   10,  10,  0,   -10, -20,
+    -10, 0,   20,  30,  30,  20,  0,   -10,
+    -5,  10,  30,  40,  40,  30,  10,  -5,
+    -5,  10,  30,  40,  40,  30,  10,  -5,
+    -10, 0,   20,  30,  30,  20,  0,   -10,
+    -20, -10, 0,   10,  10,  0,   -10, -20,
+    -30, -20, -10, -5,  -5,  -10, -20, -30,
+};
+
+constexpr std::array<std::array<Bitboard, 64>, 2> make_passed_masks() noexcept {
+  std::array<std::array<Bitboard, 64>, 2> masks{};
+  for (int color_index = 0; color_index < 2; ++color_index) {
+    const int direction = color_index == 0 ? 1 : -1;
+    for (int square = 0; square < 64; ++square) {
+      const int file = square & 7;
+      const int rank = square >> 3;
+      Bitboard mask = 0;
+      for (int offset = -1; offset <= 1; ++offset) {
+        const int file_index = file + offset;
+        if (file_index < 0 || file_index > 7) {
+          continue;
+        }
+        for (int rank_index = rank + direction;
+             rank_index >= 0 && rank_index < 8;
+             rank_index += direction) {
+          mask |= Bitboard{1} << (rank_index * 8 + file_index);
+        }
+      }
+      masks[color_index][square] = mask;
+    }
+  }
+  return masks;
+}
+
+constexpr auto kPassedMasks = make_passed_masks();
+
 Parameters make_default_parameters() noexcept {
   Parameters parameters;
   parameters.piece_values = {100, 320, 330, 500, 900, 0};
@@ -93,26 +137,226 @@ Parameters make_default_parameters() noexcept {
   parameters.piece_square[rook] = make_table_from_view(kRookView);
   parameters.piece_square[queen] = make_table_from_view(kQueenView);
   parameters.piece_square[king] = make_table_from_view(kKingView);
+
+  parameters.king_endgame_weight = 1;
+  parameters.king_endgame = make_table_from_view(kKingEndgameView);
+
+  // Keep tempo zero by default so the start position stays exactly even.
+  parameters.tempo_bonus = 0;
+  parameters.bishop_pair_bonus = {25, 40};
+  parameters.doubled_pawn_penalty = {12, 24};
+  parameters.isolated_pawn_penalty = {14, 20};
+  parameters.passed_pawn_bonus = {{
+      {0, 0},     {5, 10},    {10, 20},   {20, 35},
+      {35, 60},   {60, 100},  {100, 150}, {0, 0},
+  }};
+
+  parameters.mobility[pawn] = {0, 0};
+  parameters.mobility[knight] = {4, 4};
+  parameters.mobility[bishop] = {3, 4};
+  parameters.mobility[rook] = {2, 3};
+  parameters.mobility[queen] = {1, 2};
+  parameters.mobility[king] = {0, 0};
+
+  parameters.pawn_shield_bonus = {12, 0};
+  parameters.king_attack_weight[pawn] = {2, 0};
+  parameters.king_attack_weight[knight] = {12, 2};
+  parameters.king_attack_weight[bishop] = {8, 2};
+  parameters.king_attack_weight[rook] = {14, 3};
+  parameters.king_attack_weight[queen] = {20, 5};
+  parameters.king_attack_weight[king] = {0, 0};
   return parameters;
 }
 
-Score score_for_color(const position::Position& position, Color color,
-                      const Parameters& parameters) noexcept {
+int game_phase(const position::Position& position) noexcept {
+  int phase = 0;
+  for (const Color color : {Color::White, Color::Black}) {
+    phase += bitboard::popcount(position.pieces(color, PieceType::Knight));
+    phase += bitboard::popcount(position.pieces(color, PieceType::Bishop));
+    phase += 2 * bitboard::popcount(position.pieces(color, PieceType::Rook));
+    phase += 4 * bitboard::popcount(position.pieces(color, PieceType::Queen));
+  }
+  return phase > kMaxPhase ? kMaxPhase : phase;
+}
+
+Score blend(const TaperedValue& value, int phase) noexcept {
+  return (value.middlegame * phase + value.endgame * (kMaxPhase - phase)) /
+         kMaxPhase;
+}
+
+int table_index(Color color, Square square) noexcept {
+  const int index = static_cast<int>(square);
+  return color == Color::White ? index : (index ^ 56);
+}
+
+int relative_rank(Color color, Square square) noexcept {
+  const int rank = types::rank_of(square);
+  return color == Color::White ? rank : 7 - rank;
+}
+
+Score pawn_structure_score(const position::Position& position, Color color,
+                           const Parameters& parameters, int phase) noexcept {
   Score total = 0;
-  const bool is_white = color == Color::White;
+  const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+  const Bitboard enemy_pawns =
+      position.pieces(types::opposite(color), PieceType::Pawn);
+
+  const Score doubled = blend(parameters.doubled_pawn_penalty, phase);
+  if (doubled != 0) {
+    for (int file = 0; file < 8; ++file) {
+      const int count =
+          bitboard::popcount(pawns & bitboard::file_bb(file));
+      if (count > 1) {
+        total -= doubled * (count - 1);
+      }
+    }
+  }
+
+  const Score isolated = blend(parameters.isolated_pawn_penalty, phase);
+  if (isolated != 0) {
+    Bitboard remaining = pawns;
+    while (remaining != 0) {
+      const Square square = bitboard::pop_lsb(remaining);
+      const int file = types::file_of(square);
+      Bitboard adjacent = 0;
+      if (file > 0) {
+        adjacent |= bitboard::file_bb(file - 1);
+      }
+      if (file < 7) {
+        adjacent |= bitboard::file_bb(file + 1);
+      }
+      if ((pawns & adjacent) == 0) {
+        total -= isolated;
+      }
+    }
+  }
+
+  Bitboard remaining = pawns;
+  while (remaining != 0) {
+    const Square square = bitboard::pop_lsb(remaining);
+    const int color_index = color == Color::White ? 0 : 1;
+    if ((enemy_pawns & kPassedMasks[color_index][static_cast<int>(square)]) ==
+        0) {
+      total += blend(parameters.passed_pawn_bonus[relative_rank(color, square)],
+                     phase);
+    }
+  }
+  return total;
+}
+
+Score mobility_score(const position::Position& position, Color color,
+                     const Parameters& parameters, int phase) noexcept {
+  Score total = 0;
+  const Bitboard occupied = position.occupancy();
+  const Bitboard own_occupied = position.occupancy(color);
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    const Score weight = blend(parameters.mobility[index], phase);
+    if (weight == 0) {
+      continue;
+    }
+    const auto type = static_cast<PieceType>(index);
+    Bitboard pieces = position.pieces(color, type);
+    while (pieces != 0) {
+      const Square square = bitboard::pop_lsb(pieces);
+      const Bitboard attacks = attack::attacks_from(type, color, square, occupied);
+      const int moves = bitboard::popcount(attacks & ~own_occupied);
+      total += weight * moves;
+    }
+  }
+  return total;
+}
+
+Score king_safety_score(const position::Position& position, Color color,
+                        const Parameters& parameters, int phase) noexcept {
+  const Square king = position.king_square(color);
+  if (king == Square::None) {
+    return 0;
+  }
+  Score total = 0;
+
+  const Score shield = blend(parameters.pawn_shield_bonus, phase);
+  if (shield != 0) {
+    const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    const int direction = color == Color::White ? 1 : -1;
+    const int king_file = types::file_of(king);
+    const int king_rank = types::rank_of(king);
+    for (int offset = -1; offset <= 1; ++offset) {
+      const int file = king_file + offset;
+      if (file < 0 || file > 7) {
+        continue;
+      }
+      bool has_shield = false;
+      for (int step = 1; step <= 2; ++step) {
+        const int rank = king_rank + direction * step;
+        if (rank < 0 || rank > 7) {
+          continue;
+        }
+        if ((pawns & bitboard::square_bb(types::make_square(file, rank))) != 0) {
+          has_shield = true;
+          break;
+        }
+      }
+      if (has_shield) {
+        total += shield;
+      }
+    }
+  }
+
+  const Bitboard occupied = position.occupancy();
+  const Bitboard king_zone =
+      attack::king_attacks(king) | bitboard::square_bb(king);
+  const Color enemy = types::opposite(color);
+  for (int index = static_cast<int>(PieceType::Pawn);
+       index < static_cast<int>(PieceType::King); ++index) {
+    const Score weight = blend(parameters.king_attack_weight[index], phase);
+    if (weight == 0) {
+      continue;
+    }
+    const auto type = static_cast<PieceType>(index);
+    Bitboard pieces = position.pieces(enemy, type);
+    while (pieces != 0) {
+      const Square square = bitboard::pop_lsb(pieces);
+      const Bitboard attacks =
+          attack::attacks_from(type, enemy, square, occupied);
+      if ((attacks & king_zone) != 0) {
+        total -= weight;
+      }
+    }
+  }
+  return total;
+}
+
+Score score_for_color(const position::Position& position, Color color,
+                      const Parameters& parameters, int phase) noexcept {
+  Score total = 0;
   for (int index = 0; index < 6; ++index) {
     const auto type = static_cast<PieceType>(index);
-    types::Bitboard pieces = position.pieces(color, type);
+    Bitboard pieces = position.pieces(color, type);
     total += parameters.piece_values[index] *
              static_cast<Score>(bitboard::popcount(pieces));
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
-      const int table_index =
-          is_white ? static_cast<int>(square)
-                   : (static_cast<int>(square) ^ 56);
-      total += parameters.piece_square[index][table_index];
+      total += parameters.piece_square[index][table_index(color, square)];
     }
   }
+
+  const int king_index = static_cast<int>(PieceType::King);
+  const Square king = position.king_square(color);
+  if (king != Square::None && parameters.king_endgame_weight != 0) {
+    const int index = table_index(color, king);
+    const Score middlegame = parameters.piece_square[king_index][index];
+    const Score endgame = parameters.king_endgame[index];
+    total += (endgame - middlegame) * (kMaxPhase - phase) *
+             parameters.king_endgame_weight / kMaxPhase;
+  }
+
+  if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2) {
+    total += blend(parameters.bishop_pair_bonus, phase);
+  }
+  total += pawn_structure_score(position, color, parameters, phase);
+  total += mobility_score(position, color, parameters, phase);
+  total += king_safety_score(position, color, parameters, phase);
   return total;
 }
 
@@ -125,12 +369,13 @@ const Parameters& default_parameters() noexcept {
 
 types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept {
-  const Score white =
-      score_for_color(position, Color::White, parameters);
-  const Score black =
-      score_for_color(position, Color::Black, parameters);
+  const int phase = game_phase(position);
+  const Score white = score_for_color(position, Color::White, parameters, phase);
+  const Score black = score_for_color(position, Color::Black, parameters, phase);
   const Score difference = white - black;
-  return position.side_to_move() == Color::White ? difference : -difference;
+  const Score relative = position.side_to_move() == Color::White ? difference
+                                                                 : -difference;
+  return relative + parameters.tempo_bonus;
 }
 
 types::Score evaluate(const position::Position& position) noexcept {

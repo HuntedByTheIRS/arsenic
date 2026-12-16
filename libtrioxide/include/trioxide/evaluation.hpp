@@ -9,9 +9,33 @@ namespace trioxide::evaluation {
 
 using PieceSquareTable = std::array<types::Score, 64>;
 
+// A term with separate middlegame and endgame values. The evaluator blends
+// them by game phase, where 24 is a full set of non-pawn material.
+struct TaperedValue {
+  types::Score middlegame{};
+  types::Score endgame{};
+};
+
 struct Parameters {
   std::array<types::Score, 6> piece_values{};
   std::array<PieceSquareTable, 6> piece_square{};
+
+  // Blends the middlegame king table toward king_endgame as material leaves
+  // the board. Zero leaves piece_square untouched, so partially filled
+  // parameters keep material and piece-square behavior only.
+  types::Score king_endgame_weight{};
+  PieceSquareTable king_endgame{};
+
+  types::Score tempo_bonus{};
+
+  TaperedValue bishop_pair_bonus{};
+  TaperedValue doubled_pawn_penalty{};
+  TaperedValue isolated_pawn_penalty{};
+  std::array<TaperedValue, 8> passed_pawn_bonus{};
+
+  std::array<TaperedValue, 6> mobility{};
+  TaperedValue pawn_shield_bonus{};
+  std::array<TaperedValue, 6> king_attack_weight{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
