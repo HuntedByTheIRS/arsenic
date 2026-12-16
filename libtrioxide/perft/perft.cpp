@@ -25,7 +25,7 @@ std::uint64_t count_nodes(position::Position& position, int depth,
   std::uint64_t nodes = 0;
   for (const Move& move : moves) {
     position::Position next = position;
-    next.apply_move(move);
+    next.apply_move_no_key(move);
     nodes += count_nodes(next, depth - 1, move_stack);
   }
   return nodes;

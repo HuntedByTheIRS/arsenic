@@ -59,9 +59,17 @@ class Position {
   void set_halfmove_clock(std::uint32_t clock) noexcept;
   void set_fullmove_number(std::uint32_t number) noexcept;
   void apply_move(const move::Move& move) noexcept;
+  // Leaves key() stale. Callers must refresh_key() before using the key.
+  void apply_move_no_key(const move::Move& move) noexcept;
   void refresh_key() noexcept;
 
  private:
+  template <bool UpdateKey>
+  void put_piece_impl(types::Square square, types::Piece piece) noexcept;
+  template <bool UpdateKey>
+  void clear_square_impl(types::Square square) noexcept;
+  template <bool UpdateKey>
+  void apply_move_impl(const move::Move& move) noexcept;
   types::Bitboard pieces_[2][6] = {};
   types::Bitboard occupied_[2] = {};
   std::array<types::Piece, 64> board_{};
