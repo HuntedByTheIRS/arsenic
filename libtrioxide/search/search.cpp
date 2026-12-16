@@ -365,7 +365,8 @@ class Searcher {
            const std::vector<move::Move>& search_moves,
            const std::vector<types::Key>& history_keys,
            const std::atomic<bool>* shared_stop_flag = nullptr,
-           int variant = 0)
+           int variant = 0,
+           std::atomic<std::uint64_t>* shared_nodes = nullptr)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
@@ -375,6 +376,7 @@ class Searcher {
         pondering_(ponderhit_flag != nullptr),
         variant_(variant),
         start_(std::chrono::steady_clock::now()),
+        shared_nodes_(shared_nodes),
         search_moves_(search_moves),
         history_keys_(history_keys.begin(), history_keys.end()) {
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
@@ -411,9 +413,29 @@ class Searcher {
     return elapsed_ms() >= max_time_ms_;
   }
 
-  std::uint64_t nps() const noexcept {
+  void publish_nodes() noexcept {
+    if (shared_nodes_ == nullptr) {
+      return;
+    }
+    const std::uint64_t delta = nodes_ - published_nodes_;
+    if (delta != 0) {
+      shared_nodes_->fetch_add(delta, std::memory_order_relaxed);
+      published_nodes_ = nodes_;
+    }
+  }
+
+  std::uint64_t total_nodes() noexcept {
+    publish_nodes();
+    if (shared_nodes_ != nullptr) {
+      return shared_nodes_->load(std::memory_order_relaxed);
+    }
+    return nodes_;
+  }
+
+  std::uint64_t nps() noexcept {
+    const std::uint64_t total = total_nodes();
     const std::uint64_t ms = elapsed_ms() > 0 ? elapsed_ms() : 1;
-    return nodes_ * 1000 / ms;
+    return total * 1000 / ms;
   }
 
   bool is_pondering() const noexcept {
@@ -617,8 +639,11 @@ class Searcher {
       stopped_ = true;
       return;
     }
-    if (max_time_ms_ != 0 && (nodes_ & 1023) == 0 && out_of_time()) {
-      stopped_ = true;
+    if ((nodes_ & 1023) == 0) {
+      publish_nodes();
+      if (max_time_ms_ != 0 && out_of_time()) {
+        stopped_ = true;
+      }
     }
   }
 
@@ -1409,6 +1434,8 @@ class Searcher {
   int variant_ = 0;
   std::chrono::steady_clock::time_point start_;
   std::uint64_t nodes_ = 0;
+  std::atomic<std::uint64_t>* shared_nodes_ = nullptr;
+  std::uint64_t published_nodes_ = 0;
   std::uint64_t root_nodes_total_ = 0;
   std::uint64_t root_best_nodes_ = 0;
   bool stopped_ = false;
@@ -1442,11 +1469,12 @@ class Searcher {
 Result run_deepening(const position::Position& position, const Limits& limits,
                      EvalFunction eval, const std::atomic<bool>* shared_stop,
                      int variant, move::Move fallback_best,
-                     const InfoCallback& info, bool report_info) {
+                     const InfoCallback& info, bool report_info,
+                     std::atomic<std::uint64_t>* shared_nodes = nullptr) {
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
                     limits.search_moves, limits.history_keys, shared_stop,
-                    variant);
+                    variant, shared_nodes);
   Result result;
   result.best_move = fallback_best;
   Score prev_score = 0;
@@ -1505,7 +1533,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     result.score = score;
     result.depth = depth;
     result.seldepth = searcher.seldepth();
-    result.nodes = searcher.nodes();
+    result.nodes = searcher.total_nodes();
     result.nps = searcher.nps();
     result.pv = searcher.pv();
     const bool same_best = have_previous && best == previous_best;
@@ -1551,7 +1579,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
   if (searcher.is_pondering()) {
     searcher.wait_for_ponderhit();
   }
-  result.nodes = searcher.nodes();
+  result.nodes = searcher.total_nodes();
   result.nps = searcher.nps();
   return result;
 }
@@ -1604,14 +1632,18 @@ Result search(const position::Position& position, const Limits& limits,
   const int thread_count = std::clamp(limits.threads, 1, 256);
   bool use_smp = thread_count > 1 && limits.ponderhit_flag == nullptr;
   std::atomic<bool> smp_stop{false};
+  std::atomic<std::uint64_t> shared_nodes{0};
+  const auto search_start = std::chrono::steady_clock::now();
   std::vector<std::thread> workers;
   if (use_smp) {
     workers.reserve(static_cast<std::size_t>(thread_count - 1));
     try {
       for (int index = 1; index < thread_count; ++index) {
-        workers.emplace_back([&position, &limits, eval, &smp_stop, index]() {
+        workers.emplace_back([&position, &limits, eval, &smp_stop,
+                              &shared_nodes, index]() {
           run_deepening(position, limits, eval, &smp_stop, index,
-                        move::Move::none(), InfoCallback{}, false);
+                        move::Move::none(), InfoCallback{}, false,
+                        &shared_nodes);
         });
       }
     } catch (...) {
@@ -1627,12 +1659,20 @@ Result search(const position::Position& position, const Limits& limits,
   }
   Result result = run_deepening(
       position, limits, eval, use_smp ? &smp_stop : nullptr, 0, legal.front(),
-      info, true);
+      info, true, use_smp ? &shared_nodes : nullptr);
   if (use_smp) {
     smp_stop.store(true, std::memory_order_relaxed);
     for (std::thread& worker : workers) {
       worker.join();
     }
+    const std::uint64_t total_nodes =
+        shared_nodes.load(std::memory_order_relaxed);
+    const std::uint64_t total_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - search_start)
+            .count());
+    result.nodes = total_nodes;
+    result.nps = total_nodes * 1000 / (total_ms > 0 ? total_ms : 1);
   }
   return result;
 }

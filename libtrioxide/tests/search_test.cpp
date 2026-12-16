@@ -571,6 +571,26 @@ int main() {
   {
     clear_tables();
     const Position start = must_parse(trioxide::fen::kStartFen);
+    std::uint64_t last_info_nodes = 0;
+    Limits limits{.max_depth = 4};
+    limits.threads = 4;
+    const auto result = search(
+        start, limits, trioxide::evaluation::evaluate,
+        [&last_info_nodes](const Info& info) {
+          last_info_nodes = info.nodes;
+        });
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "multithreaded info search returns a legal move");
+    check(result.nodes > 0 && result.nps > 0,
+          "multithreaded info search reports positive totals");
+    check(last_info_nodes > 0,
+          "multithreaded info lines report positive nodes");
+    check(result.nodes >= last_info_nodes,
+          "multithreaded result nodes include worker totals");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
     Limits limits{.max_depth = 6, .max_nodes = 50};
     limits.threads = 4;
     const auto result = search(start, limits);
