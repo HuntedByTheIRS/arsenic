@@ -25,26 +25,57 @@ constexpr std::size_t kBucketSize = 4;
 struct Entry {
   Key key = 0;
   std::int16_t score = 0;
+  std::int16_t eval = 0;
   std::int16_t depth = 0;
-  std::uint32_t move_bound = 0;
+  std::uint32_t move_info = 0;
 };
 
-static_assert(sizeof(Entry) == 16);
+static_assert(sizeof(Entry) == 24);
 
-constexpr std::uint32_t kMoveMask = 0x00FFFFFFu;
-constexpr int kBoundShift = 24;
+constexpr std::uint32_t kMoveBits = 19;
+constexpr std::uint32_t kMoveMask = (1u << kMoveBits) - 1u;
+constexpr int kBoundShift = 19;
+constexpr int kPvShift = 21;
+constexpr int kAgeShift = 22;
+constexpr int kEvalValidShift = 31;
+constexpr std::uint32_t kAgeMask = 0x1FFu;
 
-std::uint32_t pack_move_bound(move::Move best_move, Bound bound) noexcept {
-  return (best_move.raw() & kMoveMask) |
-         (static_cast<std::uint32_t>(bound) << kBoundShift);
+std::uint32_t pack_move(move::Move best_move) noexcept {
+  const std::uint32_t raw = best_move.raw();
+  const std::uint32_t from = raw & 0x3Fu;
+  const std::uint32_t to = (raw >> 6) & 0x3Fu;
+  const std::uint32_t promotion = (raw >> 12) & 0x07u;
+  const std::uint32_t flags = (raw >> 16) & 0x0Fu;
+  return from | (to << 6) | (promotion << 12) | (flags << 15);
 }
 
-Bound unpack_bound(std::uint32_t move_bound) noexcept {
-  return static_cast<Bound>((move_bound >> kBoundShift) & 0x03u);
+std::uint32_t pack_move_info(move::Move best_move, Bound bound, bool is_pv,
+                             std::uint32_t age, bool has_eval) noexcept {
+  return pack_move(best_move) |
+         (static_cast<std::uint32_t>(bound) << kBoundShift) |
+         (static_cast<std::uint32_t>(is_pv ? 1u : 0u) << kPvShift) |
+         ((age & kAgeMask) << kAgeShift) |
+         (static_cast<std::uint32_t>(has_eval ? 1u : 0u) << kEvalValidShift);
 }
 
-move::Move unpack_move(std::uint32_t move_bound) noexcept {
-  const std::uint32_t raw = move_bound & kMoveMask;
+Bound unpack_bound(std::uint32_t move_info) noexcept {
+  return static_cast<Bound>((move_info >> kBoundShift) & 0x03u);
+}
+
+bool unpack_pv(std::uint32_t move_info) noexcept {
+  return ((move_info >> kPvShift) & 0x01u) != 0;
+}
+
+std::uint32_t unpack_age(std::uint32_t move_info) noexcept {
+  return (move_info >> kAgeShift) & kAgeMask;
+}
+
+bool unpack_has_eval(std::uint32_t move_info) noexcept {
+  return ((move_info >> kEvalValidShift) & 0x01u) != 0;
+}
+
+move::Move unpack_move(std::uint32_t move_info) noexcept {
+  const std::uint32_t raw = move_info & kMoveMask;
   const auto from = static_cast<types::Square>(raw & 0x3Fu);
   const auto to = static_cast<types::Square>((raw >> 6) & 0x3Fu);
   types::PieceType promotion = types::PieceType::None;
@@ -64,19 +95,24 @@ move::Move unpack_move(std::uint32_t move_bound) noexcept {
     default:
       break;
   }
-  const auto flags = static_cast<move::MoveFlags>((raw >> 16) & 0xFFu);
+  const auto flags =
+      static_cast<move::MoveFlags>((raw >> 15) & 0x0Fu);
   return move::Move(from, to, promotion, flags);
 }
 
 Entry make_entry(Key key, std::int16_t depth, Score score, Bound bound,
-                 move::Move best_move) noexcept {
+                 move::Move best_move, Score static_eval, bool is_pv,
+                 bool has_eval, std::uint32_t age) noexcept {
   Entry entry;
   entry.key = key;
   entry.score = static_cast<std::int16_t>(
       std::clamp<Score>(score, static_cast<Score>(-32768),
                         static_cast<Score>(32767)));
+  entry.eval = static_cast<std::int16_t>(
+      std::clamp<Score>(static_eval, static_cast<Score>(-32768),
+                        static_cast<Score>(32767)));
   entry.depth = depth;
-  entry.move_bound = pack_move_bound(best_move, bound);
+  entry.move_info = pack_move_info(best_move, bound, is_pv, age, has_eval);
   return entry;
 }
 
@@ -86,6 +122,7 @@ struct Table {
   std::size_t entries_count = 0;
   std::size_t buckets = 0;
   std::atomic<std::uint64_t> occupied{0};
+  std::atomic<std::uint32_t> age{0};
   std::atomic<bool> initialized{false};
   std::mutex init_mutex;
 };
@@ -134,6 +171,7 @@ bool allocate_storage(Table& t, std::size_t count) noexcept {
     t.entries_count = count;
     t.buckets = buckets;
     t.occupied.store(0, std::memory_order_relaxed);
+    t.age.store(0, std::memory_order_relaxed);
     return true;
   } catch (...) {
     t.entries.reset();
@@ -141,6 +179,7 @@ bool allocate_storage(Table& t, std::size_t count) noexcept {
     t.entries_count = 0;
     t.buckets = 0;
     t.occupied.store(0, std::memory_order_relaxed);
+    t.age.store(0, std::memory_order_relaxed);
     return false;
   }
 }
@@ -157,11 +196,17 @@ void ensure_allocated(Table& t) noexcept {
   t.initialized.store(true, std::memory_order_release);
 }
 
-int entry_value(const Entry& entry) noexcept {
-  const Bound bound = unpack_bound(entry.move_bound);
+int entry_value(const Entry& entry, std::uint32_t current_age) noexcept {
+  const Bound bound = unpack_bound(entry.move_info);
   const int exact = bound == Bound::Exact ? 2 : 0;
-  const int has_move = (entry.move_bound & kMoveMask) == 0 ? 0 : 1;
-  return static_cast<int>(entry.depth) * 4 + exact + has_move;
+  const int has_move = (entry.move_info & kMoveMask) == 0 ? 0 : 1;
+  const int pv = unpack_pv(entry.move_info) ? 1 : 0;
+  const std::uint32_t age_distance =
+      (current_age + kAgeMask + 1u - unpack_age(entry.move_info)) &
+      kAgeMask;
+  const int base = static_cast<int>(entry.depth) * 4 + exact + has_move;
+  return base * 16 + pv * 8 -
+         static_cast<int>(std::min<std::uint32_t>(age_distance, 15u));
 }
 
 std::size_t bucket_of(const Table& t, Key key) noexcept {
@@ -187,6 +232,14 @@ void clear() noexcept {
     std::fill_n(t.entries.get(), t.entries_count, Entry{});
   }
   t.occupied.store(0, std::memory_order_relaxed);
+  t.age.store(0, std::memory_order_relaxed);
+}
+
+void new_generation() noexcept {
+  Table& t = table();
+  std::uint32_t age = t.age.load(std::memory_order_relaxed);
+  age = (age + 1u) & kAgeMask;
+  t.age.store(age, std::memory_order_relaxed);
 }
 
 std::uint64_t hashfull_permille() noexcept {
@@ -212,13 +265,16 @@ Probe probe(Key key) noexcept {
   BucketGuard guard(t.locks[bucket]);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     const Entry& entry = t.entries[base + i];
-    const Bound bound = unpack_bound(entry.move_bound);
+    const Bound bound = unpack_bound(entry.move_info);
     if (bound != Bound::None && entry.key == key) {
       result.found = true;
       result.score = entry.score;
+      result.eval = entry.eval;
+      result.has_eval = unpack_has_eval(entry.move_info);
+      result.is_pv = unpack_pv(entry.move_info);
       result.depth = static_cast<Depth>(entry.depth);
       result.bound = bound;
-      result.best_move = unpack_move(entry.move_bound);
+      result.best_move = unpack_move(entry.move_info);
       return result;
     }
   }
@@ -226,7 +282,8 @@ Probe probe(Key key) noexcept {
 }
 
 void store(Key key, Depth depth, Score score, Bound bound,
-           move::Move best_move) noexcept {
+           move::Move best_move, Score static_eval, bool is_pv,
+           bool has_eval) noexcept {
   Table& t = table();
   ensure_allocated(t);
   if (t.buckets == 0 || bound == Bound::None) {
@@ -234,34 +291,39 @@ void store(Key key, Depth depth, Score score, Bound bound,
   }
   const std::int16_t stored_depth = static_cast<std::int16_t>(
       std::clamp(depth, static_cast<Depth>(-32768), static_cast<Depth>(32767)));
-  const Entry candidate = make_entry(key, stored_depth, score, bound, best_move);
+  const std::uint32_t age = t.age.load(std::memory_order_relaxed) & kAgeMask;
+  const Entry candidate = make_entry(key, stored_depth, score, bound, best_move,
+                                     static_eval, is_pv, has_eval, age);
   const std::size_t bucket = bucket_of(t, key);
   const std::size_t base = bucket * kBucketSize;
   BucketGuard guard(t.locks[bucket]);
+  const std::uint32_t current_age =
+      t.age.load(std::memory_order_relaxed) & kAgeMask;
 
   std::size_t victim = base;
-  int victim_value = entry_value(t.entries[base]);
+  int victim_value = entry_value(t.entries[base], current_age);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     Entry& entry = t.entries[base + i];
-    if (unpack_bound(entry.move_bound) == Bound::None) {
+    if (unpack_bound(entry.move_info) == Bound::None) {
       entry = candidate;
       t.occupied.fetch_add(1, std::memory_order_relaxed);
       return;
     }
     if (entry.key == key) {
-      if (entry_value(candidate) >= entry_value(entry)) {
+      if (entry_value(candidate, current_age) >=
+          entry_value(entry, current_age)) {
         entry = candidate;
       }
       return;
     }
-    const int value = entry_value(entry);
+    const int value = entry_value(entry, current_age);
     if (value < victim_value) {
       victim_value = value;
       victim = base + i;
     }
   }
 
-  if (entry_value(candidate) >= victim_value) {
+  if (entry_value(candidate, current_age) >= victim_value) {
     t.entries[victim] = candidate;
   }
 }

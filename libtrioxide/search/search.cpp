@@ -472,10 +472,11 @@ class Searcher {
     Score best = -kInfinity;
     move::Move best_move_found = move::Move::none();
     pv_length_[0] = 0;
+    const bool root_in_check =
+        attack::is_in_check(position, position.side_to_move());
+    const Score root_eval = root_in_check ? 0 : eval_(position);
     static_eval_stack_[0] =
-        attack::is_in_check(position, position.side_to_move())
-            ? static_cast<Score>(kUnknownEval)
-            : eval_(position);
+        root_in_check ? static_cast<Score>(kUnknownEval) : root_eval;
     for (int move_index = 0;; ++move_index) {
       move::Move move;
       int item_score = 0;
@@ -524,7 +525,8 @@ class Searcher {
     } else if (best >= beta && beta < kInfinity) {
       bound = tt::Bound::Lower;
     }
-    tt::store(key, depth, score_to_tt(best, 0), bound, best_move);
+    tt::store(key, depth, score_to_tt(best, 0), bound, best_move, root_eval,
+              true, !root_in_check);
     return true;
   }
 
@@ -1104,7 +1106,11 @@ class Searcher {
 
     Score static_eval = 0;
     bool have_static_eval = false;
-    if (!in_check && depth >= 2) {
+    if (!in_check && entry.found && entry.has_eval) {
+      static_eval = entry.eval;
+      have_static_eval = true;
+    }
+    if (!in_check && depth >= 2 && !have_static_eval) {
       static_eval = eval_(position);
       have_static_eval = true;
     }
@@ -1204,7 +1210,7 @@ class Searcher {
         }
         if (score >= prob_beta) {
           tt::store(key, depth - 3, score_to_tt(score, ply),
-                    tt::Bound::Lower, move);
+                    tt::Bound::Lower, move, static_eval, false, true);
           return score;
         }
       }
@@ -1319,7 +1325,8 @@ class Searcher {
     } else if (best_score >= beta) {
       bound = tt::Bound::Lower;
     }
-    tt::store(key, depth, score_to_tt(best_score, ply), bound, best_move);
+    tt::store(key, depth, score_to_tt(best_score, ply), bound, best_move,
+              static_eval, pv_node, have_static_eval);
     return best_score;
   }
 
@@ -1497,6 +1504,7 @@ Result search(const position::Position& position, const Limits& limits,
 
   // Workers only run outside pondering. A ponder search keeps one thread that
   // owns the ponderhit wait and the time reset that follows it.
+  tt::new_generation();
   const int thread_count = std::clamp(limits.threads, 1, 256);
   bool use_smp = thread_count > 1 && limits.ponderhit_flag == nullptr;
   std::atomic<bool> smp_stop{false};

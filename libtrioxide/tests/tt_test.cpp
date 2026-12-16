@@ -184,6 +184,25 @@ int main() {
           "concurrent stores keep occupancy in range");
   }
 
+  {
+    set_hash_size(1);
+    clear();
+    store(key_a, 4, 42, Bound::Exact, move_a, -123, true, true);
+    const Probe hit = probe(key_a);
+    check(hit.found && hit.eval == -123 && hit.has_eval && hit.is_pv,
+          "static eval and pv flag round-trip");
+    store(key_b, 4, 43, Bound::Lower, move_b, 0, false, false);
+    const Probe plain = probe(key_b);
+    check(plain.found && !plain.has_eval && !plain.is_pv,
+          "missing eval and pv flags stay clear");
+    new_generation();
+    new_generation();
+    check(probe(key_a).found, "new generation keeps entries probeable");
+    clear();
+    check(probe(key_a).found == false,
+          "clear resets entries after generation changes");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
