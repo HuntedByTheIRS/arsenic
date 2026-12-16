@@ -123,6 +123,213 @@ int main() {
     check(capture_promotions == 4, "four capture promotions generated");
     check(has_move(moves, Move(Square::A7, Square::A8, PieceType::Knight)),
           "underpromotion to knight generated");
+    for (const PieceType type :
+         {PieceType::Queen, PieceType::Rook, PieceType::Bishop,
+          PieceType::Knight}) {
+      check(has_move(moves, Move(Square::A7, Square::A8, type,
+                                 MoveFlags::None)),
+            "white quiet promotion to every piece");
+      check(has_move(moves, Move(Square::A7, Square::B8, type,
+                                 MoveFlags::Capture)),
+            "white capture promotion to every piece");
+    }
+  }
+
+  const auto black_promotion =
+      parse("4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1");
+  check(black_promotion.has_value(), "parse black promotion position");
+  if (black_promotion.has_value()) {
+    const auto moves = generate_legal(*black_promotion);
+    int promotions = 0;
+    for (const auto& move : moves) {
+      if (move.is_promotion()) {
+        ++promotions;
+      }
+    }
+    check(promotions == 8, "eight black promotion moves generated");
+    for (const PieceType type :
+         {PieceType::Queen, PieceType::Rook, PieceType::Bishop,
+          PieceType::Knight}) {
+      check(has_move(moves, Move(Square::A2, Square::A1, type,
+                                 MoveFlags::None)),
+            "black quiet promotion to every piece");
+      check(has_move(moves, Move(Square::A2, Square::B1, type,
+                                 MoveFlags::Capture)),
+            "black capture promotion to every piece");
+    }
+  }
+
+  const auto ep_pin =
+      parse("4k3/8/8/K2pP2r/8/8/8/8 w - d6 0 1");
+  check(ep_pin.has_value(), "parse pinned en passant position");
+  if (ep_pin.has_value()) {
+    const Move ep(Square::E5, Square::D6, PieceType::None,
+                  MoveFlags::Capture | MoveFlags::EnPassant);
+    std::vector<Move> pseudo;
+    generate_pseudo_legal(*ep_pin, pseudo);
+    check(has_move(pseudo, ep), "pseudo generates pinned en passant");
+    const auto legal = generate_legal(*ep_pin);
+    check(!has_move(legal, ep), "pinned en passant is illegal");
+    check(has_move(legal, Move(Square::E5, Square::E6)),
+          "pinned pawn can still push");
+  }
+
+  const auto ep_free =
+      parse("4k3/8/8/K2pP3/8/8/8/8 w - d6 0 1");
+  check(ep_free.has_value(), "parse free en passant position");
+  if (ep_free.has_value()) {
+    const auto legal = generate_legal(*ep_free);
+    const Move ep(Square::E5, Square::D6, PieceType::None,
+                  MoveFlags::Capture | MoveFlags::EnPassant);
+    check(has_move(legal, ep), "unpinned en passant is legal");
+  }
+
+  const auto castle_in_check =
+      parse("4r1k1/8/8/8/8/8/8/4K2R w K - 0 1");
+  check(castle_in_check.has_value(), "parse castle in check position");
+  if (castle_in_check.has_value()) {
+    const auto legal = generate_legal(*castle_in_check);
+    bool found_castle = false;
+    for (const auto& move : legal) {
+      found_castle = found_castle || move.is_castle();
+    }
+    check(!found_castle, "cannot castle while in check");
+  }
+
+  const auto castle_occupied =
+      parse("4k3/8/8/8/8/8/8/4KB1R w K - 0 1");
+  check(castle_occupied.has_value(), "parse occupied castle position");
+  if (castle_occupied.has_value()) {
+    const auto legal = generate_legal(*castle_occupied);
+    bool found_castle = false;
+    for (const auto& move : legal) {
+      found_castle = found_castle || move.is_castle();
+    }
+    check(!found_castle, "cannot castle through occupied square");
+  }
+
+  const auto castle_b1_attacked =
+      parse("1r2k3/8/8/8/8/8/8/R3K3 w Q - 0 1");
+  check(castle_b1_attacked.has_value(), "parse b1 attacked castle position");
+  if (castle_b1_attacked.has_value()) {
+    const auto legal = generate_legal(*castle_b1_attacked);
+    check(has_move(legal, Move(Square::E1, Square::C1, PieceType::None,
+                               MoveFlags::Castle)),
+          "queenside castle allowed when only b1 is attacked");
+  }
+
+  const auto castle_wrong_rook =
+      parse("4k3/8/8/8/8/8/8/4K2B w K - 0 1");
+  check(castle_wrong_rook.has_value(), "parse wrong rook castle position");
+  if (castle_wrong_rook.has_value()) {
+    const auto legal = generate_legal(*castle_wrong_rook);
+    bool found_castle = false;
+    for (const auto& move : legal) {
+      found_castle = found_castle || move.is_castle();
+    }
+    check(!found_castle, "cannot castle without a rook on the corner");
+  }
+
+  const auto black_castle =
+      parse("r3k2r/8/8/8/8/8/8/4K2R b kq - 0 1");
+  check(black_castle.has_value(), "parse black castling position");
+  if (black_castle.has_value()) {
+    const auto legal = generate_legal(*black_castle);
+    const Move king_side(Square::E8, Square::G8, PieceType::None,
+                         MoveFlags::Castle);
+    const Move queen_side(Square::E8, Square::C8, PieceType::None,
+                          MoveFlags::Castle);
+    check(has_move(legal, king_side), "black can castle kingside");
+    check(has_move(legal, queen_side), "black can castle queenside");
+    Position after = *black_castle;
+    after.apply_move(king_side);
+    check(after.piece_on(Square::G8) == Piece::BlackKing,
+          "black king on G8 after castle");
+    check(after.piece_on(Square::F8) == Piece::BlackRook,
+          "black rook on F8 after castle");
+    check(after.piece_on(Square::H8) == Piece::None,
+          "black H8 empty after castle");
+  }
+
+  const auto basic_check = parse("4k3/8/8/8/8/8/4r3/4K3 w - - 0 1");
+  check(basic_check.has_value(), "parse basic check position");
+  if (basic_check.has_value()) {
+    std::vector<Move> pseudo;
+    generate_pseudo_legal(*basic_check, pseudo);
+    check(has_move(pseudo, Move(Square::E1, Square::D2, PieceType::None,
+                                MoveFlags::None)),
+          "pseudo legal includes king move into check");
+    check(pseudo.size() == 5, "pseudo legal has five king moves in check");
+    const auto legal = generate_legal(*basic_check);
+    check(legal.size() == 3, "three legal check evasions");
+    check(has_move(legal, Move(Square::E1, Square::D1)),
+          "king can step to D1");
+    check(has_move(legal, Move(Square::E1, Square::F1)),
+          "king can step to F1");
+    check(has_move(legal, Move(Square::E1, Square::E2, PieceType::None,
+                               MoveFlags::Capture)),
+          "king can capture the checker on E2");
+    check(!has_move(legal, Move(Square::E1, Square::D2)),
+          "king cannot step into rook attack on D2");
+    check(!has_move(legal, Move(Square::E1, Square::F2)),
+          "king cannot step into rook attack on F2");
+  }
+
+  const auto block_check = parse("4r1k1/R7/8/8/8/8/8/4K3 w - - 0 1");
+  check(block_check.has_value(), "parse block check position");
+  if (block_check.has_value()) {
+    std::vector<Move> pseudo;
+    generate_pseudo_legal(*block_check, pseudo);
+    check(has_move(pseudo, Move(Square::A7, Square::A8)),
+          "pseudo legal includes unrelated rook move");
+    const auto legal = generate_legal(*block_check);
+    check(legal.size() == 5, "five legal block or king evasions");
+    check(has_move(legal, Move(Square::A7, Square::E7)),
+          "rook can block the check on E7");
+    check(!has_move(legal, Move(Square::A7, Square::A8)),
+          "unrelated rook move is not legal in check");
+    check(has_move(legal, Move(Square::E1, Square::D1)),
+          "king can step to D1 in blocking position");
+    check(has_move(legal, Move(Square::E1, Square::D2)),
+          "king can step to D2 in blocking position");
+    check(has_move(legal, Move(Square::E1, Square::F1)),
+          "king can step to F1 in blocking position");
+    check(has_move(legal, Move(Square::E1, Square::F2)),
+          "king can step to F2 in blocking position");
+  }
+
+  const auto double_check =
+      parse("4k3/8/8/8/1b6/8/8/4K2r w - - 0 1");
+  check(double_check.has_value(), "parse double check position");
+  if (double_check.has_value()) {
+    const auto legal = generate_legal(*double_check);
+    check(legal.size() == 2, "double check has only two king moves");
+    check(has_move(legal, Move(Square::E1, Square::E2)),
+          "double check allows E2");
+    check(has_move(legal, Move(Square::E1, Square::F2)),
+          "double check allows F2");
+  }
+
+  const auto pinned_rook = parse("k3r3/8/8/8/8/8/4R3/4K3 w - - 0 1");
+  check(pinned_rook.has_value(), "parse pinned rook position");
+  if (pinned_rook.has_value()) {
+    const auto legal = generate_legal(*pinned_rook);
+    check(!has_move(legal, Move(Square::E2, Square::D2)),
+          "pinned rook cannot leave the pin line");
+    check(has_move(legal, Move(Square::E2, Square::E3)),
+          "pinned rook can slide along the pin line");
+    check(has_move(legal, Move(Square::E2, Square::E8, PieceType::None,
+                               MoveFlags::Capture)),
+          "pinned rook can capture the pinning rook");
+  }
+
+  if (start.has_value()) {
+    std::vector<Move> moves{Move(Square::A1, Square::A2)};
+    generate_pseudo_legal(*start, moves);
+    check(moves.size() == 20, "pseudo legal clears and fills start moves");
+    moves.push_back(Move(Square::A1, Square::A2));
+    generate_legal(*start, moves);
+    check(moves.size() == 20, "legal clears and fills start moves");
   }
 
   const auto rook_move = parse("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1");
