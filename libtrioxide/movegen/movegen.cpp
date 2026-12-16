@@ -26,6 +26,7 @@ using bitboard::kRank1;
 using bitboard::lsb;
 using bitboard::msb;
 using bitboard::pop_lsb;
+using bitboard::popcount;
 using bitboard::square_bb;
 using move::Move;
 using move::MoveFlags;
@@ -33,6 +34,7 @@ using move::MoveFlags;
 namespace {
 
 struct VectorMoveList {
+  static constexpr bool kCountOnly = false;
   std::vector<Move>& moves;
 
   void emplace_back(Square from, Square to,
@@ -40,14 +42,51 @@ struct VectorMoveList {
                     MoveFlags flags = MoveFlags::None) {
     moves.emplace_back(from, to, promotion, flags);
   }
+
+  void add_promotions(Square from, Square to, MoveFlags flags) {
+    moves.emplace_back(from, to, PieceType::Queen, flags);
+    moves.emplace_back(from, to, PieceType::Rook, flags);
+    moves.emplace_back(from, to, PieceType::Bishop, flags);
+    moves.emplace_back(from, to, PieceType::Knight, flags);
+  }
+
+  void add_promotion_captures(Square from, Bitboard targets) {
+    while (targets != 0) {
+      add_promotions(from, pop_lsb(targets), MoveFlags::Capture);
+    }
+  }
+
+  void add_targets(Square from, Bitboard targets, Bitboard enemy) {
+    while (targets != 0) {
+      const Square to = pop_lsb(targets);
+      const MoveFlags flags =
+          (enemy & square_bb(to)) != 0 ? MoveFlags::Capture : MoveFlags::None;
+      moves.emplace_back(from, to, PieceType::None, flags);
+    }
+  }
 };
 
 struct CountingMoveList {
+  static constexpr bool kCountOnly = true;
   std::size_t count = 0;
+
+  void add_count(std::size_t amount) noexcept { count += amount; }
 
   void emplace_back(Square, Square, PieceType = PieceType::None,
                     MoveFlags = MoveFlags::None) noexcept {
     ++count;
+  }
+
+  void add_promotions(Square, Square, MoveFlags) noexcept {
+    count += 4;
+  }
+
+  void add_promotion_captures(Square, Bitboard targets) noexcept {
+    count += static_cast<std::size_t>(popcount(targets)) * 4;
+  }
+
+  void add_targets(Square, Bitboard targets, Bitboard) noexcept {
+    count += static_cast<std::size_t>(popcount(targets));
   }
 };
 
@@ -96,26 +135,6 @@ struct BoardState {
   state.enemy_straight = pos.pieces(them, PieceType::Rook) | enemy_queen;
   state.enemy_king = pos.pieces(them, PieceType::King);
   return state;
-}
-
-template <typename MoveList>
-void add_promotions(MoveList& moves, Square from, Square to,
-                    MoveFlags flags) {
-  moves.emplace_back(from, to, PieceType::Queen, flags);
-  moves.emplace_back(from, to, PieceType::Rook, flags);
-  moves.emplace_back(from, to, PieceType::Bishop, flags);
-  moves.emplace_back(from, to, PieceType::Knight, flags);
-}
-
-template <typename MoveList>
-inline void add_targets(MoveList& moves, Square from, Bitboard targets,
-                        Bitboard enemy) {
-  while (targets != 0) {
-    const Square to = pop_lsb(targets);
-    const MoveFlags flags =
-        (enemy & square_bb(to)) != 0 ? MoveFlags::Capture : MoveFlags::None;
-    moves.emplace_back(from, to, PieceType::None, flags);
-  }
 }
 
 struct EpInfo {
@@ -169,7 +188,7 @@ void generate_pawn_moves(const position::Position& position,
     const Bitboard one = kWhite ? (from_bb << 8) : (from_bb >> 8);
     if (one != 0 && (one & state.occupied) == 0) {
       if (promotes) {
-        add_promotions(moves, from, lsb(one), MoveFlags::None);
+        moves.add_promotions(from, lsb(one), MoveFlags::None);
       } else {
         moves.emplace_back(from, lsb(one));
         if ((from_bb & kStartRank) != 0) {
@@ -192,13 +211,10 @@ void generate_pawn_moves(const position::Position& position,
           (((from_bb & ~kFileA) >> 9) | ((from_bb & ~kFileH) >> 7)) &
           state.enemy;
     }
-    while (targets != 0) {
-      const Square to = pop_lsb(targets);
-      if (promotes) {
-        add_promotions(moves, from, to, MoveFlags::Capture);
-      } else {
-        moves.emplace_back(from, to, PieceType::None, MoveFlags::Capture);
-      }
+    if (promotes) {
+      moves.add_promotion_captures(from, targets);
+    } else {
+      moves.add_targets(from, targets, state.enemy);
     }
 
     if ((from_bb & ep.sources) != 0) {
@@ -454,7 +470,7 @@ void generate_legal_pawn_moves_impl(const BoardState& state,
     if (one != 0 && (one & state.occupied) == 0) {
       if (!Restricted || (one & allowed) != 0) {
         if (promotes) {
-          add_promotions(moves, from, lsb(one), MoveFlags::None);
+          moves.add_promotions(from, lsb(one), MoveFlags::None);
         } else {
           moves.emplace_back(from, lsb(one));
         }
@@ -482,13 +498,10 @@ void generate_legal_pawn_moves_impl(const BoardState& state,
     if constexpr (Restricted) {
       targets &= allowed;
     }
-    while (targets != 0) {
-      const Square to = pop_lsb(targets);
-      if (promotes) {
-        add_promotions(moves, from, to, MoveFlags::Capture);
-      } else {
-        moves.emplace_back(from, to, PieceType::None, MoveFlags::Capture);
-      }
+    if (promotes) {
+      moves.add_promotion_captures(from, targets);
+    } else {
+      moves.add_targets(from, targets, state.enemy);
     }
 
     if constexpr (HasEp) {
@@ -502,6 +515,99 @@ void generate_legal_pawn_moves_impl(const BoardState& state,
 }
 
 template <Color Us, bool Restricted, typename MoveList>
+void count_pawn_moves(const BoardState& state, Bitboard allowed_mask,
+                      const PinInfo& pins, const EpInfo& ep,
+                      MoveList& moves) {
+  constexpr bool kWhite = Us == Color::White;
+  constexpr Bitboard kStartRank = kWhite ? kRank2 : kRank7;
+  constexpr Bitboard kPromotionSource = kWhite ? kRank7 : kRank2;
+  constexpr Bitboard kPromotionTarget = kWhite ? (kRank1 << 56) : kRank1;
+
+  const Bitboard pawns = state.own_pawns;
+  const Bitboard pinned_pawns =
+      Restricted ? (pawns & pins.pinned) : Bitboard{0};
+  const Bitboard free_pawns = pawns & ~pinned_pawns;
+
+  Bitboard single;
+  Bitboard doubles;
+  Bitboard left_captures;
+  Bitboard right_captures;
+  if constexpr (kWhite) {
+    single = (free_pawns << 8) & ~state.occupied;
+    doubles = ((((free_pawns & kRank2) << 8) & ~state.occupied) << 8) &
+              ~state.occupied;
+    left_captures = ((free_pawns & ~kFileA) << 7) & state.enemy;
+    right_captures = ((free_pawns & ~kFileH) << 9) & state.enemy;
+  } else {
+    single = (free_pawns >> 8) & ~state.occupied;
+    doubles = ((((free_pawns & kRank7) >> 8) & ~state.occupied) >> 8) &
+              ~state.occupied;
+    left_captures = ((free_pawns & ~kFileA) >> 9) & state.enemy;
+    right_captures = ((free_pawns & ~kFileH) >> 7) & state.enemy;
+  }
+  if constexpr (Restricted) {
+    single &= allowed_mask;
+    doubles &= allowed_mask;
+    left_captures &= allowed_mask;
+    right_captures &= allowed_mask;
+  }
+
+  std::size_t total = 0;
+  const Bitboard promo_single = single & kPromotionTarget;
+  total += static_cast<std::size_t>(popcount(single & ~kPromotionTarget));
+  total += static_cast<std::size_t>(popcount(promo_single)) * 4;
+  total += static_cast<std::size_t>(popcount(doubles));
+  const Bitboard promo_left = left_captures & kPromotionTarget;
+  const Bitboard promo_right = right_captures & kPromotionTarget;
+  total += static_cast<std::size_t>(popcount(left_captures & ~kPromotionTarget));
+  total += static_cast<std::size_t>(popcount(right_captures & ~kPromotionTarget));
+  total += static_cast<std::size_t>(popcount(promo_left)) * 4;
+  total += static_cast<std::size_t>(popcount(promo_right)) * 4;
+  moves.add_count(total);
+
+  Bitboard pinned = pinned_pawns;
+  while (pinned != 0) {
+    const Square from = pop_lsb(pinned);
+    const Bitboard from_bb = square_bb(from);
+    const Bitboard allowed = allowed_mask & pin_mask_of(pins, from);
+    const bool promotes = (from_bb & kPromotionSource) != 0;
+    std::size_t count = 0;
+
+    const Bitboard one = kWhite ? (from_bb << 8) : (from_bb >> 8);
+    if (one != 0 && (one & state.occupied) == 0) {
+      if ((one & allowed) != 0) {
+        count += promotes ? 4U : 1U;
+      }
+      if ((from_bb & kStartRank) != 0) {
+        const Bitboard two = kWhite ? (from_bb << 16) : (from_bb >> 16);
+        if ((two & state.occupied) == 0 && (two & allowed) != 0) {
+          ++count;
+        }
+      }
+    }
+
+    Bitboard targets;
+    if constexpr (kWhite) {
+      targets = (((from_bb & ~kFileA) << 7) | ((from_bb & ~kFileH) << 9)) &
+                state.enemy & allowed;
+    } else {
+      targets = (((from_bb & ~kFileA) >> 9) | ((from_bb & ~kFileH) >> 7)) &
+                state.enemy & allowed;
+    }
+    count += static_cast<std::size_t>(popcount(targets)) * (promotes ? 4U : 1U);
+    moves.add_count(count);
+  }
+
+  Bitboard ep_sources = ep.sources;
+  while (ep_sources != 0) {
+    const Square from = pop_lsb(ep_sources);
+    if (ep_leaves_king_safe(state, from, ep.square, ep.captured)) {
+      moves.add_count(1);
+    }
+  }
+}
+
+template <Color Us, bool Restricted, typename MoveList>
 void generate_legal_pawn_moves(const position::Position& position,
                                const BoardState& state, Bitboard allowed_mask,
                                const PinInfo& pins, MoveList& moves) {
@@ -509,6 +615,10 @@ void generate_legal_pawn_moves(const position::Position& position,
     return;
   }
   const EpInfo ep = make_ep_info<Us>(position, state);
+  if constexpr (MoveList::kCountOnly) {
+    count_pawn_moves<Us, Restricted>(state, allowed_mask, pins, ep, moves);
+    return;
+  }
   if (ep.sources != 0) {
     generate_legal_pawn_moves_impl<Us, Restricted, true>(
         state, allowed_mask, pins, ep, moves);
@@ -531,9 +641,9 @@ void generate_piece_type_moves(const BoardState& state, Bitboard pieces,
       if ((pins.pinned & from_bb) != 0) {
         allowed &= pin_mask_of(pins, from);
       }
-      add_targets(moves, from, targets & allowed, state.enemy);
+      moves.add_targets(from, targets & allowed, state.enemy);
     } else {
-      add_targets(moves, from, targets, state.enemy);
+      moves.add_targets(from, targets, state.enemy);
     }
   }
 }
@@ -574,12 +684,7 @@ void generate_legal_king_moves(const BoardState& state, MoveList& moves) {
       state.occupied ^ square_bb(state.king);
   const Bitboard danger = enemy_attacks(state, occupied_without_king);
   targets &= ~danger;
-  while (targets != 0) {
-    const Square to = pop_lsb(targets);
-    const MoveFlags flags =
-        (state.enemy & square_bb(to)) != 0 ? MoveFlags::Capture : MoveFlags::None;
-    moves.emplace_back(state.king, to, PieceType::None, flags);
-  }
+  moves.add_targets(state.king, targets, state.enemy);
 }
 
 template <typename MoveList>
@@ -672,8 +777,9 @@ void generate_pseudo_legal_into(const position::Position& position,
       });
 
   if (state.king != Square::None) {
-    add_targets(moves, state.king,
-                attack::king_attacks(state.king) & ~state.own, state.enemy);
+    moves.add_targets(state.king,
+                      attack::king_attacks(state.king) & ~state.own,
+                      state.enemy);
   }
 
   const int back_rank = state.us == Color::White ? 0 : 7;
