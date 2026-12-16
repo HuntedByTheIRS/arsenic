@@ -6,6 +6,8 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Added
 
+- `Info` and `Result` include `nps`, and `search::Limits` has a `ponderhit_flag` that keeps a pondering search running until the flag is set or stop arrives (`6a47019`).
+- UCI `info` lines include `nps`, `uci` advertises the `Ponder` option, `go ponder` waits for `ponderhit` or `stop`, and `bestmove` includes `ponder <move>` when a reply exists (`a7c6ff1`).
 - Cooperative stop flag in `search::Limits` so a search can be interrupted between nodes and still return a legal move, with a test (`5303b3e`).
 - Asynchronous UCI search that keeps reading input while thinking, answers `isready` during a search, handles `go infinite`, and stops promptly on `stop` with a legal `bestmove`, with tests (`69feeab`).
 - `tools/lichess.sh` downloads lichess-bot, builds the chosen engine if needed, writes a private config from `LICHESS_API_KEY`, and runs the bot (`fce9ae0`).
