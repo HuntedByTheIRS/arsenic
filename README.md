@@ -29,3 +29,14 @@ Chess engine project with two engines sharing one low-level library:
 Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. `-jN` and `--jobs=N` both pass the job count to Ninja.
 
 Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`. `EXTRA_CXXFLAGS` / `EXTRA_LDFLAGS` still work for one-off flags, and `CXX=clang++` switches compilers.
+
+## Lichess bot
+
+`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the engine release binary if it is missing, writes `tools/lichess-config.yml` from the `LICHESS_API_KEY` environment variable, and starts the bot. The generated config and the downloaded repository stay out of git.
+
+```bash
+export LICHESS_API_KEY=...
+tools/lichess.sh              # Arsenic (default)
+tools/lichess.sh ratsbane     # run Ratsbane instead
+tools/lichess.sh --setup      # prepare files and config without connecting
+```
