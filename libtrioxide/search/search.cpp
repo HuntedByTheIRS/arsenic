@@ -38,6 +38,7 @@ constexpr int kFutilityMaxDepth = 4;
 constexpr int kFutilityMargin = 100;
 constexpr int kLateMoveMargin = 50;
 constexpr int kLateMoveMaxDepth = 4;
+constexpr int kLmrScale = 30;
 constexpr int kLmrMaxDepth = 64;
 constexpr int kLmrMaxMove = 64;
 constexpr int kMoveBufferCapacity = 256;
@@ -324,7 +325,7 @@ make_lmr_table() noexcept {
       const int depth_log = log2_fixed(depth);
       const int move_log = log2_fixed(move_number);
       const int hundredths =
-          75 + (depth_log * move_log * 21) / 65536;
+          75 + (depth_log * move_log * kLmrScale) / 65536;
       table[static_cast<std::size_t>(depth)]
            [static_cast<std::size_t>(move_number)] =
           static_cast<std::uint8_t>(hundredths / 100);
@@ -986,6 +987,10 @@ class Searcher {
       int reduction = 0;
       if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
         reduction = lmr_reduction(depth, move_index + 1);
+        // Killer and counter moves keep full depth even when ordered late.
+        if (item.score >= kCounterMoveScore && reduction > 0) {
+          --reduction;
+        }
         const Depth max_reduction =
             base_child_depth > 1 ? base_child_depth - 1 : 0;
         if (reduction > max_reduction) {
