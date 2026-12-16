@@ -1,5 +1,7 @@
 # Arsenic
 
+Version: 0.1.0
+
 Chess engine project with two engines sharing one low-level library:
 
 - **libtrioxide** — core library (board, movegen, search, eval, UCI); engines plug in their own values.

@@ -1,6 +1,8 @@
 #!/usr/bin/bash
 set -euo pipefail
 
+VERSION="0.1.0"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
 MODE="debug"
@@ -55,7 +57,7 @@ if [[ $use_native -eq 1 ]]; then
   feature_flags="$feature_flags -march=native"
 fi
 
-CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags $EXTRA_CXXFLAGS"
+CXXFLAGS="-std=c++23 -Wall -Wextra -Wpedantic -I$ROOT/libtrioxide/include $mode_flags $feature_flags -DTRIOXIDE_VERSION=\\\"$VERSION\\\" $EXTRA_CXXFLAGS"
 LDFLAGS="$feature_flags $EXTRA_LDFLAGS"
 
 export ROOT BUILD_DIR MODE CXX CXXFLAGS LDFLAGS EXTRA_CXXFLAGS EXTRA_LDFLAGS

@@ -2,10 +2,14 @@
 
 #include <string_view>
 
+#ifndef TRIOXIDE_VERSION
+#define TRIOXIDE_VERSION "0.0.0"
+#endif
+
 namespace trioxide {
 
 inline constexpr std::string_view kName = "libtrioxide";
-inline constexpr std::string_view kVersion = "0.1.0";
+inline constexpr std::string_view kVersion = TRIOXIDE_VERSION;
 
 std::string_view version() noexcept;
 std::string_view name() noexcept;
