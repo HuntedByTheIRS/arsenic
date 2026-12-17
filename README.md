@@ -37,11 +37,11 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves (with quiet checks exempt from reduction), late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate depth completion, mate distance pruning, SEE-ordered quiescence with delta pruning and quiet checks, and path and history repetition awareness.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate depth completion, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
 - Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, quadratic king danger, missing shield, off-back-rank, king center open-file, and slider bearing terms, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
@@ -81,6 +81,8 @@ Options advertised by both engines:
 | `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
 | `OwnBook`       | check | false                       | Probe a Polyglot opening book before searching               |
 | `BookFile`      | string | empty                      | Path to a Polyglot `.bin` opening book                      |
+
+To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
