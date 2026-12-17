@@ -817,7 +817,7 @@ Score king_safety_score(const position::Position& position, Color color,
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks =
           attack::attacks_from(type, enemy, square, occupied);
-      if ((attacks & king_zone) != 0) {
+      if ((attacks & bitboard::square_bb(king)) != 0) {
         total -= weight;
       }
     }

@@ -54,8 +54,8 @@ struct Parameters {
   // pawn, applied only while the king is on the central four files.
   TaperedValue king_center_open_file_penalty{};
 
-  // Penalty per enemy piece of this type whose attacks reach the king zone.
-  // Pawns and knights can be given values too.
+  // Penalty per enemy piece of this type that directly attacks the king
+  // square. Pawns and knights can be given values too.
   std::array<TaperedValue, 6> king_bearing_weight{};
 
   // Rook placement on open and semi-open files and on the seventh rank.
