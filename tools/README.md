@@ -249,6 +249,15 @@ weights, and start-position moves. `--probe MOVE ...` plays a UCI line from the
 start position and prints the book moves available at each position before the
 move is played, or `miss` when the position is outside the book.
 
+## Search Prophet
+
+`tools/search_prophet/collect.py` samples PGN positions and labels shallow versus deep search gaps. `tools/search_prophet/train.py` trains a small GPU model and exports `.sprp` weights for `trioxide::prophet::Model`. The data collector needs python-chess; see `tools/search_prophet/README.md` for the evaluation split and current validation numbers.
+
+```bash
+python tools/search_prophet/collect.py --pgn games.pgn --engine build/arsenic/arsenic --max-positions 4000 --out prophet.jsonl
+python tools/search_prophet/train.py --input prophet.jsonl --out prophet.json
+```
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,

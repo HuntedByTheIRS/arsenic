@@ -26,6 +26,8 @@ Current headers:
 - `include/trioxide/time.hpp`: `Clock`, `Values` with move overhead and an `increment_moves` horizon, and `allocate` and `allocate_budget` for soft and hard move-time budgets from remaining time, increment, moves to go, or fixed move time (namespace `trioxide::time`).
 - `include/trioxide/book.hpp`: Polyglot opening book loading, position hashing, move decoding, legal move validation, and deterministic or weighted selection (namespace `trioxide::book`).
 - `include/trioxide/uci.hpp`: `EngineInfo` with per-engine time values and optional extra spin options, `SpinOption`, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits, `searchmoves`, `go perft`, options including `Hash`, `Threads`, `UCI_ShowWDL`, `OwnBook`, and `BookFile`, Polyglot book probing, info lines with optional WDL, and worker-thread search (namespace `trioxide::uci`).
+- `include/trioxide/plan.hpp`: option-space planner with `GoalKind`, `PlanOption`, `PlanMove`, `options`, `remaining_distance`, and `advancing_moves` for outposts, open files, passed pawns, and king attacks (namespace `trioxide::plan`).
+- `include/trioxide/prophet.hpp`: Search Prophet criticality features and `Model` for loading exported `.sprp` inference weights (namespace `trioxide::prophet`).
 - `include/trioxide/zobrist.hpp`: inline piece, castling, en passant, and side keys plus `compute_key` (namespace `trioxide::zobrist`).
 - `include/trioxide/util.hpp`: `split_fields` and `parse_unsigned` (namespace `trioxide::util`).
 - `include/trioxide/version.hpp`: library name and version (namespace `trioxide::util`).
@@ -64,7 +66,9 @@ evaluation/    evaluation framework and terms
 fen/           FEN parsing and writing
 movegen/       legal and pseudo-legal move generation
 perft/         move generation verification
+plan/          option-space planner and plan-advancing moves
 position/      board state
+prophet/       Search Prophet feature extraction and model inference
 search/        search
 tests/         unit tests
 time/          clock allocation and budgets

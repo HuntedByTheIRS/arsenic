@@ -37,6 +37,11 @@ struct Limits {
   // Zobrist keys of positions seen before the root, oldest first. The search
   // treats a return to any of these keys as a draw.
   std::vector<types::Key> history_keys{};
+  // Optional root move guidance for experimental planners. Bonus moves get an
+  // ordering bonus at ply zero, and extended moves search one extra ply.
+  std::vector<move::Move> root_bonus_moves{};
+  int root_ordering_bonus = 0;
+  std::vector<move::Move> root_extended_moves{};
 };
 
 struct Info {

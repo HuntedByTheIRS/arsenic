@@ -408,7 +408,10 @@ class Searcher {
            const std::vector<types::Key>& history_keys,
            const std::atomic<bool>* shared_stop_flag = nullptr,
            int variant = 0,
-           std::atomic<std::uint64_t>* shared_nodes = nullptr)
+           std::atomic<std::uint64_t>* shared_nodes = nullptr,
+           const std::vector<move::Move>& root_bonus_moves = {},
+           int root_ordering_bonus = 0,
+           const std::vector<move::Move>& root_extended_moves = {})
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
@@ -420,7 +423,10 @@ class Searcher {
         start_(std::chrono::steady_clock::now()),
         shared_nodes_(shared_nodes),
         search_moves_(search_moves),
-        history_keys_(history_keys.begin(), history_keys.end()) {
+        history_keys_(history_keys.begin(), history_keys.end()),
+        root_bonus_moves_(root_bonus_moves.begin(), root_bonus_moves.end()),
+        root_ordering_bonus_(root_ordering_bonus),
+        root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()) {
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
       move_buffers_[ply].reserve(kMoveBufferCapacity);
       scored_buffers_[ply].reserve(kMoveBufferCapacity);
@@ -560,14 +566,19 @@ class Searcher {
       position::Position next = position;
       next.apply_move(move);
       move_stack_[0] = move;
+      Depth child_depth = depth - 1;
+      if (std::find(root_extended_moves_.begin(), root_extended_moves_.end(),
+                    move) != root_extended_moves_.end()) {
+        ++child_depth;
+      }
       const std::uint64_t nodes_before = nodes_;
       Score score = 0;
       if (move_index == 0) {
-        score = -negamax(next, depth - 1, -beta, -alpha, 1, true);
+        score = -negamax(next, child_depth, -beta, -alpha, 1, true);
       } else {
-        score = -negamax(next, depth - 1, -alpha - 1, -alpha, 1, true);
+        score = -negamax(next, child_depth, -alpha - 1, -alpha, 1, true);
         if (!stopped_ && score > alpha && score < beta) {
-          score = -negamax(next, depth - 1, -beta, -alpha, 1, true);
+          score = -negamax(next, child_depth, -beta, -alpha, 1, true);
         }
       }
       if (stopped_) {
@@ -692,6 +703,18 @@ class Searcher {
   ScoredMove score_move(const position::Position& position,
                         const move::Move& move, const move::Move& tt_move,
                         int ply) const noexcept {
+    ScoredMove item = score_move_base(position, move, tt_move, ply);
+    if (ply == 0 && root_ordering_bonus_ != 0 &&
+        std::find(root_bonus_moves_.begin(), root_bonus_moves_.end(), move) !=
+            root_bonus_moves_.end()) {
+      item.score += root_ordering_bonus_;
+    }
+    return item;
+  }
+
+  ScoredMove score_move_base(const position::Position& position,
+                             const move::Move& move, const move::Move& tt_move,
+                             int ply) const noexcept {
     if (!tt_move.is_null() && move == tt_move) {
       return {move, kTtMoveScore};
     }
@@ -1508,6 +1531,9 @@ class Searcher {
   std::array<PickerState, static_cast<std::size_t>(kMaxPly)> pickers_{};
   const std::vector<move::Move>& search_moves_;
   std::vector<types::Key> history_keys_;
+  std::vector<move::Move> root_bonus_moves_;
+  int root_ordering_bonus_;
+  std::vector<move::Move> root_extended_moves_;
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
 };
@@ -1520,7 +1546,8 @@ Result run_deepening(const position::Position& position, const Limits& limits,
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
                     limits.search_moves, limits.history_keys, shared_stop,
-                    variant, shared_nodes);
+                    variant, shared_nodes, limits.root_bonus_moves,
+                    limits.root_ordering_bonus, limits.root_extended_moves);
   Result result;
   result.best_move = fallback_best;
   Score prev_score = 0;
