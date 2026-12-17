@@ -5,6 +5,9 @@ namespace trioxide::time {
 namespace {
 
 constexpr std::int64_t kHardTimeFactor = 2;
+// Small increments benefit from spending more of the remaining clock; large
+// increments already spread time across the game on their own.
+constexpr std::int64_t kSmallIncrementLimitMs = 500;
 
 std::int64_t move_overhead(const Values& values) noexcept {
   return values.move_overhead_ms > 0 ? values.move_overhead_ms : 0;
@@ -35,8 +38,15 @@ std::int64_t allocate(const Clock& clock, const Values& values) noexcept {
   if (clock.remaining_ms <= 0) {
     return 0;
   }
+  const bool use_increment_moves =
+      clock.increment_ms > 0 &&
+      clock.increment_ms <= kSmallIncrementLimitMs &&
+      values.increment_percent > 0 && values.increment_moves > 0;
   const int moves =
-      clock.moves_to_go > 0 ? clock.moves_to_go : values.default_moves;
+      clock.moves_to_go > 0
+          ? clock.moves_to_go
+          : (use_increment_moves ? values.increment_moves
+                                 : values.default_moves);
   if (moves <= 0) {
     return 0;
   }

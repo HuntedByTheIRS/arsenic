@@ -16,6 +16,9 @@ struct Values {
   int increment_percent = 75;
   std::int64_t safety_margin_ms = 50;
   std::int64_t move_overhead_ms = 0;
+  // Move horizon used in place of default_moves for small clock increments.
+  // Zero keeps default_moves for increment clocks.
+  int increment_moves = 0;
 };
 
 constexpr Values kDefaultValues{};

@@ -190,6 +190,55 @@ int main() {
     check(budget.hard_ms == 348,
           "budget hard cap keeps the overhead margin");
   }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.increment_ms = 100;
+    Values values;
+    values.increment_moves = 60;
+    check(allocate(clock, values) == 125,
+          "increment clocks use the increment move horizon");
+    const Budget budget = allocate_budget(clock, values);
+    check(budget.soft_ms == 125 && budget.hard_ms == 250,
+          "increment move horizon drives the full budget");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.moves_to_go = 10;
+    clock.increment_ms = 100;
+    Values values;
+    values.increment_moves = 60;
+    check(allocate(clock, values) == 375,
+          "explicit movestogo overrides the increment move horizon");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    Values values;
+    values.increment_moves = 60;
+    check(allocate(clock, values) == 100,
+          "increment move horizon is ignored without an increment");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.increment_ms = 100;
+    Values values;
+    values.increment_moves = 60;
+    values.increment_percent = 0;
+    check(allocate(clock, values) == 100,
+          "disabled increment usage ignores the increment move horizon");
+  }
+  {
+    Clock clock;
+    clock.remaining_ms = 3000;
+    clock.increment_ms = 1000;
+    Values values;
+    values.increment_moves = 60;
+    check(allocate(clock, values) == 850,
+          "large increments keep the default move horizon");
+  }
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
