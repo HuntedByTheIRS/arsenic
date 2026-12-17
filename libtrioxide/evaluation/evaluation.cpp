@@ -805,18 +805,10 @@ Score king_safety_score(const position::Position& position, Color color,
   const Bitboard king_zone =
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
-  const Score stack = blend(parameters.king_attack_stack_bonus, phase);
-  const Score quadratic =
-      blend(parameters.king_attack_quadratic_bonus, phase);
-  int attackers = 0;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
-    const Score weight = blend(parameters.king_attack_weight[index], phase);
-    const Score bearing =
-        blend(parameters.king_bearing_weight[index], phase);
-    const bool counts_attacker =
-        weight != 0 || stack != 0 || quadratic != 0;
-    if (!counts_attacker && bearing == 0) {
+    const Score weight = blend(parameters.king_bearing_weight[index], phase);
+    if (weight == 0) {
       continue;
     }
     const auto type = static_cast<PieceType>(index);
@@ -826,11 +818,30 @@ Score king_safety_score(const position::Position& position, Color color,
       const Bitboard attacks =
           attack::attacks_from(type, enemy, square, occupied);
       if ((attacks & king_zone) != 0) {
-        if (counts_attacker) {
-          ++attackers;
-          total -= weight;
-        }
-        total -= bearing;
+        total -= weight;
+      }
+    }
+  }
+
+  const Score stack = blend(parameters.king_attack_stack_bonus, phase);
+  const Score quadratic =
+      blend(parameters.king_attack_quadratic_bonus, phase);
+  int attackers = 0;
+  for (int index = static_cast<int>(PieceType::Pawn);
+       index < static_cast<int>(PieceType::King); ++index) {
+    const Score weight = blend(parameters.king_attack_weight[index], phase);
+    if (weight == 0 && stack == 0 && quadratic == 0) {
+      continue;
+    }
+    const auto type = static_cast<PieceType>(index);
+    Bitboard pieces = position.pieces(enemy, type);
+    while (pieces != 0) {
+      const Square square = bitboard::pop_lsb(pieces);
+      const Bitboard attacks =
+          attack::attacks_from(type, enemy, square, occupied);
+      if ((attacks & king_zone) != 0) {
+        ++attackers;
+        total -= weight;
       }
     }
   }
