@@ -62,16 +62,7 @@ Parameters make_parameters() noexcept {
   parameters.king_open_file_penalty = {};
   // A/B matches favored safer slider mobility, an enemy king proximity
   // penalty for passed pawns, and a threat penalty for undefended pieces.
-  // King danger terms use moderate weights: stronger shielding, off-back-rank,
-  // and bearing values lost fixed-depth matches on the opening sets.
   using trioxide::types::PieceType;
-  parameters.king_attack_quadratic_bonus = {4, 1};
-  parameters.king_shield_missing_penalty = {4, 1};
-  parameters.king_off_back_rank_penalty = {12, 0};
-  parameters.king_center_open_file_penalty = {8, 1};
-  parameters.king_bearing_weight[static_cast<int>(PieceType::Bishop)] = {4, 1};
-  parameters.king_bearing_weight[static_cast<int>(PieceType::Rook)] = {4, 1};
-  parameters.king_bearing_weight[static_cast<int>(PieceType::Queen)] = {8, 2};
   parameters.safe_mobility[static_cast<int>(PieceType::Rook)] = {3, 4};
   parameters.safe_mobility[static_cast<int>(PieceType::Queen)] = {2, 3};
   parameters.passed_pawn_enemy_king_penalty = {0, 12};
