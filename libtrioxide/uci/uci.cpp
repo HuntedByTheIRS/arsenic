@@ -421,7 +421,7 @@ void run_search(const position::Position& position,
                 const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
                 const std::atomic<bool>& ponderhit_requested, int threads,
-                bool show_wdl) {
+                bool show_wdl, const SearchHook& on_search_limits) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
   limits.stop_flag = &stop_requested;
@@ -453,6 +453,9 @@ void run_search(const position::Position& position,
     if (!params.has_depth && !params.has_nodes) {
       limits.max_depth = 64;
     }
+  }
+  if (on_search_limits) {
+    on_search_limits(limits, position, params.clock);
   }
   const auto result = search::search(
       position, limits, eval,
@@ -800,11 +803,12 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
                             search_position, search_history, go_line, eval,
                             time_values, search_threads = options.threads,
-                            show_wdl = options.show_wdl]() {
+                            show_wdl = options.show_wdl,
+                            search_hook = info.on_search_limits]() {
         const auto go_fields = util::split_fields(go_line);
         run_search(search_position, go_fields, emit, eval, time_values,
                    search_history, stop_requested, ponderhit_requested,
-                   search_threads, show_wdl);
+                   search_threads, show_wdl, search_hook);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);

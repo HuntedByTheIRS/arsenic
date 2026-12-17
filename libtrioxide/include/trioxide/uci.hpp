@@ -23,6 +23,8 @@ struct SpinOption {
 };
 
 using SpinOptionHandler = std::function<void(std::string_view, int)>;
+using SearchHook = std::function<void(search::Limits&, const position::Position&,
+                                      const time::Clock&)>;
 
 struct EngineInfo {
   std::string_view name;
@@ -31,6 +33,7 @@ struct EngineInfo {
   time::Values time_values{};
   std::span<const SpinOption> spin_options{};
   SpinOptionHandler on_spin_option{};
+  SearchHook on_search_limits{};
 };
 
 std::string move_to_uci(const move::Move& move);
