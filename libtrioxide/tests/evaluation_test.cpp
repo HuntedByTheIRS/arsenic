@@ -200,58 +200,6 @@ int main() {
   check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 4,
         "king attack stack penalty blends by phase");
 
-  evaluation::Parameters king_quadratic;
-  king_quadratic.king_attack_quadratic_bonus = {10, 10};
-  check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_quadratic) == 10,
-        "two king-zone attackers add a quadratic penalty");
-  check(score_of("4k3/8/8/1Q6/8/8/8/4K3 w - - 0 1", king_quadratic) == 0,
-        "single attacker has no quadratic penalty");
-  check(score_of("4k3/8/5N2/1Q6/2B5/8/8/4K3 w - - 0 1", king_quadratic) == 30,
-        "three attackers scale quadratically");
-  king_quadratic.king_attack_quadratic_bonus = {24, 0};
-  check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_quadratic) == 5,
-        "king quadratic penalty blends by phase");
-
-  evaluation::Parameters off_back;
-  off_back.king_off_back_rank_penalty = {10, 10};
-  check(score_of("4k3/8/8/8/4K3/8/8/8 w - - 0 1", off_back) == -10,
-        "king off the back rank takes a penalty");
-  check(score_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1", off_back) == 0,
-        "king on the back rank takes no penalty");
-  check(score_of("8/8/8/4k3/8/8/8/4K3 b - - 0 1", off_back) == -10,
-        "black king off the back rank is symmetric");
-
-  evaluation::Parameters center_open;
-  center_open.king_center_open_file_penalty = {10, 10};
-  check(score_of("k7/8/8/8/8/8/8/3K4 w - - 0 1", center_open) == -30,
-        "central king with three open files takes penalties");
-  check(score_of("k7/8/8/8/8/8/2PP4/3K4 w - - 0 1", center_open) == -10,
-        "own pawns leave one center file open");
-  check(score_of("k7/8/8/8/8/8/8/7K w - - 0 1", center_open) == 0,
-        "wing king takes no center open file penalty");
-
-  evaluation::Parameters bearing;
-  bearing.king_bearing_weight[static_cast<int>(PieceType::Bishop)] = {10, 10};
-  check(score_of("k7/8/8/8/1b6/8/8/4K3 w - - 0 1", bearing) == -10,
-        "enemy bishop bearing on the king takes a penalty");
-  check(score_of("k7/8/8/8/6b1/8/8/4K3 w - - 0 1", bearing) == 0,
-        "bishop attacking only the king ring gets no bearing penalty");
-  bearing.king_bearing_weight[static_cast<int>(PieceType::Bishop)] = {};
-  bearing.king_bearing_weight[static_cast<int>(PieceType::Queen)] = {10, 10};
-  check(score_of("7k/8/8/8/8/8/8/q3K3 w - - 0 1", bearing) == -10,
-        "enemy queen bearing on the king takes a penalty");
-
-  evaluation::Parameters shield_missing;
-  shield_missing.king_shield_missing_penalty = {10, 10};
-  check(score_of("k7/pp6/8/8/8/8/8/4K3 w - - 0 1", shield_missing) == -30,
-        "king with no pawn cover takes missing shield penalties");
-  check(score_of("k7/pp6/8/8/8/8/3PP3/4K3 w - - 0 1", shield_missing) == -10,
-        "two covered files leave one missing shield penalty");
-  check(score_of("k7/pp6/8/8/8/4P3/8/4K3 w - - 0 1", shield_missing) == -20,
-        "pawn two ranks ahead still covers its file");
-  check(score_of("4k3/pp6/8/8/8/8/PP6/K7 b - - 0 1", shield_missing) == -30,
-        "black missing pawn shield is symmetric");
-
   evaluation::Parameters pawn_threat;
   pawn_threat.pawn_threat_penalty[static_cast<int>(PieceType::Knight)] = {
       15, 15};
@@ -384,14 +332,6 @@ int main() {
         "zero taper weight keeps piece-square value");
 
   const auto& defaults = evaluation::default_parameters();
-  check(defaults.king_shield_missing_penalty.middlegame == 0 &&
-            defaults.king_shield_missing_penalty.endgame == 0 &&
-            defaults.king_attack_quadratic_bonus.middlegame == 0 &&
-            defaults.king_off_back_rank_penalty.middlegame == 0 &&
-            defaults.king_center_open_file_penalty.middlegame == 0 &&
-            defaults.king_bearing_weight[static_cast<int>(PieceType::Bishop)]
-                    .middlegame == 0,
-        "new king safety terms default to zero");
   check(score_of("7k/8/8/8/3K4/8/8/8 w - - 0 1", defaults) >
             score_of("7k/8/8/8/8/8/8/K7 w - - 0 1", defaults),
         "endgame king favors centralization");

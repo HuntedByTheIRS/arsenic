@@ -720,15 +720,12 @@ Score king_safety_score(const position::Position& position, Color color,
   }
   Score total = 0;
 
-  const Bitboard pawns = position.pieces(color, PieceType::Pawn);
-  const int direction = color == Color::White ? 1 : -1;
-  const int king_file = types::file_of(king);
-  const int king_rank = types::rank_of(king);
-
   const Score shield = blend(parameters.pawn_shield_bonus, phase);
-  const Score shield_missing =
-      blend(parameters.king_shield_missing_penalty, phase);
-  if (shield != 0 || shield_missing != 0) {
+  if (shield != 0) {
+    const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    const int direction = color == Color::White ? 1 : -1;
+    const int king_file = types::file_of(king);
+    const int king_rank = types::rank_of(king);
     for (int offset = -1; offset <= 1; ++offset) {
       const int file = king_file + offset;
       if (file < 0 || file > 7) {
@@ -747,21 +744,22 @@ Score king_safety_score(const position::Position& position, Color color,
       }
       if (has_shield) {
         total += shield;
-      } else {
-        total -= shield_missing;
       }
     }
   }
 
   const Score front_pawn = blend(parameters.king_front_pawn_bonus, phase);
   if (front_pawn != 0) {
+    const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    const int direction = color == Color::White ? 1 : -1;
+    const int file = types::file_of(king);
+    const int king_rank = types::rank_of(king);
     for (int step = 1; step <= 2; ++step) {
       const int rank = king_rank + direction * step;
       if (rank < 0 || rank > 7) {
         continue;
       }
-      if ((pawns & bitboard::square_bb(types::make_square(king_file, rank))) !=
-          0) {
+      if ((pawns & bitboard::square_bb(types::make_square(file, rank))) != 0) {
         total += front_pawn;
         break;
       }
@@ -770,6 +768,8 @@ Score king_safety_score(const position::Position& position, Color color,
 
   const Score open_file = blend(parameters.king_open_file_penalty, phase);
   if (open_file != 0) {
+    const Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    const int king_file = types::file_of(king);
     for (int offset = -1; offset <= 1; ++offset) {
       const int file = king_file + offset;
       if (file < 0 || file > 7) {
@@ -781,56 +781,16 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
-  const Score off_back_rank =
-      blend(parameters.king_off_back_rank_penalty, phase);
-  if (off_back_rank != 0 && relative_rank(color, king) > 0) {
-    total -= off_back_rank;
-  }
-
-  const Score center_open =
-      blend(parameters.king_center_open_file_penalty, phase);
-  if (center_open != 0 && king_file >= 2 && king_file <= 5) {
-    for (int offset = -1; offset <= 1; ++offset) {
-      const int file = king_file + offset;
-      if (file < 0 || file > 7) {
-        continue;
-      }
-      if ((pawns & bitboard::file_bb(file)) == 0) {
-        total -= center_open;
-      }
-    }
-  }
-
   const Bitboard occupied = position.occupancy();
   const Bitboard king_zone =
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
-  for (int index = static_cast<int>(PieceType::Pawn);
-       index < static_cast<int>(PieceType::King); ++index) {
-    const Score weight = blend(parameters.king_bearing_weight[index], phase);
-    if (weight == 0) {
-      continue;
-    }
-    const auto type = static_cast<PieceType>(index);
-    Bitboard pieces = position.pieces(enemy, type);
-    while (pieces != 0) {
-      const Square square = bitboard::pop_lsb(pieces);
-      const Bitboard attacks =
-          attack::attacks_from(type, enemy, square, occupied);
-      if ((attacks & bitboard::square_bb(king)) != 0) {
-        total -= weight;
-      }
-    }
-  }
-
   const Score stack = blend(parameters.king_attack_stack_bonus, phase);
-  const Score quadratic =
-      blend(parameters.king_attack_quadratic_bonus, phase);
   int attackers = 0;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
     const Score weight = blend(parameters.king_attack_weight[index], phase);
-    if (weight == 0 && stack == 0 && quadratic == 0) {
+    if (weight == 0 && stack == 0) {
       continue;
     }
     const auto type = static_cast<PieceType>(index);
@@ -847,7 +807,6 @@ Score king_safety_score(const position::Position& position, Color color,
   }
   if (attackers > 1) {
     total -= stack * (attackers - 1);
-    total -= quadratic * (attackers * (attackers - 1) / 2);
   }
   return total;
 }
