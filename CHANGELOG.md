@@ -2,6 +2,33 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.9
+
+Roadmap mini-goal 0.3.9: search and evaluation screening, opening book tooling, and the first Ratsbane research experiments.
+
+Verification: all tests pass in the debug and sanitizer builds, `tools/tactics.py` passes 19/19, and the release binaries build. Search screening kept one LMR change: non-improving nodes now add one ply of reduction on late quiet moves (`907e83a`), scoring +8.69 +/- 6.97 Elo over 800 games at depth 5 and +20.87 +/- 26.14 Elo over 400 games at 1+0.01. Evaluation screening kept trapped knight and bishop penalties with shared zero-default parameters (`18151b9`), scoring +16.52 +/- 17.92 Elo over 800 games at depth 5 and +22.62 +/- 24.74 Elo over 400 games at 1+0.01 with Hash 256 and Threads 4. The compact Polyglot book and generator landed in `08184d8`; the book stays optional and off by default. Against 0.3.8, the merged 0.3.9 tree scored +29.17 +/- 19.90 Elo over 800 games at depth 5 and 50.44% (about +3.04 Elo) over 800 games at 1+0.01 across two seeds.
+
+### Added
+
+- Option-space planner in `libtrioxide::plan`: outpost, open-file, passed-pawn, and king-ring options with shortest routes, blockers, and plan-advancing move queries (`8aac865`, `370f1f9`).
+- Search Prophet feature extraction, `.sprp` model inference, PGN sampling, and GPU training tools (`dc8be73`, `81e3cfd`, `381f906`).
+- Root move ordering bonus and root extension support in search, plus a UCI search-limit hook (`ea59a1f`, `6aade08`).
+- Ratsbane options `Plan Bonus`, `Plan Extension`, `Plan Count`, `Prophet Extra Percent`, and `Prophet Threshold` with `src/planning/` wiring (`2b22709`, `75fc7a0`).
+- Compact Polyglot opening book `tools/arsenic_book.bin` (9,387 entries, 150,192 bytes) and reproducible generator `tools/gen_book.py` (`08184d8`).
+- Trapped piece shared parameters with unit tests in `libtrioxide` (`18151b9`).
+
+### Changed
+
+- Arsenic enables trapped knight and bishop penalties; king exposure scales stay zero after real-clock screening rejected them.
+- Search applies the non-improving LMR extension in `libtrioxide/search/search.cpp` (`907e83a`).
+- Ratsbane README documents the planner, Search Prophet, and the first experiment results.
+
+### Tried and not kept
+
+- Plan ordering bonus alone scored -5.21 +/- 17.36 Elo over 400 games at depth 5 and was left off by default.
+- Plan extension scored +37.93 +/- 20.37 Elo over 800 games at depth 5, but real-clock runs were mixed or negative (-6.95 +/- 24.94 at 1+0.01 for `Plan Count=2`, +10.43 +/- 24.57 for `Plan Count=1`, and -5.21 +/- 25.52 and -18.26 +/- 24.47 at 3+0.03 for counts 1 and 2), so the option defaults off.
+- Search Prophet time scaling with `Prophet Extra Percent=50` and `Prophet Threshold=35` scored -2.61 +/- 26.15 Elo over 400 games at 1+0.01, so the option defaults off and the model needs stronger features or data.
+
 ## 0.3.8
 
 Roadmap mini-goal 0.3.8: bullet feedback, mate depth completion, clock handling for fast increments, and opening book support.

@@ -7,6 +7,7 @@ It links against [libtrioxide](../../libtrioxide/README.md) for board state, mov
 ```
 include/ratsbane/   engine headers, included as "ratsbane/...hpp"
 src/eval/           experimental evaluation profile and runtime scales
+src/planning/       option-space root guidance and Search Prophet time scaling
 src/main.cpp        entry point, experiment options, and time values
 tests/              engine tests
 experiments.json    SPSA configuration for the experimental options
@@ -26,8 +27,25 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 | `Passed Pawn Scale`        | 150     | 0-300   | Percent scaling of passed pawn bonuses        |
 | `Hanging Piece Scale`      | 150     | 0-300   | Percent scaling of undefended piece penalties |
 | `Tempo Bonus`              | 14      | -50-100 | Flat side-to-move bonus in centipawns         |
+| `Plan Bonus`               | 0       | 0-200000 | Root ordering bonus for plan-advancing moves  |
+| `Plan Extension`           | 0       | 0-1     | Search plan-advancing root moves one ply deeper |
+| `Plan Count`               | 2       | 0-8     | Number of top plan options to guide the root  |
+| `Prophet Extra Percent`    | 0       | 0-300   | Extra time on positions above the criticality threshold |
+| `Prophet Threshold`        | 150     | 0-1000  | Predicted score gap in centipawns that counts as critical |
 
 Setting an option stops any active search before updating the parameters. Invalid values are ignored.
+
+## Option-space planning and Search Prophet
+
+The planner in `libtrioxide::plan` collects outpost, open-file, passed-pawn, and king-ring options for the side to move. Each option carries a shortest route over piece move geometry and any blockers on the direct line. `Plan Count` selects how many top options guide the root. Plan-advancing moves are legal moves that shorten an option's route or clear a blocker. `Plan Bonus` gives those moves a root ordering bonus, and `Plan Extension` searches them one ply deeper at the root.
+
+The optional Search Prophet hook loads a `.sprp` model from `RATSBANE_PROPHET_MODEL` and computes its 30 side-to-move features at the root. When the predicted score gap reaches `Prophet Threshold`, `Prophet Extra Percent` scales the soft and hard time budgets. The model is a small criticality predictor, not an evaluation function; NNUE remains a separate later project.
+
+The first fixed-depth measurements of `Plan Extension=1` against the same Ratsbane binary with the option off came out at +28.7 +/- 26.5 Elo for `Plan Count=1` and +37.9 +/- 20.4 Elo for `Plan Count=2` on 800 games at depth 5. At 1+0.01 the point estimates were +10.4 +/- 24.6 and -7.0 +/- 24.9 Elo respectively, and at 3+0.03 they were -5.2 +/- 25.5 and -18.3 +/- 24.5, so the fixed-depth edge did not hold under clock pressure. `Plan Bonus` alone was neutral to slightly negative in the screening runs.
+
+Search Prophet was tested as a time allocator at 1+0.01 with `Prophet Extra Percent=50` and `Prophet Threshold=35`, which triggered on about 16 percent of the collected positions. It scored -2.61 +/- 26.15 Elo over 400 games against the same binary with the option off, so the current weak criticality model does not pay for itself yet.
+
+In a 200-game exhibition against Stockfish 19 at depth 2 with Ratsbane at depth 5, `Plan Extension=1` scored 68.50% and the default scored 68.25%, so the mode did not change the result against the NNUE opponent.
 
 The defaults are about 55 Elo below Arsenic at depth 5 on the 400-opening suite. Treat that as the cost of the unproven candidate, not as a target. Use it as a starting point for experiments and compare every candidate against Arsenic at the same clock and thread count.
 
