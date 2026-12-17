@@ -39,6 +39,25 @@ struct Parameters {
   TaperedValue pawn_shield_bonus{};
   std::array<TaperedValue, 6> king_attack_weight{};
 
+  // Penalty per file beside or under the king that has no own pawn within two
+  // ranks ahead. This is the missing half of pawn_shield_bonus.
+  TaperedValue king_shield_missing_penalty{};
+
+  // Penalty per pair of enemy pieces attacking the king zone. With n
+  // attackers the multiplier is n * (n - 1) / 2.
+  TaperedValue king_attack_quadratic_bonus{};
+
+  // Penalty when the king stands off its own back rank.
+  TaperedValue king_off_back_rank_penalty{};
+
+  // Penalty per file among the king's file and its neighbors without an own
+  // pawn, applied only while the king is on the central four files.
+  TaperedValue king_center_open_file_penalty{};
+
+  // Penalty per enemy piece of this type that directly attacks the king
+  // square. Pawns and knights can be given values too.
+  std::array<TaperedValue, 6> king_bearing_weight{};
+
   // Rook placement on open and semi-open files and on the seventh rank.
   TaperedValue rook_open_file_bonus{};
   TaperedValue rook_semi_open_file_bonus{};
