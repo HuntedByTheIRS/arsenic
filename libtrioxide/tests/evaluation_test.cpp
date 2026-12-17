@@ -234,8 +234,10 @@ int main() {
   bearing.king_bearing_weight[static_cast<int>(PieceType::Bishop)] = {10, 10};
   check(score_of("k7/8/8/8/1b6/8/8/4K3 w - - 0 1", bearing) == -10,
         "enemy bishop bearing on the king takes a penalty");
-  check(score_of("k7/8/8/8/6b1/8/8/4K3 w - - 0 1", bearing) == 0,
-        "bishop attacking only the king ring gets no bearing penalty");
+  check(score_of("k7/8/8/8/6b1/8/8/4K3 w - - 0 1", bearing) == -10,
+        "bishop bearing on the king ring takes a penalty");
+  check(score_of("k6b/8/8/8/8/8/8/4K3 w - - 0 1", bearing) == 0,
+        "distant bishop gets no bearing penalty");
   bearing.king_bearing_weight[static_cast<int>(PieceType::Bishop)] = {};
   bearing.king_bearing_weight[static_cast<int>(PieceType::Queen)] = {10, 10};
   check(score_of("7k/8/8/8/8/8/8/q3K3 w - - 0 1", bearing) == -10,
