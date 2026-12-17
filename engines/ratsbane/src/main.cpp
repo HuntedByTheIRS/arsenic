@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr std::array<trioxide::uci::SpinOption, 11> kExperimentOptions{{
+constexpr std::array<trioxide::uci::SpinOption, 12> kExperimentOptions{{
     {"King Attack Scale", 150, 25, 300},
     {"King Attack Stack Scale", 200, 0, 400},
     {"Mobility Scale", 125, 0, 250},
@@ -22,6 +22,7 @@ constexpr std::array<trioxide::uci::SpinOption, 11> kExperimentOptions{{
     {"Plan Count", 2, 0, 8},
     {"Prophet Extra Percent", 0, 0, 300},
     {"Prophet Threshold", 150, 0, 1000},
+    {"Plan Gain Only", 0, 0, 1},
 }};
 
 void set_ratsbane_option(std::string_view name, int value) {

@@ -26,7 +26,7 @@ Verification: all tests pass in the debug and sanitizer builds, `tools/tactics.p
 ### Tried and not kept
 
 - Plan ordering bonus alone scored -5.21 +/- 17.36 Elo over 400 games at depth 5 and was left off by default.
-- Plan extension scored +37.93 +/- 20.37 Elo over 800 games at depth 5, but real-clock runs were mixed or negative (-6.95 +/- 24.94 at 1+0.01 for `Plan Count=2`, +10.43 +/- 24.57 for `Plan Count=1`, and -5.21 +/- 25.52 and -18.26 +/- 24.47 at 3+0.03 for counts 1 and 2), so the option defaults off.
+- Plan extension scored +37.93 +/- 20.37 Elo over 800 games at depth 5, but real-clock runs were mixed or negative (-6.95 +/- 24.94 at 1+0.01 for `Plan Count=2`, +10.43 +/- 24.57 for `Plan Count=1`, and -5.21 +/- 25.52 and -18.26 +/- 24.47 at 3+0.03 for counts 1 and 2), so the option defaults off. Restricting extensions to route-shortening moves with `Plan Gain Only=1` still scored +35.74 +/- 29.09 at depth 5 but -4.34 +/- 25.69 at 1+0.01.
 - Search Prophet time scaling with `Prophet Extra Percent=50` and `Prophet Threshold=35` scored -2.61 +/- 26.15 Elo over 400 games at 1+0.01, so the option defaults off and the model needs stronger features or data.
 
 ## 0.3.8

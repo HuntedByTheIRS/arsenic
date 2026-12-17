@@ -19,6 +19,7 @@ struct Settings {
   int plan_count = 2;
   int prophet_extra_percent = 0;
   int prophet_threshold = 150;
+  bool plan_gain_only = false;
 };
 
 Settings settings;
@@ -58,6 +59,9 @@ void add_plan_moves(const trioxide::position::Position& position,
       position, static_cast<std::size_t>(settings.plan_count));
   for (const auto& option : options) {
     for (const auto& plan_move : trioxide::plan::advancing_moves(position, option)) {
+      if (settings.plan_gain_only && plan_move.progress_gain <= 0) {
+        continue;
+      }
       if (!contains(target, plan_move.move)) {
         target.push_back(plan_move.move);
       }
@@ -73,6 +77,7 @@ void set_option(std::string_view name, int value) noexcept {
   static const std::string plan_count = "plan count";
   static const std::string prophet_extra = "prophet extra percent";
   static const std::string prophet_threshold = "prophet threshold";
+  static const std::string plan_gain_only = "plan gain only";
   const std::string key = lower_copy(name);
   if (key == plan_bonus) {
     settings.plan_bonus = std::max(value, 0);
@@ -84,6 +89,8 @@ void set_option(std::string_view name, int value) noexcept {
     settings.prophet_extra_percent = std::clamp(value, 0, 300);
   } else if (key == prophet_threshold) {
     settings.prophet_threshold = std::clamp(value, 0, 1000);
+  } else if (key == plan_gain_only) {
+    settings.plan_gain_only = value != 0;
   }
 }
 

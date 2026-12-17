@@ -32,6 +32,7 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 | `Plan Count`               | 2       | 0-8     | Number of top plan options to guide the root  |
 | `Prophet Extra Percent`    | 0       | 0-300   | Extra time on positions above the criticality threshold |
 | `Prophet Threshold`        | 150     | 0-1000  | Predicted score gap in centipawns that counts as critical |
+| `Plan Gain Only`           | 0       | 0-1     | Restrict plan moves to those that shorten the route |
 
 Setting an option stops any active search before updating the parameters. Invalid values are ignored.
 
@@ -44,6 +45,8 @@ The optional Search Prophet hook loads a `.sprp` model from `RATSBANE_PROPHET_MO
 The first fixed-depth measurements of `Plan Extension=1` against the same Ratsbane binary with the option off came out at +28.7 +/- 26.5 Elo for `Plan Count=1` and +37.9 +/- 20.4 Elo for `Plan Count=2` on 800 games at depth 5. At 1+0.01 the point estimates were +10.4 +/- 24.6 and -7.0 +/- 24.9 Elo respectively, and at 3+0.03 they were -5.2 +/- 25.5 and -18.3 +/- 24.5, so the fixed-depth edge did not hold under clock pressure. `Plan Bonus` alone was neutral to slightly negative in the screening runs.
 
 Search Prophet was tested as a time allocator at 1+0.01 with `Prophet Extra Percent=50` and `Prophet Threshold=35`, which triggered on about 16 percent of the collected positions. It scored -2.61 +/- 26.15 Elo over 400 games against the same binary with the option off, so the current weak criticality model does not pay for itself yet.
+
+Restricting plan moves to route-shortening moves with `Plan Gain Only=1` kept the fixed-depth edge (+35.7 +/- 29.1 Elo over 400 games at depth 5 for `Plan Count=2`) but was still neutral at 1+0.01 (-4.3 +/- 25.7 Elo over 400 games).
 
 In a 200-game exhibition against Stockfish 19 at depth 2 with Ratsbane at depth 5, `Plan Extension=1` scored 68.50% and the default scored 68.25%, so the mode did not change the result against the NNUE opponent.
 
