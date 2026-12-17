@@ -95,13 +95,16 @@ fi
 echo "writing lichess-bot config for $ENGINE"
 umask 077
 "$VENV/bin/python" - "$BOT_DIR/config.yml.default" "$CONFIG" \
-  "$LICHESS_API_KEY" "$ROOT/build/$ENGINE" "$ENGINE" <<'PY'
+  "$LICHESS_API_KEY" "$ROOT/build/$ENGINE" "$ENGINE" \
+  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-default_path, config_path, token, engine_dir, engine_name = sys.argv[1:6]
+default_path, config_path, token, engine_dir, engine_name, hash_mb, threads = (
+    sys.argv[1:8]
+)
 text = Path(default_path).read_text()
 
 
@@ -118,7 +121,10 @@ def replace_once(pattern: str, replacement: str) -> None:
 replace_once(r"^token:.*$", f"token: {json.dumps(token)}")
 replace_once(r"^  dir:.*$", f"  dir: {json.dumps(engine_dir)}")
 replace_once(r"^  name:.*$", f"  name: {json.dumps(engine_name)}")
-replace_once(r"^  uci_options:[^\n]*\n(?:    [^\n]*\n)+", "  uci_options: {}\n")
+replace_once(
+    r"^  uci_options:[^\n]*\n(?:    [^\n]*\n)+",
+    f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}}}\n",
+)
 replace_once(r"^  ponder: true.*$", "  ponder: false")
 Path(config_path).write_text(text)
 PY
