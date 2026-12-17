@@ -51,6 +51,25 @@ struct Parameters {
   // Extra penalty per attacker beyond the first that reaches the king zone.
   TaperedValue king_attack_stack_bonus{};
 
+  // Penalty per missing safe move below trapped_mobility_threshold for a
+  // non-pawn piece, indexed by piece type. Safe moves are destinations not
+  // attacked by an enemy pawn, matching safe_mobility. A zero threshold or
+  // zero weight disables the term.
+  std::array<TaperedValue, 6> trapped_piece_penalty{};
+  int trapped_mobility_threshold{};
+
+  // Permille addends that scale the king attack and stack penalties when the
+  // king has no own pawn on the three shield files ahead, at least
+  // king_attack_exposure_min_attackers enemy pieces attack the king zone.
+  // The multiplier starts at 1000 and adds the unavailable shield files times
+  // king_attack_missing_shield_scale, king_attack_queen_scale when the enemy
+  // has a queen, and king_attack_off_back_rank_scale when the king is off its
+  // back rank. Zero scales or a zero minimum leave existing scoring unchanged.
+  types::Score king_attack_missing_shield_scale{};
+  types::Score king_attack_queen_scale{};
+  types::Score king_attack_off_back_rank_scale{};
+  int king_attack_exposure_min_attackers{};
+
   // Bonus per passed pawn scaled by the own king's closeness, from 4 times
   // the weight when adjacent down to zero at distance 5 or more.
   TaperedValue passed_pawn_king_bonus{};

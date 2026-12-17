@@ -70,6 +70,18 @@ Parameters make_parameters() noexcept {
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Bishop)] = {10, 10};
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Rook)] = {12, 12};
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Queen)] = {15, 15};
+  // Fixed-depth and clock A/B screening favored a nonlinear penalty for
+  // knights and bishops with almost no safe moves. Rook and queen weights and
+  // the king exposure scales were left off after screening.
+  parameters.trapped_mobility_threshold = 2;
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Knight)] = {30, 30};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Bishop)] = {25, 25};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Rook)] = {0, 0};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Queen)] = {0, 0};
+  parameters.king_attack_missing_shield_scale = 0;
+  parameters.king_attack_queen_scale = 0;
+  parameters.king_attack_off_back_rank_scale = 0;
+  parameters.king_attack_exposure_min_attackers = 0;
   return parameters;
 }
 

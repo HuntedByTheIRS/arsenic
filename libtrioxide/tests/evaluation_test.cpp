@@ -180,6 +180,21 @@ int main() {
   check(score_of("4k3/8/8/4n3/8/8/4P3/4K3 b - - 0 1", safe_mobility) == 30,
         "safe mobility is symmetric");
 
+  evaluation::Parameters trapped;
+  trapped.trapped_piece_penalty[static_cast<int>(PieceType::Knight)] = {15, 15};
+  trapped.trapped_mobility_threshold = 2;
+  check(score_of("4k1pN/7p/8/8/8/8/8/K7 w - - 0 1", trapped) == -30,
+        "knight with no safe moves takes double trapped penalty");
+  check(score_of("4k2N/6pp/8/8/8/8/8/K7 w - - 0 1", trapped) == -15,
+        "knight with one safe move takes one trapped penalty");
+  check(score_of("k7/8/8/8/8/8/7P/4K1Pn b - - 0 1", trapped) == -30,
+        "black trapped knight is symmetric");
+  check(score_of("4k3/8/8/8/4N3/8/8/4K3 w - - 0 1", trapped) == 0,
+        "knight with several safe moves gets no trapped penalty");
+  trapped.trapped_mobility_threshold = 0;
+  check(score_of("4k1pN/7p/8/8/8/8/8/K7 w - - 0 1", trapped) == 0,
+        "zero trapped threshold disables the term");
+
   evaluation::Parameters shield;
   shield.pawn_shield_bonus = {10, 10};
   check(score_of("4k3/8/8/8/8/8/3PPP2/4K3 w - - 0 1", shield) == 30,
@@ -199,6 +214,32 @@ int main() {
   king_stack.king_attack_stack_bonus = {20, 0};
   check(score_of("4k3/8/5N2/1Q6/8/8/8/4K3 w - - 0 1", king_stack) == 4,
         "king attack stack penalty blends by phase");
+
+  evaluation::Parameters exposure;
+  exposure.king_attack_weight[static_cast<int>(PieceType::Queen)] = {10, 10};
+  exposure.king_attack_weight[static_cast<int>(PieceType::Bishop)] = {10, 10};
+  exposure.king_attack_weight[static_cast<int>(PieceType::Knight)] = {10, 10};
+  const std::string_view shieldless = "1q5k/8/b7/8/6n1/8/8/4K3 w - - 0 1";
+  check(score_of(shieldless, exposure) == -20,
+        "two attackers penalize the king without scaling");
+  exposure.king_attack_missing_shield_scale = 250;
+  exposure.king_attack_exposure_min_attackers = 2;
+  check(score_of(shieldless, exposure) == -35,
+        "missing shield files scale the king attack penalty");
+  check(score_of("1q5k/8/b7/8/8/8/8/4K3 w - - 0 1", exposure) == -10,
+        "fewer attackers than the minimum skip exposure scaling");
+  check(score_of("1q5k/8/b7/8/6n1/8/5P2/4K3 w - - 0 1", exposure) == -20,
+        "a pawn shield skips exposure scaling");
+  exposure.king_attack_missing_shield_scale = 0;
+  exposure.king_attack_queen_scale = 500;
+  check(score_of(shieldless, exposure) == -30,
+        "enemy queen presence scales the king attack penalty");
+  exposure.king_attack_queen_scale = 0;
+  exposure.king_attack_off_back_rank_scale = 500;
+  check(score_of(shieldless, exposure) == -20,
+        "king on its back rank ignores the off-back-rank scale");
+  check(score_of("1q5k/8/b7/8/6n1/8/4K3/8 w - - 0 1", exposure) == -30,
+        "king off its back rank scales the king attack penalty");
 
   evaluation::Parameters pawn_threat;
   pawn_threat.pawn_threat_penalty[static_cast<int>(PieceType::Knight)] = {
