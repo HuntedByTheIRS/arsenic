@@ -13,7 +13,7 @@ Verification: all tests pass in the debug and sanitizer builds, `tools/tactics.p
 - Option-space planner in `libtrioxide::plan`: outpost, open-file, passed-pawn, and king-ring options with shortest routes, blockers, and plan-advancing move queries (`8aac865`, `370f1f9`).
 - Search Prophet feature extraction, `.sprp` model inference, PGN sampling, and GPU training tools (`dc8be73`, `81e3cfd`, `381f906`).
 - Root move ordering bonus and root extension support in search, plus a UCI search-limit hook (`ea59a1f`, `6aade08`).
-- Ratsbane options `Plan Bonus`, `Plan Extension`, `Plan Count`, `Prophet Extra Percent`, and `Prophet Threshold` with `src/planning/` wiring (`2b22709`, `75fc7a0`).
+- Ratsbane options `Plan Bonus`, `Plan Extension`, `Plan Count`, `Plan Gain Only`, `Prophet Extra Percent`, and `Prophet Threshold` with `src/planning/` wiring (`2b22709`, `75fc7a0`, `124ed0d`).
 - Compact Polyglot opening book `tools/arsenic_book.bin` (9,387 entries, 150,192 bytes) and reproducible generator `tools/gen_book.py` (`08184d8`).
 - Trapped piece shared parameters with unit tests in `libtrioxide` (`18151b9`).
 

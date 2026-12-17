@@ -38,7 +38,7 @@ Setting an option stops any active search before updating the parameters. Invali
 
 ## Option-space planning and Search Prophet
 
-The planner in `libtrioxide::plan` collects outpost, open-file, passed-pawn, and king-ring options for the side to move. Each option carries a shortest route over piece move geometry and any blockers on the direct line. `Plan Count` selects how many top options guide the root. Plan-advancing moves are legal moves that shorten an option's route or clear a blocker. `Plan Bonus` gives those moves a root ordering bonus, and `Plan Extension` searches them one ply deeper at the root.
+The planner in `libtrioxide::plan` collects outpost, open-file, passed-pawn, and king-ring options for the side to move. Each option carries a shortest route over piece move geometry and any blockers on the direct line. `Plan Count` selects how many top options guide the root. Plan-advancing moves are legal moves that shorten an option's route or clear a blocker. `Plan Bonus` gives those moves a root ordering bonus, and `Plan Extension` searches them one ply deeper at the root. `Plan Gain Only` drops blocker-clearing moves and keeps only moves that shorten the option route.
 
 The optional Search Prophet hook loads a `.sprp` model from `RATSBANE_PROPHET_MODEL` and computes its 30 side-to-move features at the root. When the predicted score gap reaches `Prophet Threshold`, `Prophet Extra Percent` scales the soft and hard time budgets. The model is a small criticality predictor, not an evaluation function; NNUE remains a separate later project.
 
