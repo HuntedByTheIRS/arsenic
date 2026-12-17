@@ -1,5 +1,8 @@
 #include "ratsbane/eval.hpp"
 
+#include <string>
+#include <string_view>
+
 #include "trioxide/evaluation.hpp"
 #include "trioxide/types.hpp"
 
@@ -16,52 +19,129 @@ void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept
   value.endgame = value.endgame * numerator / denominator;
 }
 
-// Ratsbane uses lean piece values, keeps the default placement, safe-mobility,
-// and passed-pawn scales, lightens the pawn-structure and positional terms,
-// and weights king attacks more heavily. Fixed-depth A/B matches favored this
-// profile over the earlier flattened placement weights and reduced passed-pawn
-// and mobility scales.
-Parameters make_parameters() noexcept {
-  Parameters parameters = trioxide::evaluation::default_parameters();
-  parameters.piece_values = {100, 300, 320, 500, 900, 0};
+void scale_percent(TaperedValue& value, int percent) noexcept {
+  value.middlegame = value.middlegame * percent / 100;
+  value.endgame = value.endgame * percent / 100;
+}
 
-  scale_tapered(parameters.doubled_pawn_penalty, 3, 4);
-  scale_tapered(parameters.isolated_pawn_penalty, 3, 4);
-  scale_tapered(parameters.bishop_pair_bonus, 1, 2);
-  // Pawn-safe mobility scored better than raw mobility in A/B matches.
+struct ExperimentSettings {
+  int king_attack_percent = 150;
+  int king_stack_percent = 200;
+  int mobility_percent = 125;
+  int passed_pawn_percent = 150;
+  int hanging_piece_percent = 150;
+  int tempo_bonus = 14;
+};
+
+ExperimentSettings settings;
+
+std::string lower_copy(std::string_view text) {
+  std::string result(text);
+  for (char& character : result) {
+    if (character >= 'A' && character <= 'Z') {
+      character = static_cast<char>(character - 'A' + 'a');
+    }
+  }
+  return result;
+}
+
+// Ratsbane starts from Arsenic's position values and applies stronger
+// experimental scales on top. Each scale can be changed at runtime through a
+// UCI spin option, so SPSA runs and A/B matches can sweep ideas without a
+// rebuild. Shared terms outside the Arsenic profile stay at zero unless an
+// experiment turns them on.
+Parameters build_parameters(const ExperimentSettings& current) noexcept {
+  Parameters parameters = trioxide::evaluation::default_parameters();
+  parameters.piece_values = {100, 325, 335, 500, 975, 0};
+  for (auto& table : parameters.piece_square) {
+    for (auto& value : table) {
+      value = value * 5 / 4;
+    }
+  }
+  for (auto& value : parameters.king_endgame) {
+    value = value * 5 / 4;
+  }
+
+  scale_tapered(parameters.bishop_pair_bonus, 5, 2);
+  for (auto& bonus : parameters.passed_pawn_bonus) {
+    scale_tapered(bonus, 3, 2);
+  }
+  for (auto& weight : parameters.mobility) {
+    scale_tapered(weight, 5, 4);
+  }
   parameters.safe_mobility = parameters.mobility;
   parameters.mobility = {};
-  scale_tapered(parameters.pawn_shield_bonus, 1, 2);
+  scale_tapered(parameters.pawn_shield_bonus, 5, 4);
   for (auto& weight : parameters.king_attack_weight) {
-    scale_tapered(weight, 3, 2);
+    scale_tapered(weight, 5, 4);
   }
-  // Keep the positional terms light to match the lean piece values.
-  scale_tapered(parameters.rook_open_file_bonus, 1, 4);
-  scale_tapered(parameters.rook_semi_open_file_bonus, 1, 4);
-  scale_tapered(parameters.rook_seventh_rank_bonus, 1, 4);
-  scale_tapered(parameters.knight_outpost_bonus, 1, 4);
-  scale_tapered(parameters.king_attack_stack_bonus, 1, 4);
-  scale_tapered(parameters.passed_pawn_king_bonus, 1, 4);
-  for (auto& weight : parameters.pawn_threat_penalty) {
-    scale_tapered(weight, 1, 2);
-  }
-  parameters.tempo_bonus = 10;
-  // A/B matches at fixed depth favored tempo and rook-behind-passed-pawn for
-  // Ratsbane too; the other new terms were left off.
+  scale_tapered(parameters.rook_open_file_bonus, 3, 2);
+  scale_tapered(parameters.rook_semi_open_file_bonus, 3, 2);
+  scale_tapered(parameters.king_attack_stack_bonus, 5, 4);
+  parameters.rook_seventh_rank_bonus = {};
+  parameters.tempo_bonus = 12;
+  parameters.pawn_threat_penalty = {};
   parameters.connected_pawn_bonus = {};
   parameters.king_open_file_penalty = {};
+  using trioxide::types::PieceType;
+  parameters.safe_mobility[static_cast<int>(PieceType::Rook)] = {3, 4};
+  parameters.safe_mobility[static_cast<int>(PieceType::Queen)] = {2, 3};
+  parameters.passed_pawn_enemy_king_penalty = {0, 12};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Knight)] = {10, 10};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Bishop)] = {10, 10};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Rook)] = {12, 12};
+  parameters.hanging_piece_penalty[static_cast<int>(PieceType::Queen)] = {15, 15};
+
+  // Experimental multipliers. These are the current candidate values for
+  // testing before promotion to Arsenic.
+  for (auto& weight : parameters.king_attack_weight) {
+    scale_percent(weight, current.king_attack_percent);
+  }
+  scale_percent(parameters.king_attack_stack_bonus, current.king_stack_percent);
+  for (auto& weight : parameters.safe_mobility) {
+    scale_percent(weight, current.mobility_percent);
+  }
+  for (auto& bonus : parameters.passed_pawn_bonus) {
+    scale_percent(bonus, current.passed_pawn_percent);
+  }
+  for (auto& penalty : parameters.hanging_piece_penalty) {
+    scale_percent(penalty, current.hanging_piece_percent);
+  }
+  parameters.tempo_bonus = current.tempo_bonus;
   return parameters;
 }
 
-const Parameters& parameters() noexcept {
-  static const Parameters kParameters = make_parameters();
-  return kParameters;
-}
+Parameters active_parameters = build_parameters(settings);
 
 }  // namespace
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
-  return trioxide::evaluation::evaluate(position, parameters());
+  return trioxide::evaluation::evaluate(position, active_parameters);
+}
+
+void set_experiment_option(std::string_view name, int value) {
+  const std::string lowered = lower_copy(name);
+  if (lowered == "king attack scale") {
+    settings.king_attack_percent = value;
+  } else if (lowered == "king attack stack scale") {
+    settings.king_stack_percent = value;
+  } else if (lowered == "mobility scale") {
+    settings.mobility_percent = value;
+  } else if (lowered == "passed pawn scale") {
+    settings.passed_pawn_percent = value;
+  } else if (lowered == "hanging piece scale") {
+    settings.hanging_piece_percent = value;
+  } else if (lowered == "tempo bonus") {
+    settings.tempo_bonus = value;
+  } else {
+    return;
+  }
+  active_parameters = build_parameters(settings);
+}
+
+void reset_experiments() noexcept {
+  settings = ExperimentSettings{};
+  active_parameters = build_parameters(settings);
 }
 
 }  // namespace ratsbane::eval

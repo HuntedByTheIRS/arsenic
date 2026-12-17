@@ -30,6 +30,34 @@ int main() {
     std::cerr << "ratsbane placement values do not take effect\n";
     return 1;
   }
+
+  // The experimental scales must change static evaluation and reset cleanly.
+  const auto attacking =
+      trioxide::fen::parse_fen("6k1/8/8/8/6q1/8/5PPP/6K1 b - - 0 1");
+  const auto before = ratsbane::eval::evaluate(*attacking);
+  ratsbane::eval::set_experiment_option("King Attack Scale", 25);
+  const auto scaled = ratsbane::eval::evaluate(*attacking);
+  if (scaled == before) {
+    std::cerr << "ratsbane experiment option did not change evaluation\n";
+    return 1;
+  }
+  ratsbane::eval::reset_experiments();
+  if (ratsbane::eval::evaluate(*attacking) != before) {
+    std::cerr << "ratsbane experiment reset did not restore evaluation\n";
+    return 1;
+  }
+
+  const auto tempo_before = ratsbane::eval::evaluate(
+      *trioxide::fen::parse_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+  ratsbane::eval::set_experiment_option("Tempo Bonus", 40);
+  const auto tempo_after = ratsbane::eval::evaluate(
+      *trioxide::fen::parse_fen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+  if (tempo_after - tempo_before != 26) {
+    std::cerr << "ratsbane tempo bonus option did not apply\n";
+    return 1;
+  }
+  ratsbane::eval::reset_experiments();
+
   std::cout << "ratsbane eval_test passed\n";
   return 0;
 }
