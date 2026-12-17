@@ -669,10 +669,13 @@ Score mobility_score(const position::Position& position, Color color,
   Score total = 0;
   const Bitboard occupied = position.occupancy();
   const Bitboard own_occupied = position.occupancy(color);
+  const int trapped_threshold = parameters.trapped_mobility_threshold;
   bool need_safe = false;
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
-    if (blend(parameters.safe_mobility[index], phase) != 0) {
+    if (blend(parameters.safe_mobility[index], phase) != 0 ||
+        (trapped_threshold > 0 &&
+         blend(parameters.trapped_piece_penalty[index], phase) != 0)) {
       need_safe = true;
       break;
     }
@@ -690,7 +693,11 @@ Score mobility_score(const position::Position& position, Color color,
        index <= static_cast<int>(PieceType::Queen); ++index) {
     const Score weight = blend(parameters.mobility[index], phase);
     const Score safe_weight = blend(parameters.safe_mobility[index], phase);
-    if (weight == 0 && safe_weight == 0) {
+    const Score trapped_weight =
+        trapped_threshold > 0
+            ? blend(parameters.trapped_piece_penalty[index], phase)
+            : 0;
+    if (weight == 0 && safe_weight == 0 && trapped_weight == 0) {
       continue;
     }
     const auto type = static_cast<PieceType>(index);
@@ -699,13 +706,29 @@ Score mobility_score(const position::Position& position, Color color,
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks = attack::attacks_from(type, color, square, occupied);
       const Bitboard moves = attacks & ~own_occupied;
-      if (weight != 0) {
-        total += weight * static_cast<Score>(bitboard::popcount(moves));
-      }
-      if (safe_weight != 0) {
-        total += safe_weight *
-                 static_cast<Score>(
-                     bitboard::popcount(moves & ~enemy_pawn_attacks));
+      if (weight != 0 || trapped_weight != 0) {
+        const Score moves_count =
+            static_cast<Score>(bitboard::popcount(moves));
+        if (weight != 0) {
+          total += weight * moves_count;
+        }
+        if (trapped_weight != 0 && moves_count <= 3) {
+          const Bitboard safe_moves = moves & ~enemy_pawn_attacks;
+          const Score safe_count =
+              static_cast<Score>(bitboard::popcount(safe_moves));
+          if (safe_weight != 0) {
+            total += safe_weight * safe_count;
+          }
+          if (safe_count < trapped_threshold) {
+            total -= trapped_weight * (trapped_threshold - safe_count);
+          }
+        } else if (safe_weight != 0) {
+          total += safe_weight * static_cast<Score>(bitboard::popcount(
+              moves & ~enemy_pawn_attacks));
+        }
+      } else if (safe_weight != 0) {
+        total += safe_weight * static_cast<Score>(
+            bitboard::popcount(moves & ~enemy_pawn_attacks));
       }
     }
   }
@@ -721,7 +744,14 @@ Score king_safety_score(const position::Position& position, Color color,
   Score total = 0;
 
   const Score shield = blend(parameters.pawn_shield_bonus, phase);
-  if (shield != 0) {
+  const bool exposure_scales =
+      parameters.king_attack_missing_shield_scale != 0 ||
+      parameters.king_attack_queen_scale != 0 ||
+      parameters.king_attack_off_back_rank_scale != 0;
+  const bool need_shield_files = shield != 0 || exposure_scales;
+  int shield_files = 0;
+  int available_shield_files = 0;
+  if (need_shield_files) {
     const Bitboard pawns = position.pieces(color, PieceType::Pawn);
     const int direction = color == Color::White ? 1 : -1;
     const int king_file = types::file_of(king);
@@ -731,6 +761,7 @@ Score king_safety_score(const position::Position& position, Color color,
       if (file < 0 || file > 7) {
         continue;
       }
+      ++available_shield_files;
       bool has_shield = false;
       for (int step = 1; step <= 2; ++step) {
         const int rank = king_rank + direction * step;
@@ -743,6 +774,7 @@ Score king_safety_score(const position::Position& position, Color color,
         }
       }
       if (has_shield) {
+        ++shield_files;
         total += shield;
       }
     }
@@ -786,6 +818,7 @@ Score king_safety_score(const position::Position& position, Color color,
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
   const Score stack = blend(parameters.king_attack_stack_bonus, phase);
+  Score attack_penalty = 0;
   int attackers = 0;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
@@ -801,13 +834,31 @@ Score king_safety_score(const position::Position& position, Color color,
           attack::attacks_from(type, enemy, square, occupied);
       if ((attacks & king_zone) != 0) {
         ++attackers;
-        total -= weight;
+        attack_penalty += weight;
       }
     }
   }
   if (attackers > 1) {
-    total -= stack * (attackers - 1);
+    attack_penalty += stack * (attackers - 1);
   }
+  if (attackers > 0 && exposure_scales && shield_files == 0 &&
+      attackers >= parameters.king_attack_exposure_min_attackers) {
+    types::Score multiplier = 1000;
+    const int missing_shield_files = available_shield_files - shield_files;
+    multiplier += static_cast<types::Score>(missing_shield_files) *
+                  parameters.king_attack_missing_shield_scale;
+    if (position.pieces(enemy, PieceType::Queen) != 0) {
+      multiplier += parameters.king_attack_queen_scale;
+    }
+    if (relative_rank(color, king) > 0) {
+      multiplier += parameters.king_attack_off_back_rank_scale;
+    }
+    if (multiplier < 0) {
+      multiplier = 0;
+    }
+    attack_penalty = attack_penalty * multiplier / 1000;
+  }
+  total -= attack_penalty;
   return total;
 }
 
