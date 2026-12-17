@@ -18,6 +18,7 @@ struct Settings {
   int plan_extension = 0;
   int plan_count = 2;
   int prophet_extra_percent = 0;
+  int prophet_threshold = 150;
 };
 
 Settings settings;
@@ -71,6 +72,7 @@ void set_option(std::string_view name, int value) noexcept {
   static const std::string plan_extension = "plan extension";
   static const std::string plan_count = "plan count";
   static const std::string prophet_extra = "prophet extra percent";
+  static const std::string prophet_threshold = "prophet threshold";
   const std::string key = lower_copy(name);
   if (key == plan_bonus) {
     settings.plan_bonus = std::max(value, 0);
@@ -80,6 +82,8 @@ void set_option(std::string_view name, int value) noexcept {
     settings.plan_count = std::clamp(value, 0, 8);
   } else if (key == prophet_extra) {
     settings.prophet_extra_percent = std::clamp(value, 0, 300);
+  } else if (key == prophet_threshold) {
+    settings.prophet_threshold = std::clamp(value, 0, 1000);
   }
 }
 
@@ -110,7 +114,7 @@ void on_search_limits(trioxide::search::Limits& limits,
     if (model.loaded()) {
       const auto prediction =
           model.predict_cp(trioxide::prophet::extract_features(position));
-      if (prediction >= static_cast<double>(model.threshold())) {
+      if (prediction >= static_cast<double>(settings.prophet_threshold)) {
         const auto scale = [](std::uint64_t value, int percent) {
           return value * static_cast<std::uint64_t>(100 + percent) / 100;
         };
