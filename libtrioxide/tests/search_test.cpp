@@ -232,6 +232,18 @@ int main() {
 
   {
     clear_tables();
+    const Position qsearch_mate =
+        must_parse("8/8/8/8/3Q4/k7/8/1K6 w - - 0 1");
+    const auto result = search(qsearch_mate, Limits{.max_depth = 2});
+    check(result.best_move.is_null() ||
+              is_legal(qsearch_mate, result.best_move),
+          "quiescence quiet check mate returns a legal move");
+    check(result.score > kMateScore - 1000,
+          "quiescence quiet checks find mate in two at depth two");
+  }
+
+  {
+    clear_tables();
     const Position wins_queen = must_parse("4k3/8/8/8/3q4/5N2/8/4K3 w - - 0 1");
     const auto result = search(wins_queen, Limits{.max_depth = 3});
     check(result.best_move ==
