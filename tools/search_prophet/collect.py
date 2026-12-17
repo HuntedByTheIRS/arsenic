@@ -41,7 +41,8 @@ def _init_worker(engine_path: str, shallow: int, deep: int, threshold: int) -> N
         pass
 
 
-def _analyse_worker(fen: str) -> dict | None:
+def _analyse_worker(item: tuple[str, str, int]) -> dict | None:
+    fen, game, ply = item
     board = chess.Board(fen)
     if board.is_game_over(claim_draw=False):
         return None
@@ -60,6 +61,8 @@ def _analyse_worker(fen: str) -> dict | None:
     diff = min(diff, 3000)
     return {
         "fen": fen,
+        "game": game,
+        "ply": ply,
         "features": extract_features(board),
         "shallow": shallow_score,
         "deep": deep_score,
@@ -70,9 +73,9 @@ def _analyse_worker(fen: str) -> dict | None:
 
 def _sample_positions(
     pgn_paths: list[str], max_positions: int, seed: int, min_ply: int, max_ply: int
-) -> list[str]:
+) -> list[tuple[str, str, int]]:
     rng = random.Random(seed)
-    samples: list[str] = []
+    samples: list[tuple[str, str, int]] = []
     seen: set[str] = set()
     games = 0
     for path in pgn_paths:
@@ -82,8 +85,9 @@ def _sample_positions(
                 if game is None:
                     break
                 games += 1
+                game_id = f"{path}:{games}"
                 board = game.board()
-                plies: list[str] = []
+                plies: list[tuple[str, str, int]] = []
                 for index, move in enumerate(game.mainline_moves(), start=1):
                     board.push(move)
                     if index < min_ply or index > max_ply:
@@ -97,7 +101,7 @@ def _sample_positions(
                         continue
                     if rng.random() < 0.35:
                         seen.add(key)
-                        plies.append(board.fen())
+                        plies.append((board.fen(), game_id, index))
                 rng.shuffle(plies)
                 samples.extend(plies)
                 if len(samples) >= max_positions:
@@ -125,10 +129,10 @@ def main() -> int:
     parser.add_argument("--max-ply", type=int, default=120)
     args = parser.parse_args()
 
-    fens = _sample_positions(
+    samples = _sample_positions(
         args.pgn, args.max_positions, args.seed, args.min_ply, args.max_ply
     )
-    print(f"analysing {len(fens)} position(s) with {args.workers} worker(s)", file=sys.stderr)
+    print(f"analysing {len(samples)} position(s) with {args.workers} worker(s)", file=sys.stderr)
     written = 0
     critical = 0
     with open(args.out, "w", encoding="utf-8") as handle, mp.Pool(
@@ -136,7 +140,7 @@ def main() -> int:
         initializer=_init_worker,
         initargs=(args.engine, args.shallow, args.deep, args.threshold),
     ) as pool:
-        for record in pool.imap_unordered(_analyse_worker, fens, chunksize=4):
+        for record in pool.imap_unordered(_analyse_worker, samples, chunksize=4):
             if record is None:
                 continue
             handle.write(json.dumps(record) + "\n")
@@ -144,7 +148,7 @@ def main() -> int:
             critical += record["critical"]
             if written % 100 == 0:
                 print(
-                    f"{written}/{len(fens)} written, critical={critical/written:.1%}",
+                    f"{written}/{len(samples)} written, critical={critical/written:.1%}",
                     file=sys.stderr,
                 )
     meta = {

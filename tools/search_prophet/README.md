@@ -10,7 +10,7 @@ Search Prophet predicts when a shallow alpha-beta score is likely to move a lot 
 
 ## Prototype run
 
-The first run sampled 2,000 positions from a fastchess PGN, shallow depth 4, deep depth 8, critical at a 150 cp gap. Critical rate was 7.6%. An 80 epoch MLP reached validation Pearson 0.307, AUC 0.769, and MAE 54.2 cp against a 55.6 cp constant baseline. Those numbers come from 1,600 training records and 400 validation records, so the model is still weak. More data and a better split by game are the next steps.
+The grouped run sampled 4,000 positions from 115 fastchess games, shallow depth 4, deep depth 8, critical at a 150 cp gap. Critical rate was 7.7%. With a game-level split, an 80 epoch MLP reached validation Pearson 0.231, AUC 0.755, and MAE 52.1 cp against a 53.3 cp constant baseline on 802 validation records. A random-split run looked better at Pearson 0.307 and AUC 0.769, which showed how much nearby plies from the same game leak across the split. The grouped numbers are the ones to trust. The signal is modest, and the model still overfits after about 20 epochs.
 
 Example commands:
 

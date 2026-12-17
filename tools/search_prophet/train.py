@@ -91,10 +91,35 @@ def main() -> int:
         feature_names = meta.get("features", feature_names)
 
     rng = np.random.default_rng(args.seed)
-    indices = rng.permutation(len(records))
-    split = max(1, int(len(records) * (1.0 - args.val_fraction)))
-    train_idx = indices[:split]
-    val_idx = indices[split:]
+    games = [record.get("game") for record in records]
+    if all(games) and len(set(games)) > 1:
+        by_game: dict[str, list[int]] = {}
+        for index, game in enumerate(games):
+            by_game.setdefault(game, []).append(index)
+        game_names = list(by_game)
+        rng.shuffle(game_names)
+        target_val = max(1, int(len(records) * args.val_fraction))
+        val_idx_list: list[int] = []
+        train_idx_list: list[int] = []
+        for game in game_names:
+            if len(val_idx_list) < target_val:
+                val_idx_list.extend(by_game[game])
+            else:
+                train_idx_list.extend(by_game[game])
+        if not train_idx_list:
+            train_idx_list, val_idx_list = val_idx_list, []
+        train_idx = np.asarray(train_idx_list)
+        val_idx = np.asarray(val_idx_list)
+        print(
+            f"grouped split: {len(game_names)} game(s), "
+            f"{len(train_idx)} train, {len(val_idx)} val",
+            flush=True,
+        )
+    else:
+        indices = rng.permutation(len(records))
+        split = max(1, int(len(records) * (1.0 - args.val_fraction)))
+        train_idx = indices[:split]
+        val_idx = indices[split:]
 
     mean = features[train_idx].mean(axis=0, keepdims=True)
     scale = features[train_idx].std(axis=0, keepdims=True)
