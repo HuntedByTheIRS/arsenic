@@ -1,4 +1,7 @@
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -6,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "trioxide/book.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/move.hpp"
 #include "trioxide/movegen.hpp"
@@ -84,6 +88,41 @@ bool has_positive_field(std::string_view text, std::string_view key) {
 bool is_legal_in(const trioxide::position::Position& position,
                  std::string_view text) {
   return trioxide::uci::parse_uci_move(position, text).has_value();
+}
+
+void write_book_u64(std::ofstream& out, std::uint64_t value) {
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    out.put(static_cast<char>((value >> shift) & 0xFFU));
+  }
+}
+
+void write_book_u16(std::ofstream& out, std::uint16_t value) {
+  out.put(static_cast<char>((value >> 8) & 0xFFU));
+  out.put(static_cast<char>(value & 0xFFU));
+}
+
+void write_book_u32(std::ofstream& out, std::uint32_t value) {
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.put(static_cast<char>((value >> shift) & 0xFFU));
+  }
+}
+
+void write_single_entry_book(const std::string& path, std::uint64_t key,
+                             std::uint16_t move, std::uint16_t weight) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  write_book_u64(out, key);
+  write_book_u16(out, move);
+  write_book_u16(out, weight);
+  write_book_u32(out, 0);
+}
+
+std::string make_book_temp_path(std::string_view tag) {
+  const auto stamp = static_cast<unsigned long long>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  return (std::filesystem::temp_directory_path() /
+          ("trioxide_uci_book_" + std::string(tag) + "_" +
+           std::to_string(stamp) + ".bin"))
+      .string();
 }
 
 }  // namespace
@@ -183,6 +222,10 @@ int main() {
         "advertises Ponder option");
   check(contains(text, "option name UCI_ShowWDL type check default false"),
         "advertises UCI_ShowWDL option");
+  check(contains(text, "option name OwnBook type check default false"),
+        "advertises OwnBook option");
+  check(contains(text, "option name BookFile type string default <empty>"),
+        "advertises BookFile option");
   check(!contains(text, " wdl "), "wdl is hidden by default");
   check(contains(text, "uciok"), "uciok reply");
   check(contains(text, "readyok"), "readyok reply");
@@ -679,6 +722,139 @@ int main() {
   check(eof_moves.size() == 1 && start.has_value() &&
             is_legal_in(*start, eof_moves[0]),
         "eof stops an active search");
+
+  const std::string book_path = make_book_temp_path("hit");
+  const std::string illegal_book_path = make_book_temp_path("illegal");
+  const auto after_e4 = trioxide::fen::parse_fen(
+      "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1");
+  if (start.has_value()) {
+    write_single_entry_book(
+        book_path, trioxide::book::polyglot_key(*start),
+        trioxide::book::encode_move(Move(Square::E2, Square::E4,
+                                         PieceType::None,
+                                         MoveFlags::DoublePush)),
+        1);
+    write_single_entry_book(
+        illegal_book_path, trioxide::book::polyglot_key(*start),
+        static_cast<std::uint16_t>(
+            static_cast<unsigned>(Square::E5) |
+            (static_cast<unsigned>(Square::E2) << 6)),
+        1);
+  }
+
+  std::istringstream book_script(
+      std::string("uci\n"
+                  "setoption name OwnBook value true\n"
+                  "setoption name BookFile value ") +
+      book_path +
+      "\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "quit\n");
+  std::ostringstream book_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, book_script, book_output);
+  const std::string book_text = book_output.str();
+  check(contains(book_text, "info string book move e2e4"),
+        "OwnBook reports the book move");
+  check(!contains(book_text, "info depth"),
+        "OwnBook skips the search on a hit");
+  const auto book_moves = bestmoves(book_text);
+  check(book_moves.size() == 1 && book_moves[0] == "e2e4",
+        "OwnBook returns the book bestmove");
+  const auto book_ponders = pondermoves(book_text);
+  check(book_ponders.size() == 1 && after_e4.has_value() &&
+            is_legal_in(*after_e4, book_ponders[0]),
+        "OwnBook includes a legal ponder reply");
+
+  std::istringstream book_miss_script(
+      std::string("setoption name OwnBook value true\n"
+                  "setoption name BookFile value ") +
+      book_path +
+      "\n"
+      "position startpos moves e2e4\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream book_miss_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, book_miss_script,
+      book_miss_output);
+  const std::string book_miss_text = book_miss_output.str();
+  check(!contains(book_miss_text, "info string book move"),
+        "OwnBook miss does not report a book move");
+  check(contains(book_miss_text, "info depth"),
+        "OwnBook miss falls back to search");
+  const auto book_miss_moves = bestmoves(book_miss_text);
+  check(book_miss_moves.size() == 1 && after_e4.has_value() &&
+            is_legal_in(*after_e4, book_miss_moves[0]),
+        "OwnBook miss returns a search bestmove");
+
+  std::istringstream book_default_script(
+      std::string("setoption name BookFile value ") +
+      book_path +
+      "\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream book_default_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, book_default_script,
+      book_default_output);
+  const std::string book_default_text = book_default_output.str();
+  check(!contains(book_default_text, "info string book move"),
+        "OwnBook is disabled by default");
+  check(contains(book_default_text, "info depth"),
+        "disabled OwnBook falls back to search");
+
+  std::istringstream book_illegal_script(
+      std::string("setoption name OwnBook value true\n"
+                  "setoption name BookFile value ") +
+      illegal_book_path +
+      "\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream book_illegal_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, book_illegal_script,
+      book_illegal_output);
+  const std::string book_illegal_text = book_illegal_output.str();
+  check(!contains(book_illegal_text, "info string book move"),
+        "illegal book move is ignored");
+  check(contains(book_illegal_text, "info depth"),
+        "illegal book move falls back to search");
+  const auto book_illegal_moves = bestmoves(book_illegal_text);
+  check(book_illegal_moves.size() == 1 && start.has_value() &&
+            is_legal_in(*start, book_illegal_moves[0]),
+        "illegal book move returns a legal search bestmove");
+
+  std::istringstream book_toggle_script(
+      std::string("setoption name OwnBook value true\n"
+                  "setoption name BookFile value ") +
+      book_path +
+      "\n"
+      "setoption name OwnBook value false\n"
+      "position startpos\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "setoption name OwnBook value true\n"
+      "setoption name BookFile value <empty>\n"
+      "go depth 1\n"
+      "position startpos\n"
+      "quit\n");
+  std::ostringstream book_toggle_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, book_toggle_script,
+      book_toggle_output);
+  const std::string book_toggle_text = book_toggle_output.str();
+  check(!contains(book_toggle_text, "info string book move"),
+        "OwnBook off and cleared BookFile skip book lookup");
+  const auto book_toggle_moves = bestmoves(book_toggle_text);
+  check(book_toggle_moves.size() == 2 && start.has_value() &&
+            is_legal_in(*start, book_toggle_moves[0]) &&
+            is_legal_in(*start, book_toggle_moves[1]),
+        "OwnBook toggles leave the engine usable");
+
+  std::filesystem::remove(book_path);
+  std::filesystem::remove(illegal_book_path);
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
