@@ -4,12 +4,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -669,16 +671,58 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       emit("option name UCI_ShowWDL type check default false");
       emit("option name OwnBook type check default false");
       emit("option name BookFile type string default <empty>");
+      for (const SpinOption& option : info.spin_options) {
+        emit("option name " + std::string(option.name) +
+             " type spin default " + std::to_string(option.default_value) +
+             " min " + std::to_string(option.min_value) + " max " +
+             std::to_string(option.max_value));
+      }
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
     } else if (command == "setoption") {
-      const bool hash_changed = apply_setoption(fields, options);
-      if (hash_changed) {
-        // Resizing swaps the shared table, so stop any active search first
-        // instead of waiting on a pondering or infinite worker.
-        stop_search();
-        search::set_hash_size(options.hash_mb);
+      bool extra_option_handled = false;
+      if (fields.size() >= 3 && iequals(fields[0], "setoption") &&
+          iequals(fields[1], "name")) {
+        std::size_t value_index = fields.size();
+        for (std::size_t index = 2; index < fields.size(); ++index) {
+          if (iequals(fields[index], "value")) {
+            value_index = index;
+            break;
+          }
+        }
+        if (value_index > 2 && value_index < fields.size()) {
+          const std::string name =
+              to_lower(join_fields(fields, 2, value_index));
+          const std::string value =
+              join_fields(fields, value_index + 1, fields.size());
+          for (const SpinOption& option : info.spin_options) {
+            if (to_lower(std::string(option.name)) != name) {
+              continue;
+            }
+            extra_option_handled = true;
+            int parsed = 0;
+            const char* begin = value.data();
+            const char* end = begin + value.size();
+            const auto result = std::from_chars(begin, end, parsed);
+            if (result.ec == std::errc{} && result.ptr == end &&
+                parsed >= option.min_value && parsed <= option.max_value &&
+                info.on_spin_option) {
+              stop_search();
+              info.on_spin_option(option.name, parsed);
+            }
+            break;
+          }
+        }
+      }
+      if (!extra_option_handled) {
+        const bool hash_changed = apply_setoption(fields, options);
+        if (hash_changed) {
+          // Resizing swaps the shared table, so stop any active search first
+          // instead of waiting on a pondering or infinite worker.
+          stop_search();
+          search::set_hash_size(options.hash_mb);
+        }
       }
     } else if (command == "ucinewgame") {
       settle_search();

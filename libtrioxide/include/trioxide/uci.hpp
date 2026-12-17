@@ -1,8 +1,10 @@
 #pragma once
 
+#include <functional>
 #include <istream>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -13,11 +15,22 @@
 
 namespace trioxide::uci {
 
+struct SpinOption {
+  std::string_view name;
+  int default_value = 0;
+  int min_value = 0;
+  int max_value = 0;
+};
+
+using SpinOptionHandler = std::function<void(std::string_view, int)>;
+
 struct EngineInfo {
   std::string_view name;
   std::string_view author;
   std::string_view version;
   time::Values time_values{};
+  std::span<const SpinOption> spin_options{};
+  SpinOptionHandler on_spin_option{};
 };
 
 std::string move_to_uci(const move::Move& move);

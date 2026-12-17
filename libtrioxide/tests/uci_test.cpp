@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -855,6 +856,37 @@ int main() {
 
   std::filesystem::remove(book_path);
   std::filesystem::remove(illegal_book_path);
+
+  {
+    static constexpr std::array<trioxide::uci::SpinOption, 1> options{{
+        {"Test Scale", 10, 0, 20},
+    }};
+    int seen_value = -1;
+    const EngineInfo extra{
+        "ExtraEngine",
+        "tester",
+        "1.0",
+        {},
+        options,
+        [&seen_value](std::string_view name, int value) {
+          if (name == "Test Scale") {
+            seen_value = value;
+          }
+        }};
+    std::istringstream extra_input(
+        "uci\n"
+        "setoption name Test Scale value 15\n"
+        "setoption name Test Scale value 99\n"
+        "isready\n"
+        "quit\n");
+    std::ostringstream extra_output;
+    run(extra, extra_input, extra_output);
+    const std::string extra_text = extra_output.str();
+    check(contains(extra_text,
+                   "option name Test Scale type spin default 10 min 0 max 20"),
+          "advertises extra spin option");
+    check(seen_value == 15, "extra spin option calls handler with valid value");
+  }
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
