@@ -56,11 +56,14 @@ constexpr int kLosingCaptureScore = -kHistoryLimit;
 constexpr int kLosingCaptureLimit = 500000;
 constexpr int kKillerScore = 300000;
 constexpr int kCounterMoveScore = 280000;
+constexpr int kRootCheckScore = 279000;
 constexpr int kSoftMinFactorPermille = 600;
 constexpr int kSoftMaxFactorPermille = 1500;
 constexpr int kSoftNearScoreChange = 10;
 constexpr int kSoftMidScoreChange = 25;
 constexpr int kSoftWideScoreChange = 60;
+constexpr int kQsearchCheckFutility = 200;
+constexpr int kQsearchCheckPlies = 2;
 
 struct ScoredMove {
   move::Move move;
@@ -293,6 +296,23 @@ void generate_quiescence_moves(const position::Position& position,
     }
   }
   moves.resize(legal_count);
+}
+
+void generate_qsearch_checks(const position::Position& position,
+                             std::vector<move::Move>& moves) {
+  movegen::generate_legal(position, moves);
+  moves.erase(std::remove_if(moves.begin(), moves.end(),
+                             [&position](const move::Move& move) {
+                               if (move.is_capture() ||
+                                   move.is_promotion()) {
+                                 return false;
+                               }
+                               position::Position next = position;
+                               next.apply_move(move);
+                               return !attack::is_in_check(next,
+                                                           next.side_to_move());
+                             }),
+              moves.end());
 }
 
 Score score_to_tt(Score score, int ply) noexcept {
@@ -935,6 +955,14 @@ class Searcher {
               }
               ScoredMove item =
                   score_move(position, move, move::Move::none(), ply);
+              if (ply == 0) {
+                position::Position next = position;
+                next.apply_move(move);
+                if (attack::is_in_check(next, next.side_to_move())) {
+                  item.score = kRootCheckScore;
+                }
+              }
+              // Quiet checks at the root sort ahead of other quiet moves.
               if (variant_ != 0 && item.score < kCounterMoveScore) {
                 const std::uint32_t mixed =
                     static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
@@ -1020,7 +1048,7 @@ class Searcher {
   }
 
   Score quiescence(const position::Position& position, Score alpha, Score beta,
-                   int ply) {
+                   int ply, int qply) {
     count_node();
     if (stopped_) {
       return 0;
@@ -1061,7 +1089,12 @@ class Searcher {
         return -kMateScore + static_cast<Score>(ply);
       }
     } else {
-      generate_quiescence_moves(position, moves);
+      if (qply < kQsearchCheckPlies &&
+          stand_pat + kQsearchCheckFutility > alpha) {
+        generate_qsearch_checks(position, moves);
+      } else {
+        generate_quiescence_moves(position, moves);
+      }
       if (moves.empty()) {
         return alpha;
       }
@@ -1078,17 +1111,23 @@ class Searcher {
         return 0;
       }
       if (!in_check && !move.is_promotion()) {
-        if (item_score < kLosingCaptureLimit) {
-          continue;
-        }
-        const Score gain = static_cast<Score>(victim_value(position, move));
-        if (stand_pat + gain + kDeltaMargin <= alpha) {
+        if (move.is_capture()) {
+          if (item_score < kLosingCaptureLimit) {
+            continue;
+          }
+          const Score gain =
+              static_cast<Score>(victim_value(position, move));
+          if (stand_pat + gain + kDeltaMargin <= alpha) {
+            continue;
+          }
+        } else if (stand_pat + kQsearchCheckFutility <= alpha) {
           continue;
         }
       }
       position::Position next = position;
       next.apply_move(move);
-      const Score score = -quiescence(next, -beta, -alpha, ply + 1);
+      const Score score = -quiescence(next, -beta, -alpha, ply + 1,
+                                      qply + 1);
       if (stopped_) {
         return 0;
       }
@@ -1125,7 +1164,7 @@ class Searcher {
         movegen::generate_legal(position, moves);
         return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
       }
-      return quiescence(position, alpha, beta, ply);
+      return quiescence(position, alpha, beta, ply, 0);
     }
     count_node();
     if (stopped_) {
@@ -1284,7 +1323,7 @@ class Searcher {
         next.apply_move(move);
         move_stack_[static_cast<std::size_t>(ply)] = move;
         Score score =
-            -quiescence(next, -prob_beta, -prob_beta + 1, ply + 1);
+            -quiescence(next, -prob_beta, -prob_beta + 1, ply + 1, 0);
         if (stopped_) {
           return 0;
         }
