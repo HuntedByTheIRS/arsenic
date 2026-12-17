@@ -6,7 +6,7 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.3.6-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.7-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -40,10 +40,10 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
 - Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
-- Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table and per-thread search state.
+- Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
-- Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, incremental Zobrist hashing, and perft coverage across standard and deeper positions.
-- Iterative deepening with time and node limits, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
+- Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
+- Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead.
 - Full FEN parsing and writing and a UCI loop that answers `isready` during search.
 - AddressSanitizer and UndefinedBehaviorSanitizer builds with one flag, plus a GitHub Actions CI workflow.
@@ -77,10 +77,11 @@ Options advertised by both engines:
 | `Threads`       | spin  | 1                           | Search threads, 1 to 256                                    |
 | `Move Overhead` | spin  | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
 | `Ponder`        | check | false                       | Pondering support                                           |
+| `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
-`go` accepts `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`, `ponder`, `mate <moves>`, `searchmoves <moves...>`, and `perft <depth>`. The `bench [depth]` command runs a fixed position suite and reports total time and NPS. Search `info` lines report `depth`, `score`, `seldepth`, `nodes`, `nps`, `hashfull`, and a principal variation. `bestmove` includes a `ponder` reply when one exists. `go perft` prints divide lines and a total node count.
+`go` accepts `depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`, `ponder`, `mate <moves>`, `searchmoves <moves...>`, and `perft <depth>`. The `bench [depth]` command runs a fixed position suite and reports total time and NPS. Search `info` lines report `depth`, `score`, `seldepth`, `nodes`, `nps`, `hashfull`, and a principal variation, with optional `wdl <win> <draw> <loss>` permille when `UCI_ShowWDL` is enabled. `bestmove` includes a `ponder` reply when one exists. `go perft` prints divide lines and a total node count.
 
 ## Build
 
@@ -91,6 +92,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 ./build.sh --release      # release build
 ./build.sh --sanitizers   # AddressSanitizer + UndefinedBehaviorSanitizer
 ./build.sh --native       # add -march=native
+./build.sh --release --native --pgo  # profile-guided release build
 ./build.sh arsenic        # build only arsenic (and libtrioxide)
 ./build.sh ratsbane       # build only ratsbane (and libtrioxide)
 ./build.sh --check        # syntax and warning check only, builds nothing
@@ -100,7 +102,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 ./build.sh clean          # remove build/
 ```
 
-Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
+Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
 
 ## Match harness
 

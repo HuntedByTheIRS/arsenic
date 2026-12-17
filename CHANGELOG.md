@@ -2,6 +2,22 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.7
+
+Roadmap mini-goal 0.3.7: smarter clock use, UCI output, and another move generation speed pass.
+
+Verification: all tests pass in debug, sanitizer, thread sanitizer, and PGO release builds. Against 0.3.6 at 400 games on the 400-opening suite, Arsenic scored 58.38% (+58.75 Elo) at 3+0.03 seconds and 55.62% (+39.25 Elo) at 1+0.01 seconds, with no time forfeits or crashes. Perft reached 823M NPS at startpos depth 5 and 1140M NPS at kiwipete depth 4, about 2.24x and 2.58x over 0.3.6 on pinned CPU measurements. PGO added 3% to 5% on perft and 7% to 9% on the search bench.
+
+An NNUE feasibility spike found a 768-input, `768 -> 128 -> 32 -> 1` network fit the current search without make/unmake, and incremental accumulators matched handcrafted evaluation speed. A small network trained on 256k self-play positions still lost strength, and a full-refresh adapter cost 15.5% NPS. The handcrafted evaluation stays the default until an incremental accumulator and a much larger labeled dataset exist.
+
+### Added
+
+- Soft and hard time budgets with a hard cap at twice the soft target, and soft stops scaled 0.6x to 1.5x by best-move stability, score change, and root move node share (`04bea40`, `188411a`, `42750a9`).
+- Aggregated node counts from all SMP workers in search info and result totals (`466d225`).
+- `UCI_ShowWDL` check option and `wdl <win> <draw> <loss>` info output using a logistic expected-score model (`32f4089`).
+- Inline Zobrist key accessors, known-key tests, king safety via attack lookups and sniper rays, unrestricted legal generation without pin and check masks, and count-only legal generation for perft leaves (`60c73b6`, `6f16ae4`, `4df7d14`, `08b014f`, `f58bd99`, `d9d022f`).
+- `--pgo` two-stage profile-guided optimization build option through `buildstd/pgo.sh`, training on the bench suite, perft positions, and a full rebuild (`7bc80e9`, `d4a0d9c`, `7234f7a`).
+
 ## 0.3.6
 
 Roadmap mini-goal 0.3.6: modern search upgrades, lower board overhead, richer evaluation, and faster tuning tools.
