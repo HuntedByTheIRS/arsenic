@@ -199,6 +199,26 @@ int main() {
     }
   }
 
+  // Passed pawn moves that shorten the route are plan-advancing moves.
+  if (passed_pos.has_value()) {
+    for (const auto& option : trioxide::plan::options(*passed_pos)) {
+      if (option.kind == GoalKind::PassedPawn &&
+          option.piece_square == Square::E5) {
+        const auto moves = trioxide::plan::advancing_moves(*passed_pos, option);
+        check(!moves.empty(), "passed pawn has advancing moves");
+        bool push = false;
+        for (const auto& plan_move : moves) {
+          if (plan_move.move.from() == Square::E5 &&
+              plan_move.move.to() == Square::E6) {
+            push = true;
+            check(plan_move.progress_gain == 1, "pawn push gains one step");
+          }
+        }
+        check(push, "pawn push is listed as plan advancing");
+      }
+    }
+  }
+
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

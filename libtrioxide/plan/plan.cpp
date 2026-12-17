@@ -6,6 +6,7 @@
 
 #include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
+#include "trioxide/movegen.hpp"
 
 namespace trioxide::plan {
 
@@ -419,6 +420,43 @@ int remaining_distance(const position::Position& position,
     }
   }
   return best;
+}
+
+std::vector<PlanMove> advancing_moves(const position::Position& position,
+                                      const PlanOption& option) {
+  std::vector<PlanMove> result;
+  if (option.target == Square::None || option.piece == PieceType::None) {
+    return result;
+  }
+  const int before = remaining_distance(position, option);
+  if (before <= 0) {
+    return result;
+  }
+  std::vector<move::Move> legal;
+  movegen::generate_legal(position, legal);
+  for (const move::Move& move : legal) {
+    position::Position next = position;
+    next.apply_move_no_key(move);
+    const int after = remaining_distance(next, option);
+    const int gain = after >= 0 ? before - after : 0;
+    const bool clears =
+        bitboard::test(option.blockers, move.to()) ||
+        bitboard::test(option.blockers, move.from());
+    if (gain > 0 || clears) {
+      result.push_back(PlanMove{move, gain, clears});
+    }
+  }
+  std::sort(result.begin(), result.end(),
+            [](const PlanMove& a, const PlanMove& b) {
+              if (a.progress_gain != b.progress_gain) {
+                return a.progress_gain > b.progress_gain;
+              }
+              if (a.clears_blocker != b.clears_blocker) {
+                return a.clears_blocker;
+              }
+              return a.move.raw() < b.move.raw();
+            });
+  return result;
 }
 
 }  // namespace trioxide::plan

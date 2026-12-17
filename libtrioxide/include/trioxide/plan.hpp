@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "trioxide/move.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/types.hpp"
 
@@ -17,6 +18,12 @@ enum class GoalKind : std::uint8_t {
   OpenFile,
   PassedPawn,
   KingAttack,
+};
+
+struct PlanMove {
+  move::Move move;
+  int progress_gain = 0;
+  bool clears_blocker = false;
 };
 
 struct PlanOption {
@@ -45,5 +52,10 @@ std::vector<PlanOption> options(const position::Position& position,
 // -1 when the target is unreachable.
 int remaining_distance(const position::Position& position,
                        const PlanOption& option) noexcept;
+
+// Legal moves that shorten an option's route or remove one of its blockers.
+// Results are ordered by progress gain, then blocker clearing.
+std::vector<PlanMove> advancing_moves(const position::Position& position,
+                                      const PlanOption& option);
 
 }  // namespace trioxide::plan
