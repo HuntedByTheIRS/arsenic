@@ -16,12 +16,14 @@
 
 Arsenic is a chess engine project built around `libtrioxide`, a shared library for board state, move generation, search, evaluation, and UCI. Two engines sit on top of it and supply their own values:
 
-| Engine       | Target                         | Style                                           |
-| ------------ | ------------------------------ | ----------------------------------------------- |
-| **Arsenic**  | Long time controls, high depth | Positional, fuller evaluation, stable clock use |
-| **Ratsbane** | Blitz and bullet               | Lean values, fast decisions, tighter clock use  |
+| Engine       | Target                        | Style                                                   |
+| ------------ | ----------------------------- | ------------------------------------------------------- |
+| **Arsenic**  | Long time controls, high depth | Positional, fuller evaluation, stable clock use         |
+| **Ratsbane** | Research and experiments      | Arsenic baseline plus runtime experimental scales       |
 
 Both engines speak UCI and run on Linux. The build needs only bash, Ninja, and a C++23 compiler.
+
+Ratsbane is the lab engine. It mirrors Arsenic's current evaluation profile and layers experimental knobs on top, so an idea can be measured before Arsenic adopts it. Its defaults are deliberately untuned, and every knob is a UCI spin option for SPSA and A/B runs. See [engines/ratsbane/README.md](engines/ratsbane/README.md).
 
 ## Strength
 
@@ -81,6 +83,8 @@ Options advertised by both engines:
 | `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
 | `OwnBook`       | check | false                       | Probe a Polyglot opening book before searching               |
 | `BookFile`      | string | empty                      | Path to a Polyglot `.bin` opening book                      |
+
+Ratsbane also advertises six experimental spin options: `King Attack Scale`, `King Attack Stack Scale`, `Mobility Scale`, `Passed Pawn Scale`, `Hanging Piece Scale`, and `Tempo Bonus`. They are documented in [engines/ratsbane/README.md](engines/ratsbane/README.md) and are intended for experiments and SPSA tuning, not for tournament defaults.
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 

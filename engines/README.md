@@ -3,9 +3,9 @@
 Two engines sit on top of [libtrioxide](../libtrioxide/README.md):
 
 - **Arsenic** aims at strong play at high depth and long time controls. It favors a fuller evaluation and careful search.
-- **Ratsbane** targets blitz and bullet. It favors fast move decisions, cheap evaluation, and time handling that survives low clock budgets.
+- **Ratsbane** is the research and experimental engine. It starts from Arsenic's evaluation profile and exposes runtime scales and candidate ideas that are tested before Arsenic adopts them.
 
-Both engines use the shared engine pipeline from libtrioxide. Their differences live in this tree: evaluation weights and time values.
+Both engines use the shared engine pipeline from libtrioxide. Their differences live in this tree: evaluation profiles, experiment options, and entry points.
 
 ## Build
 

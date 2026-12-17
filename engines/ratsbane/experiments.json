@@ -1,0 +1,19 @@
+{
+  "parameters": [
+    {"name": "King Attack Scale", "min": 25, "current": 150, "max": 300, "step": 25},
+    {"name": "King Attack Stack Scale", "min": 0, "current": 200, "max": 400, "step": 25},
+    {"name": "Mobility Scale", "min": 0, "current": 125, "max": 250, "step": 25},
+    {"name": "Passed Pawn Scale", "min": 0, "current": 150, "max": 300, "step": 25},
+    {"name": "Hanging Piece Scale", "min": 0, "current": 150, "max": 300, "step": 25},
+    {"name": "Tempo Bonus", "min": -50, "current": 14, "max": 100, "step": 10}
+  ],
+  "spsa": {
+    "iterations": 20,
+    "seed": 1,
+    "a": 2.0,
+    "c": 1.0,
+    "alpha": 0.602,
+    "gamma": 0.101,
+    "A": 0.0
+  }
+}
