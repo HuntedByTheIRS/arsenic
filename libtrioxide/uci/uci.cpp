@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "trioxide/book.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/movegen.hpp"
@@ -477,6 +478,8 @@ struct Options {
   bool move_overhead_set = false;
   bool ponder = false;
   bool show_wdl = false;
+  bool own_book = false;
+  std::string book_file;
 };
 
 bool apply_setoption(const std::vector<std::string_view>& fields,
@@ -536,6 +539,21 @@ bool apply_setoption(const std::vector<std::string_view>& fields,
       options.show_wdl = true;
     } else if (lowered == "false" || lowered == "0") {
       options.show_wdl = false;
+    }
+  }
+  if (name == "ownbook") {
+    const std::string lowered = to_lower(value);
+    if (lowered == "true" || lowered == "1") {
+      options.own_book = true;
+    } else if (lowered == "false" || lowered == "0") {
+      options.own_book = false;
+    }
+  }
+  if (name == "bookfile") {
+    if (to_lower(value) == "<empty>") {
+      options.book_file.clear();
+    } else {
+      options.book_file = value;
     }
   }
   return false;
@@ -608,6 +626,10 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
   std::atomic<bool> stop_requested{false};
   std::atomic<bool> ponderhit_requested{false};
   bool active_search_unbounded = false;
+  std::optional<book::Book> loaded_book;
+  std::string loaded_book_path;
+  std::uint64_t book_seed = static_cast<std::uint64_t>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
   auto stop_search = [&worker, &stop_requested, &active_search_unbounded]() {
     stop_requested.store(true, std::memory_order_relaxed);
     if (worker.joinable()) {
@@ -645,6 +667,8 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
            std::to_string(default_overhead) + " min 0 max 5000");
       emit("option name Ponder type check default false");
       emit("option name UCI_ShowWDL type check default false");
+      emit("option name OwnBook type check default false");
+      emit("option name BookFile type string default <empty>");
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
@@ -698,6 +722,28 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       std::string go_line = line;
       const position::Position search_position = position;
       const std::vector<types::Key> search_history = position_history;
+      if (options.own_book && !options.book_file.empty()) {
+        if (loaded_book_path != options.book_file) {
+          loaded_book_path = options.book_file;
+          loaded_book = book::open_book(options.book_file);
+        }
+        if (loaded_book.has_value()) {
+          const auto book_move =
+              book::choose_move(*loaded_book, search_position, book_seed++);
+          if (book_move.has_value()) {
+            emit("info string book move " + move_to_uci(*book_move));
+            std::string best = "bestmove " + move_to_uci(*book_move);
+            position::Position next = search_position;
+            next.apply_move(*book_move);
+            const auto replies = movegen::generate_legal(next);
+            if (!replies.empty()) {
+              best += " ponder " + move_to_uci(replies.front());
+            }
+            emit(best);
+            continue;
+          }
+        }
+      }
       const GoLimits preview =
           parse_go(fields, search_position.side_to_move());
       active_search_unbounded = preview.infinite || preview.ponder;
