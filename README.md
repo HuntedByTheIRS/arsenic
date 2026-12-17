@@ -43,7 +43,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
@@ -78,7 +78,7 @@ Options advertised by both engines:
 | --------------- | ----- | --------------------------- | ----------------------------------------------------------- |
 | `Hash`          | spin  | 16                          | Transposition table size in MB, 1 to 4096                   |
 | `Threads`       | spin  | 1                           | Search threads, 1 to 256                                    |
-| `Move Overhead` | spin  | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
+| `Move Overhead` | spin  | 30                          | Milliseconds reserved for communication and process latency |
 | `Ponder`        | check | false                       | Pondering support                                           |
 | `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
 | `OwnBook`       | check | false                       | Probe a Polyglot opening book before searching               |
@@ -136,7 +136,7 @@ See [tools/README.md](tools/README.md) for the full option list.
 ```bash
 export LICHESS_API_KEY=...
 tools/lichess.sh                 # Arsenic (default)
-tools/lichess.sh --bot=ratsbane  # Ratsbane instead
+tools/lichess.sh --bot=ratsbane  # experimental engine instead
 tools/lichess.sh --setup         # prepare files and config without connecting
 tools/lichess.sh --setup-bot     # upgrade the account, with confirmation
 ```
@@ -156,7 +156,7 @@ libtrioxide/             shared core library
   zobrist/ tests/        hashing and unit tests
 engines/
   arsenic/               depth and long-time-control engine
-  ratsbane/              blitz and bullet engine
+  ratsbane/              experimental research engine
 tools/                   match harness, benchmarks, tactics, Lichess launcher
 .github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions

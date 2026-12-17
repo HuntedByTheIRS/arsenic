@@ -1,6 +1,6 @@
 # libtrioxide
 
-Shared C++23 library for the Arsenic and Ratsbane chess engines. Both engines link against it and supply their own evaluation weights, search limits, and timing behavior.
+Shared C++23 library for the Arsenic and Ratsbane chess engines. Both engines link against it and supply their own evaluation profiles and engine-specific options.
 
 libtrioxide owns the parts that should behave the same everywhere: board representation, FEN parsing, move generation, perft, attack lookups, transposition tables, zobrist hashing, evaluation plumbing, search, and the UCI loop. Engine directories hold the values passed into those pieces.
 
