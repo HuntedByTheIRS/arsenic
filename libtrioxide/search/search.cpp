@@ -1389,10 +1389,8 @@ class Searcher {
       const bool futility_candidate =
           futility_allowed && quiet && move_index > 0 &&
           futility_eval + futility_margin <= alpha;
-      const bool lmr_candidate =
-          depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node;
       bool gives_check = false;
-      if ((futility_candidate || lmp_candidate || lmr_candidate) && !in_check) {
+      if ((futility_candidate || lmp_candidate) && !in_check) {
         gives_check = attack::is_in_check(next, next.side_to_move());
       }
       if (lmp_candidate && !gives_check) {
@@ -1407,7 +1405,7 @@ class Searcher {
       }
 
       int reduction = 0;
-      if (lmr_candidate && !gives_check) {
+      if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
         reduction = lmr_reduction(depth, move_index + 1);
         // Killer and counter moves keep full depth even when ordered late.
         if (item_score >= kCounterMoveScore && reduction > 0) {
