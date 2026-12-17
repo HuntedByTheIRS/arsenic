@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.3.7 complete. Milestone 0.3 continues with 0.3.8.
+Current state: 0.3.8 complete. Milestone 0.3 continues with 0.3.9.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -48,4 +48,5 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 - 0.3.5 Parallel search and tuning: thread-safe transposition table, Lazy SMP workers with a `Threads` option, faster bitboard, attack, and move generation paths, further evaluation tuning for Arsenic and Ratsbane, and extended legality and perft tests.
 - 0.3.6 Search upgrades and tooling: ProbCut, singular extensions, improving and declining pruning, staged move picking, TT eval, age, and PV fields, inline board and attack lookups with a BMI2 PEXT path, fastchess and SPSA tools, and Arsenic evaluation refinements.
 - 0.3.7 Time management and speed: soft and hard time budgets with stability factors, `UCI_ShowWDL` output, aggregated SMP node counts, inline Zobrist access, count-only legal move generation for perft, a `--pgo` build option, and an NNUE feasibility spike that kept the handcrafted evaluation as default.
-- 0.3.8 Next: MultiPV and tunable search and evaluation options for SPSA, further time-control tuning, optional opening book support, and release checks.
+- 0.3.8 Bullet feedback and tactical depth: quadratic king danger, missing shield, off-back-rank, center open-file, and slider bearing evaluation terms, quiet checks in quiescence, mate depth completion, short-increment time allocation, and optional Polyglot opening book support through `OwnBook` and `BookFile`.
+- 0.3.9 Next: MultiPV and tunable search and evaluation options for SPSA, further time-control tuning, and final release checks.

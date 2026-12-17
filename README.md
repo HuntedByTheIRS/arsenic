@@ -6,7 +6,7 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.3.7-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.8-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -37,14 +37,15 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Features
 
-- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves, late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate distance pruning, SEE-ordered quiescence with delta pruning, and path and history repetition awareness.
+- Alpha-beta search with principal variation search, aspiration windows, null-move pruning, tuned late move reductions over quiet and noisy moves (with quiet checks exempt from reduction), late move pruning, futility and reverse futility pruning, improving and declining flags, ProbCut, singular extensions, check extensions, mate depth completion, mate distance pruning, SEE-ordered quiescence with delta pruning and quiet checks, and path and history repetition awareness.
 - Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, quadratic king danger, missing shield, off-back-rank, king center open-file, and slider bearing terms, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with separate Arsenic and Ratsbane weights.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
-- Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead.
+- Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
+- Optional Polyglot opening book support through `OwnBook` and `BookFile`, disabled by default, with legal-move fallback to search on misses.
 - Full FEN parsing and writing and a UCI loop that answers `isready` during search.
 - AddressSanitizer and UndefinedBehaviorSanitizer builds with one flag, plus a GitHub Actions CI workflow.
 - Lichess bot launcher and a matching, benchmark, tactics, and tuning toolset in `tools/`.
@@ -78,6 +79,8 @@ Options advertised by both engines:
 | `Move Overhead` | spin  | 30 (Arsenic), 10 (Ratsbane) | Milliseconds reserved for communication and process latency |
 | `Ponder`        | check | false                       | Pondering support                                           |
 | `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
+| `OwnBook`       | check | false                       | Probe a Polyglot opening book before searching               |
+| `BookFile`      | string | empty                      | Path to a Polyglot `.bin` opening book                      |
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
@@ -139,7 +142,8 @@ build.sh                 top-level build entry point
 buildstd/                shell plumbing sourced by build.sh
 libtrioxide/             shared core library
   include/trioxide/      public headers
-  attack/ evaluation/    attack tables and tapered evaluation
+  attack/ book/          attack tables, Polyglot opening book
+  evaluation/            tapered evaluation
   fen/ movegen/ perft/   FEN, move generation, perft verification
   position/ search/ tt/  board state, search, transposition table
   time/ uci/ util/       clock allocation, UCI protocol, helpers

@@ -2,6 +2,23 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.3.8
+
+Roadmap mini-goal 0.3.8: tactical depth, king safety, clock handling, and opening books.
+
+Verification: all tests pass in debug, sanitizer, and release builds, and `tools/tactics.py` passes 19/19. Against 0.3.7 in fastchess at depth 5 on the 400-opening suite, Arsenic scored 58.50% (395 wins, 146 draws, 259 losses; +59.64 +/- 20.80 Elo) over 800 games. Component screening measured quiet checks in quiescence at about +45 Elo over 3200 fixed-depth games, the king danger terms at +11.3 Elo on 800 games at depth 5 and +10.0 Elo on 802 games at depth 6, and the increment time horizon at +20.4 Elo over 800 games at 3+0.03 seconds.
+
+### Added
+
+- Shared zero-default king-danger parameters for quadratic attack scaling, missing shield, off-back-rank kings, center open files, and slider bearing on the whole king zone, with unit tests and tuned Arsenic weights (`aa7fd8c`, `de95c99`, `7a91eaf`).
+- Quiet checking moves in quiescence, exempting quiet checks from late move reduction, and extending search until the nominal depth covers a found mate, with search tests (`13c93e2`, `205bdc4`, `4297580`).
+- `time::Values::increment_moves` and an Arsenic horizon of 25 moves for clocks with a small positive increment, with time tests (`4761a9a`).
+- Polyglot opening book loader with position hashing, legal move validation, deterministic and weighted selection, and `OwnBook` and `BookFile` UCI options, plus book and UCI tests (`0e5915a`, `e524861`).
+
+### Changed
+
+- Arsenic uses the tuned king danger terms and reserves a 25-move horizon for increment clocks up to 500 ms. Ratsbane keeps the new evaluation terms at zero default.
+
 ## 0.3.7
 
 Roadmap mini-goal 0.3.7: smarter clock use, UCI output, and another move generation speed pass.
