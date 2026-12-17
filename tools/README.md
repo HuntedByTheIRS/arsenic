@@ -202,6 +202,53 @@ written to `--output FILE` or printed to standard output. It contains
 `spsa`, and a `history` of evaluated points and updates. The best parameter set
 is the highest scoring point actually evaluated.
 
+## Opening book
+
+`tools/arsenic_book.bin` is a compact Polyglot opening book for Arsenic. It
+holds 9387 entries in Polyglot format (150192 bytes). The moves
+come from a Stockfish analysis of a curated opening tree from the start
+position (1.e4, 1.d4, 1.Nf3, and 1.c4) and the 400 bench positions from
+`tools/openings_random.txt`, taking only the top scoring moves at each node.
+The Four Knights trap continuation after 5.Bc4 Bc5 6.Nxe5 is excluded.
+
+Enable the book in UCI with the options the engine already advertises:
+
+```bash
+printf '%s\n' uci 'setoption name OwnBook value true' \
+  'setoption name BookFile value tools/arsenic_book.bin' isready \
+  'position startpos' 'go movetime 100' quit | build/arsenic/arsenic
+```
+
+`BookFile` is resolved relative to the engine process working directory, so an
+absolute path is safer for fastchess or the Lichess bot. Book moves print
+`info string book move <uci>` and skip the search. The options are off by
+default. To run a fastchess match with the book only on the candidate:
+
+```bash
+tools/fastchess_ab.py --candidate build/arsenic/arsenic \
+  --baseline build/arsenic/arsenic --rounds 200 --tc 1+0.01 \
+  --candidate-option OwnBook=true \
+  --candidate-option BookFile=/absolute/path/to/tools/arsenic_book.bin
+```
+
+`tools/gen_book.py` regenerates the binary. Generation needs Stockfish and the
+Python standard library; verification and probing only read the binary.
+`--depth` sets the Stockfish analysis depth (default 14), `--jobs` sets the
+analysis worker count, and `--openings` sets the coverage opening file, or
+`none` to skip the coverage tree. Matching Stockfish version and depth
+reproduces the same entries.
+
+```bash
+tools/gen_book.py --stockfish /usr/local/bin/stockfish --jobs 16
+tools/gen_book.py --verify tools/arsenic_book.bin
+tools/gen_book.py --probe e2e4 e7e5 g1f3 b8c6
+```
+
+`--verify FILE` checks entry count, size, key ordering, duplicate keys, zero
+weights, and start-position moves. `--probe MOVE ...` plays a UCI line from the
+start position and prints the book moves available at each position before the
+move is played, or `miss` when the position is outside the book.
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,
