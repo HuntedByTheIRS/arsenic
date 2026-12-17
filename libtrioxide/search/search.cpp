@@ -1411,6 +1411,10 @@ class Searcher {
         if (item_score >= kCounterMoveScore && reduction > 0) {
           --reduction;
         }
+        // Non-improving positions get one extra ply of reduction on late quiets.
+        if (!improving && reduction > 0) {
+          ++reduction;
+        }
         const Depth max_reduction =
             base_child_depth > 1 ? base_child_depth - 1 : 0;
         if (reduction > max_reduction) {
