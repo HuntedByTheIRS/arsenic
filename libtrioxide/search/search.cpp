@@ -1608,7 +1608,10 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     have_previous = true;
     prev_score = score;
     if (score > kMateScore - 1000) {
-      break;
+      const int mate_plies = static_cast<int>(kMateScore - score);
+      if (depth >= mate_plies) {
+        break;
+      }
     }
     if (!searcher.is_pondering() && searcher.out_of_time()) {
       break;
