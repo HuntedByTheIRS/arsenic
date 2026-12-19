@@ -236,6 +236,14 @@ def nnue_configure():
     except UnicodeDecodeError:
         flash("Dataset must be UTF-8 text, one FEN and result per line.", "error")
         return redirect(url_for("admin.nnue_page"))
+    initial_artifact = request.files.get("initial_nnue")
+    initial_nnue = None
+    if initial_artifact is not None and initial_artifact.filename:
+        initial_limit = 3 * 1024 * 1024
+        initial_nnue = initial_artifact.read(initial_limit + 1)
+        if len(initial_nnue) > initial_limit:
+            flash("Initial NNUE file exceeds the upload limit.", "error")
+            return redirect(url_for("admin.nnue_page"))
     options = {
         "hidden": request.form.get("hidden", "256"),
         "target_submissions": request.form.get("target_submissions", "2"),
@@ -246,13 +254,16 @@ def nnue_configure():
         "seed": request.form.get("seed", "20261219"),
     }
     try:
-        state = svc.nnue_start_fresh(text, options, g.user, client_ip())
+        state = svc.nnue_start_fresh(
+            text, options, g.user, client_ip(), initial_nnue=initial_nnue
+        )
     except ServiceError as error:
         flash(error.message, "error")
     else:
         flash(
             f"Fresh NNUE run started at version {state['version']} with "
-            f"{state['dataset_positions']} positions.",
+            f"{state['dataset_positions']} positions and hidden size {state['hidden']}"
+            + (" from the uploaded network." if initial_nnue else "."),
             "success",
         )
     return redirect(url_for("admin.nnue_page"))

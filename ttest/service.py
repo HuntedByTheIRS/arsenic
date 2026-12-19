@@ -9,6 +9,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import sys
 import time
@@ -1065,6 +1066,7 @@ class TTestService:
     def nnue_start_fresh(
         self, dataset_text: str, options: dict[str, Any],
         actor: dict[str, Any], ip: str = "",
+        initial_nnue: bytes | None = None,
     ) -> dict[str, Any]:
         try:
             hidden = int(options.get("hidden", 256))
@@ -1076,6 +1078,13 @@ class TTestService:
             seed = int(options.get("seed", 20261219))
         except (TypeError, ValueError) as error:
             raise ServiceError(400, "training settings must be numbers") from error
+        uploaded_weights = None
+        if initial_nnue is not None:
+            try:
+                uploaded_weights = nnue.parse_nnue_bytes(initial_nnue)
+            except nnue.NnueError as error:
+                raise ServiceError(400, f"invalid initial NNUE file: {error}") from error
+            hidden = nnue.weights_hidden(uploaded_weights)
         if not 1 <= hidden <= nnue.MAX_HIDDEN:
             raise ServiceError(400, f"hidden must be between 1 and {nnue.MAX_HIDDEN}")
         if not 1 <= target <= 64:
@@ -1104,9 +1113,75 @@ class TTestService:
         dataset_path = self.config.data_dir / dataset_relative
         nnue.write_text_atomic(dataset_path, "\n".join(lines) + "\n")
         self.db.cancel_nnue_rounds(now)
-        weights = nnue.init_weights(hidden, seed)
         weights_relative = Path("nnue") / "weights-v0.npz"
-        weights_sha = nnue.save_weights(self.config.data_dir / weights_relative, weights)
+        weights_path = self.config.data_dir / weights_relative
+        publish_error = ""
+        local_published = root / "published"
+        if uploaded_weights is not None:
+            weights = uploaded_weights
+            weights_sha = nnue.save_weights(weights_path, weights)
+            assert initial_nnue is not None
+            nnue.write_bytes_atomic(local_published / "arsenic-v0.nnue", initial_nnue)
+            nnue.write_bytes_atomic(local_published / "arsenic.nnue", initial_nnue)
+            weights_blob = weights_path.read_bytes()
+            nnue.write_bytes_atomic(local_published / "weights-v0.npz", weights_blob)
+            nnue_sha = hashlib.sha256(initial_nnue).hexdigest()
+            manifest = nnue.build_manifest(
+                version=0,
+                hidden=hidden,
+                dataset_positions=len(lines),
+                submissions=0,
+                train_loss=None,
+                avg_seconds=None,
+                nnue_sha256=nnue_sha,
+                nnue_size=len(initial_nnue),
+                weights_sha256=weights_sha,
+                weights_size=len(weights_blob),
+                saturation=nnue.quantize_weights(weights)[4],
+                contributors=["uploaded initial network"],
+                created_at=now,
+                public_url=self.config.nnue_public_url,
+                status="uploaded",
+            )
+            manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+            nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
+            try:
+                self.config.nnue_publish_dir.mkdir(parents=True, exist_ok=True)
+                nnue.write_bytes_atomic(
+                    self.config.nnue_publish_dir / "arsenic-v0.nnue", initial_nnue
+                )
+                nnue.write_bytes_atomic(
+                    self.config.nnue_publish_dir / "arsenic.nnue", initial_nnue
+                )
+                nnue.write_bytes_atomic(
+                    self.config.nnue_publish_dir / "weights-v0.npz", weights_blob
+                )
+                nnue.write_text_atomic(
+                    self.config.nnue_publish_dir / "manifest.json", manifest_text
+                )
+            except OSError as error:
+                publish_error = f"cannot publish initial network to {self.config.nnue_publish_dir}: {error}"
+                self.note(f"NNUE publish failed: {error}")
+        else:
+            weights = nnue.init_weights(hidden, seed)
+            weights_sha = nnue.save_weights(weights_path, weights)
+        initial_fields: dict[str, Any] = {
+            "nnue_path": "",
+            "manifest_path": "",
+            "published_url": "",
+            "last_error": publish_error,
+        }
+        if uploaded_weights is not None:
+            initial_fields = {
+                "nnue_path": (local_published / "arsenic.nnue").relative_to(
+                    self.config.data_dir
+                ).as_posix(),
+                "manifest_path": (local_published / "manifest.json").relative_to(
+                    self.config.data_dir
+                ).as_posix(),
+                "published_url": self.config.nnue_public_url,
+                "last_error": publish_error,
+            }
         state = self.db.update_nnue_state(
             {
                 "status": "running",
@@ -1123,10 +1198,7 @@ class TTestService:
                 "seed": seed,
                 "weights_path": weights_relative.as_posix(),
                 "weights_sha256": weights_sha,
-                "nnue_path": "",
-                "manifest_path": "",
-                "published_url": "",
-                "last_error": "",
+                **initial_fields,
             },
             now,
         )
@@ -1134,7 +1206,8 @@ class TTestService:
         self.audit(
             actor["username"], "nnue.start",
             f"fresh run hidden={hidden} target={target} positions={len(lines)} "
-            f"lr={learning_rate} batch={batch_size} epochs={epochs} seed={seed}",
+            f"lr={learning_rate} batch={batch_size} epochs={epochs} seed={seed} "
+            f"initial={'uploaded' if uploaded_weights is not None else 'random'}",
             ip, int(actor["id"]), now,
         )
         return state
@@ -1222,6 +1295,11 @@ class TTestService:
             if label not in contributors:
                 contributors.append(label)
         averaged = nnue.average_weights(entries)
+        for submission in submissions:
+            try:
+                (self.config.data_dir / submission["weights_path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
         version = int(round_row["version"])
         root = self._nnue_root()
         weights_relative = Path("nnue") / f"weights-v{version}.npz"
@@ -1272,6 +1350,13 @@ class TTestService:
             except OSError as error:
                 publish_error = f"cannot publish manifest to {publish_dir}: {error}"
                 self.note(f"NNUE manifest publish failed: {error}")
+        self._prune_nnue_versions(local_published, self.config.nnue_keep_versions)
+        self._prune_nnue_versions(root, self.config.nnue_keep_versions)
+        if not publish_error:
+            try:
+                self._prune_nnue_versions(publish_dir, self.config.nnue_keep_versions)
+            except OSError:
+                pass
         self.db.update_nnue_round(
             round_id,
             {
@@ -1321,6 +1406,24 @@ class TTestService:
             + (f"; next round #{next_round_id}" if next_round_id else ""),
             "", None, now,
         )
+
+    def _prune_nnue_versions(self, directory: Path, keep: int) -> None:
+        if keep <= 0 or not directory.is_dir():
+            return
+        by_version: dict[int, list[Path]] = {}
+        for path in directory.iterdir():
+            match = re.match(r"^(?:arsenic|weights)-v(\d+)\.(?:nnue|npz)$", path.name)
+            if match and path.is_file():
+                by_version.setdefault(int(match.group(1)), []).append(path)
+        keep_versions = set(sorted(by_version)[-keep:])
+        for version, paths in by_version.items():
+            if version in keep_versions:
+                continue
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _nnue_round_view(self, round_row: dict[str, Any] | None) -> dict[str, Any] | None:
         if round_row is None:

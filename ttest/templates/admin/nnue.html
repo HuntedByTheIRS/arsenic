@@ -78,7 +78,7 @@
 <section class="panel form-panel">
   <div class="panel-head">
     <h2>Start a fresh NNUE run</h2>
-    <p class="muted">Upload a UTF-8 dataset with one FEN and result per line. Starting fresh resets the version to 0 and cancels any active round.</p>
+    <p class="muted">Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
   </div>
   <form method="post" action="{{ url_for('admin.nnue_configure') }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -86,6 +86,11 @@
       <label for="dataset">Dataset file</label>
       <input id="dataset" name="dataset" type="file" accept=".txt,.fen,text/plain" required>
       <p class="hint">FEN followed by |, tab, or whitespace, then 1-0, 0-1, 1/2-1/2, or a number in [0, 1]. Blank lines and # comments are ignored.</p>
+    </div>
+    <div class="field field-wide">
+      <label for="initial_nnue">Starting NNUE file (optional)</label>
+      <input id="initial_nnue" name="initial_nnue" type="file" accept=".nnue,application/octet-stream">
+      <p class="hint">TROXNNUE v1 network uploaded as version 0 and published immediately. Its hidden size replaces the value below.</p>
     </div>
     <div class="field">
       <label for="hidden">Hidden size</label>

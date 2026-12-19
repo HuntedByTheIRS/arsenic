@@ -304,6 +304,56 @@ def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int
     return payload + struct.pack("<I", fnv1a32(payload)), saturation
 
 
+def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
+    if len(data) < 28 or data[:8] != MAGIC:
+        raise NnueError("file is not a TROXNNUE network")
+    version, inputs, hidden = struct.unpack_from("<III", data, 8)
+    if version != FORMAT_VERSION:
+        raise NnueError(f"unsupported TROXNNUE format version {version}")
+    if inputs != INPUTS:
+        raise NnueError(f"network has {inputs} inputs, expected {INPUTS}")
+    if not 1 <= hidden <= MAX_HIDDEN:
+        raise NnueError(f"hidden size must be between 1 and {MAX_HIDDEN}")
+    expected = 28 + 2 * hidden * (INPUTS + 2)
+    if len(data) != expected:
+        raise NnueError(f"network size {len(data)} does not match hidden size {hidden}")
+    checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
+    if checksum != fnv1a32(data[:-4]):
+        raise NnueError("network checksum does not match")
+    offset = 20
+    w1 = (
+        np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
+        .reshape((INPUTS, hidden))
+        .astype(np.float32)
+        / float(WEIGHT_SCALE)
+    )
+    offset += INPUTS * hidden * 2
+    b1 = (
+        np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
+        .astype(np.float32)
+        / float(WEIGHT_SCALE)
+    )
+    offset += hidden * 2
+    w2 = (
+        np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
+        .astype(np.float32)
+        / float(WEIGHT_SCALE)
+    )
+    offset += hidden * 2
+    b2_scaled = int(np.frombuffer(data, dtype="<i4", count=1, offset=offset)[0])
+    b2 = np.array(
+        [b2_scaled / float(ACTIVATION_SCALE * WEIGHT_SCALE)], dtype=np.float32
+    )
+    return validate_weights(
+        {
+            "feature_weights": w1,
+            "feature_bias": b1,
+            "output_weights": w2,
+            "output_bias": b2,
+        }
+    )
+
+
 def write_nnue(path: Path, weights: dict[str, np.ndarray]) -> tuple[str, dict[str, int]]:
     blob, saturation = serialize_nnue(weights)
     write_bytes_atomic(path, blob)

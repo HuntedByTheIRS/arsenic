@@ -1161,6 +1161,88 @@ class TTestCase(unittest.TestCase):
         bad = nnue.init_weights(4, 1)
         with self.assertRaises(nnue.NnueError):
             nnue.load_weights_bytes(b"not an npz")
+        parsed = nnue.parse_nnue_bytes(blob)
+        self.assertEqual(parsed["feature_weights"].shape, (768, 6))
+        for key in nnue.WEIGHT_KEYS:
+            self.assertEqual(parsed[key].shape, weights[key].shape)
+        corrupt = bytearray(blob)
+        corrupt[64] ^= 0xFF
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(bytes(corrupt))
+        prune_dir = self.data_dir / "prune"
+        prune_dir.mkdir()
+        for version in range(5):
+            (prune_dir / f"arsenic-v{version}.nnue").write_bytes(b"x")
+            (prune_dir / f"weights-v{version}.npz").write_bytes(b"x")
+        self.service._prune_nnue_versions(prune_dir, 2)
+        self.assertEqual(
+            sorted(path.name for path in prune_dir.iterdir()),
+            ["arsenic-v3.nnue", "arsenic-v4.nnue", "weights-v3.npz", "weights-v4.npz"],
+        )
+
+    def test_nnue_initial_file_upload_becomes_baseline(self) -> None:
+        admin = self.make_admin_client()
+        dataset = (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0.5\n"
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5\n"
+        )
+        starter = nnue.init_weights(12, 11)
+        blob, _ = nnue.serialize_nnue(starter)
+        response = self.post_form(
+            admin,
+            "/admin/nnue/configure",
+            {
+                "hidden": "256",
+                "target_submissions": "2",
+                "learning_rate": "0.01",
+                "weight_decay": "0",
+                "batch_size": "2",
+                "epochs": "1",
+                "seed": "7",
+                "dataset": (BytesIO(dataset.encode("utf-8")), "positions.txt"),
+                "initial_nnue": (BytesIO(blob), "starter.nnue"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 302)
+        state = self.db.get_nnue_state()
+        self.assertEqual(state["status"], "running")
+        self.assertEqual(state["version"], 0)
+        self.assertEqual(state["hidden"], 12)
+        self.assertEqual(state["dataset_positions"], 2)
+        self.assertIsNotNone(state["round_id"])
+        self.assertEqual(len(self.db.list_nnue_tasks(round_id=int(state["round_id"]))), 2)
+        published = self.config.nnue_publish_dir
+        self.assertEqual((published / "arsenic.nnue").read_bytes(), blob)
+        self.assertEqual((published / "arsenic-v0.nnue").read_bytes(), blob)
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(manifest["version"], 0)
+        self.assertEqual(manifest["status"], "uploaded")
+        self.assertEqual(manifest["hidden"], 12)
+        self.assertEqual(manifest["contributors"], ["uploaded initial network"])
+        baseline = nnue.load_weights(published / "weights-v0.npz")
+        self.assertEqual(nnue.weights_hidden(baseline), 12)
+        response = self.client.get("/nnue")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"https://files.example/arsenic-nnue/arsenic.nnue", response.data)
+
+        broken = bytearray(blob)
+        broken[64] ^= 0xFF
+        response = self.post_form(
+            admin,
+            "/admin/nnue/configure",
+            {
+                "hidden": "8",
+                "target_submissions": "2",
+                "dataset": (BytesIO(dataset.encode("utf-8")), "positions.txt"),
+                "initial_nnue": (BytesIO(bytes(broken)), "broken.nnue"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 302)
+        unchanged = self.db.get_nnue_state()
+        self.assertEqual(unchanged["version"], 0)
+        self.assertEqual(unchanged["hidden"], 12)
 
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
