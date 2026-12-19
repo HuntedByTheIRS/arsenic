@@ -74,7 +74,21 @@ refresh_flags() {
 mkdir -p "$BUILD_DIR"
 ninja_file="$BUILD_DIR/build.ninja"
 
-if [[ $check_only -eq 0 || $run_tests -eq 1 ]]; then
+needs_nnue=0
+if [[ $run_tests -eq 1 || $use_pgo -eq 1 ]]; then
+  needs_nnue=1
+elif [[ $check_only -eq 0 ]]; then
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    needs_nnue=1
+  else
+    for target in "${targets[@]}"; do
+      if [[ "$target" == "arsenic" ]]; then
+        needs_nnue=1
+      fi
+    done
+  fi
+fi
+if [[ $needs_nnue -eq 1 ]]; then
   prepare_nnue
 fi
 
