@@ -1,0 +1,324 @@
+"""JSON API for the admin CLI, workers, and GitHub webhooks."""
+
+from __future__ import annotations
+
+import hmac
+import os
+from pathlib import Path
+from typing import Any
+
+from flask import (
+    Blueprint, abort, current_app, jsonify, request, send_file,
+)
+
+from ..service import ServiceError
+from ..utils import now_ts
+from ..validation import (
+    ValidationError, validate_commit_sha, validate_filename, validate_target,
+)
+
+api_bp = Blueprint("api_admin", __name__, url_prefix="/api/admin")
+worker_bp = Blueprint("worker_api", __name__, url_prefix="/api/worker")
+github_bp = Blueprint("github", __name__)
+
+
+def service():
+    return current_app.extensions["ttest"]
+
+
+def client_ip() -> str:
+    svc = service()
+    if svc.config.trust_proxy:
+        header = request.headers.get("CF-Connecting-IP", "").strip()
+        if header and len(header) <= 64:
+            return header
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if forwarded and len(forwarded) <= 64:
+            return forwarded
+    return request.remote_addr or "unknown"
+
+
+def rate_limit(key: str, limit: int, window: float = 60.0) -> None:
+    limiter = current_app.extensions["ttest_rate"]
+    if not limiter.allow(f"{key}:{client_ip()}", limit, window):
+        abort(429, description="rate limit exceeded")
+
+
+def bearer_token() -> str:
+    header = request.headers.get("Authorization", "")
+    if header.startswith("Bearer "):
+        return header[7:].strip()
+    return request.headers.get("X-Admin-Token", "").strip()
+
+
+@api_bp.before_request
+def admin_api_auth() -> None:
+    svc = service()
+    configured = svc.config.admin_token
+    supplied = bearer_token()
+    if not configured or not supplied or not hmac.compare_digest(
+        configured.encode("utf-8"), supplied.encode("utf-8")
+    ):
+        abort(401, description="admin authentication required")
+
+
+def json_body(required: bool = True) -> dict[str, Any]:
+    payload = request.get_json(silent=True)
+    if payload is None:
+        if required:
+            raise ValidationError("JSON object body is required")
+        return {}
+    if not isinstance(payload, dict):
+        raise ValidationError("JSON body must be an object")
+    return payload
+
+
+@api_bp.errorhandler(ValidationError)
+def handle_validation(error: ValidationError) -> Any:
+    return jsonify({"error": str(error)}), 400
+
+
+@api_bp.get("/users")
+def admin_users() -> Any:
+    users = []
+    for user in service().db.list_users():
+        users.append(
+            {
+                "id": user["id"],
+                "username": user["username"],
+                "email": user["email"],
+                "role": user["role"],
+                "status": user["status"],
+                "created_at": user["created_at"],
+                "approved_at": user["approved_at"],
+                "approved_by": user["approved_by"],
+                "last_login_at": user["last_login_at"],
+                "worker_count": user["worker_count"],
+            }
+        )
+    return jsonify({"users": users})
+
+
+@api_bp.post("/users")
+def admin_create_user() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        role = str(payload.get("role", "user"))
+        status = str(payload.get("status", "active"))
+        if role not in ("user", "admin"):
+            raise ValidationError("role must be user or admin")
+        if status not in ("active", "pending", "disabled"):
+            raise ValidationError("status must be active, pending, or disabled")
+        user = svc.create_user(
+            str(payload.get("username", "")),
+            str(payload.get("password", "")),
+            str(payload.get("email", "")),
+            role,
+            status,
+            "admin-api",
+        )
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    svc.audit(
+        "admin-api", "user.create",
+        f"user #{user['id']} {user['username']} role={user['role']} status={user['status']}",
+        client_ip(),
+    )
+    return jsonify({"user": _public_user(user)}), 201
+
+
+def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "email": user["email"],
+        "role": user["role"],
+        "status": user["status"],
+        "created_at": user["created_at"],
+        "approved_at": user.get("approved_at"),
+        "approved_by": user.get("approved_by", ""),
+    }
+
+
+@api_bp.post("/tests")
+def admin_create_test() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        test = svc.create_test(
+            payload, actor="admin-api", ip=client_ip()
+        )
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"test": svc.serialize_test(int(test["id"]))}), 201
+
+
+@api_bp.post("/tests/<int:test_id>/cancel")
+def admin_cancel_test(test_id: int) -> Any:
+    svc = service()
+    payload = json_body(required=False)
+    reason = " ".join(str(payload.get("reason", "cancelled by admin")).split())[:200]
+    try:
+        test = svc.cancel_test(test_id, reason, actor="admin-api", ip=client_ip())
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"test": svc.serialize_test(int(test["id"]))})
+
+
+@api_bp.put("/builds/<commit>/<target>")
+def admin_upload_build(commit: str, target: str) -> Any:
+    svc = service()
+    try:
+        commit = validate_commit_sha(commit)
+        target = validate_target(target)
+        filename = request.headers.get("X-Filename", "").strip() or (
+            "arsenic.exe" if target.startswith("windows-") else "arsenic"
+        )
+        filename = validate_filename(filename)
+        data = request.get_data(cache=False)
+        if len(data) > svc.config.build_upload_limit:
+            return jsonify({"error": "artifact exceeds the upload limit"}), 413
+        result = svc.store_uploaded_build(
+            commit, target, filename, data, "admin-api", None, client_ip()
+        )
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(result)
+
+
+# ----------------------------------------------------------------------
+# Worker API
+# ----------------------------------------------------------------------
+def _worker() -> dict[str, Any]:
+    svc = service()
+    token = bearer_token()
+    worker = svc.worker_for_token(token)
+    if worker is None:
+        abort(401, description="worker authentication required")
+    return worker
+
+
+@worker_bp.post("/register")
+def worker_register() -> Any:
+    svc = service()
+    rate_limit("register", svc.config.registration_limit_per_hour, 3600.0)
+    try:
+        payload = json_body()
+        result = svc.register_worker(payload, client_ip())
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(result), 201
+
+
+@worker_bp.post("/heartbeat")
+def worker_heartbeat() -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("heartbeat", svc.config.rate_limit_per_minute * 4)
+    try:
+        result = svc.worker_heartbeat(worker, client_ip())
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(result)
+
+
+@worker_bp.post("/claim")
+def worker_claim() -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("claim", svc.config.rate_limit_per_minute * 2)
+    now = now_ts()
+    svc.db.touch_worker(int(worker["id"]), now, client_ip())
+    try:
+        claim = svc.claim_for_worker(worker)
+    except ServiceError as error:
+        body = {"error": error.message}
+        if worker["status"] == "pending":
+            body["status"] = "pending"
+        return jsonify(body), error.status
+    return jsonify(claim)
+
+
+@worker_bp.post("/chunk/<int:chunk_id>/heartbeat")
+def worker_chunk_heartbeat(chunk_id: int) -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("chunk_heartbeat", svc.config.rate_limit_per_minute * 4)
+    if worker["owner_status"] != "active" or worker["status"] != "approved":
+        return jsonify({"error": "worker is not approved"}), 403
+    now = now_ts()
+    svc.db.touch_worker(int(worker["id"]), now, client_ip())
+    result = svc.db.heartbeat_chunk(
+        chunk_id, int(worker["id"]), svc.config.lease_seconds, now
+    )
+    status = int(result.pop("http", 200))
+    return jsonify(result), status
+
+
+@worker_bp.post("/chunk/<int:chunk_id>/result")
+def worker_chunk_result(chunk_id: int) -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("result", svc.config.rate_limit_per_minute * 2)
+    if worker["owner_status"] != "active" or worker["status"] != "approved":
+        return jsonify({"error": "worker is not approved"}), 403
+    try:
+        payload = json_body()
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    result = svc.submit_result(worker, chunk_id, payload)
+    status = int(result.pop("http", 200))
+    if result.get("ok") and result.get("accepted"):
+        svc.db.touch_worker(int(worker["id"]), now_ts(), client_ip())
+    return jsonify(result), status
+
+
+@worker_bp.get("/builds/<int:build_id>")
+def worker_build_download(build_id: int) -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("download", svc.config.rate_limit_per_minute)
+    if worker["owner_status"] != "active" or worker["status"] != "approved":
+        return jsonify({"error": "worker is not approved"}), 403
+    build = svc.db.build_by_id(build_id)
+    if build is None or build["status"] != "ready" or not build["rel_path"]:
+        return jsonify({"error": "build not found"}), 404
+    data_root = svc.config.data_dir.resolve()
+    source = (svc.config.data_dir / build["rel_path"]).resolve()
+    try:
+        source.relative_to(data_root)
+    except ValueError:
+        return jsonify({"error": "invalid build path"}), 404
+    if not source.is_file():
+        return jsonify({"error": "build artifact is missing"}), 404
+    response = send_file(
+        source,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=build["filename"],
+        max_age=0,
+    )
+    response.headers["X-Checksum-Sha256"] = build["sha256"]
+    return response
+
+
+# ----------------------------------------------------------------------
+# GitHub webhook
+# ----------------------------------------------------------------------
+@github_bp.post("/github/webhook")
+def github_webhook() -> Any:
+    svc = service()
+    body = request.get_data(cache=False)
+    if len(body) > 2_000_000:
+        return jsonify({"error": "webhook body too large"}), 413
+    event = request.headers.get("X-GitHub-Event", "")
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    status, result = svc.handle_webhook(event, signature, body)
+    return jsonify(result), status

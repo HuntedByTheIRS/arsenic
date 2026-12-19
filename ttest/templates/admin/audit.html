@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Admin · Audit log{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Audit log</h1>
+    <p class="muted">Account, worker, test, and build actions recorded by the server.</p>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="panel">
+  <div class="table-wrap">
+    <table class="data-table compact">
+      <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
+      <tbody>
+        {% for entry in entries %}
+        <tr>
+          <td>{{ entry.created_at|dt }}</td>
+          <td>{{ entry.username }}</td>
+          <td class="mono">{{ entry.action }}</td>
+          <td>{{ entry.detail }}</td>
+          <td class="mono muted">{{ entry.ip or '-' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty-row">No audit entries.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

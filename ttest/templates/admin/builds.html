@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin · Builds{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Builds</h1>
+    <p class="muted">Server-built artifacts and uploaded cross-platform binaries.</p>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="panel form-panel">
+  <div class="panel-head">
+    <h2>Upload a build</h2>
+    <p class="muted">Use this for platforms the server cannot compile, such as Windows or arm64.</p>
+  </div>
+  <form method="post" action="{{ url_for('admin.upload_build') }}" enctype="multipart/form-data" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="commit_sha">Commit SHA</label>
+      <input id="commit_sha" name="commit_sha" pattern="[0-9a-fA-F]{40}" placeholder="40-character SHA" required>
+    </div>
+    <div class="field">
+      <label for="target">Target</label>
+      <input id="target" name="target" placeholder="windows-x64" pattern="[a-z0-9]+-[a-z0-9]+" required>
+    </div>
+    <div class="field">
+      <label for="artifact">Engine artifact</label>
+      <input id="artifact" name="artifact" type="file" required>
+    </div>
+    <div class="field">
+      <label for="filename">Stored filename <span class="optional">optional</span></label>
+      <input id="filename" name="filename" placeholder="arsenic.exe">
+    </div>
+    <div class="form-actions field-wide">
+      <button type="submit" class="btn btn-primary">Upload build</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>#</th><th>Commit</th><th>Target</th><th>Status</th><th>Artifact</th><th>Size</th><th>SHA-256</th><th>Source</th><th>Updated</th><th>Error</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for build in builds %}
+        <tr>
+          <td class="mono">{{ build.id }}</td>
+          <td class="mono" title="{{ build.commit_sha }}">{{ build.commit_sha|short }}</td>
+          <td class="mono">{{ build.target }}</td>
+          <td>{{ status_badge(build.status) }}</td>
+          <td>{{ build.filename or '-' }}</td>
+          <td class="mono">{{ '{:,}'.format(build.size) }} B</td>
+          <td class="mono" title="{{ build.sha256 }}">{{ build.sha256[:16] if build.sha256 else '-' }}</td>
+          <td>{{ build.built_by }}</td>
+          <td>{{ build.updated_at|dt }}</td>
+          <td class="error-cell">{{ build.error }}</td>
+          <td class="actions-cell">
+            {% if build.status == 'error' %}
+            <form method="post" action="{{ url_for('admin.retry_build', build_id=build.id) }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Retry</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="11" class="empty-row">No builds yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

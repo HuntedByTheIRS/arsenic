@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "TrioxideTestCLI/1.0"
+USER_AGENT = "TrioxideTestCLI/2.0"
 
 
 class CliError(RuntimeError):
@@ -105,22 +105,35 @@ def print_test_table(tests: list[dict[str, Any]]) -> None:
         print_test_line(test)
 
 
-def cmd_invite(client: Client, args: argparse.Namespace) -> int:
+def cmd_create_user(client: Client, args: argparse.Namespace) -> int:
     payload = {
-        "max_uses": args.uses,
-        "expires_hours": args.hours,
-        "note": args.note,
+        "username": args.username,
+        "password": args.password,
+        "email": args.email,
+        "role": args.role,
+        "status": args.status,
     }
-    result = client.request("POST", "/api/admin/invites", payload, admin=True)
+    result = client.request("POST", "/api/admin/users", payload, admin=True)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        expires = time.strftime(
-            "%Y-%m-%d %H:%M UTC", time.gmtime(result["expires_at"])
-        )
+        user = result["user"]
         print(
-            f"invite: {result['invite']}\n"
-            f"uses: {result['max_uses']}  expires: {expires}  note: {result['note']}"
+            f"created user #{user['id']} {user['username']} "
+            f"role={user['role']} status={user['status']}"
+        )
+    return 0
+
+
+def cmd_users(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/users", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for user in result.get("users", []):
+        print(
+            f"#{user['id']} {user['username']} {user['role']} [{user['status']}] "
+            f"workers {user.get('worker_count', 0)} email {user.get('email') or '-'}"
         )
     return 0
 
@@ -214,7 +227,7 @@ def cmd_status(client: Client, args: argparse.Namespace) -> int:
     )
     print(
         f"tests {counts['tests']} active {counts['active_tests']} "
-        f"workers {counts['workers']} games {counts['games']}"
+        f"users {counts['users']} workers {counts['workers']} games {counts['games']}"
     )
     print("\nActive tests:")
     print_test_table(result.get("active_tests", []))
@@ -227,8 +240,9 @@ def cmd_status(client: Client, args: argparse.Namespace) -> int:
     for worker in workers:
         state = "online" if worker.get("online") else "offline"
         print(
-            f"  #{worker['id']} {worker['name']} [{state}] {worker['target']} "
-            f"cpm/conc {worker['cpu_count']}/{worker['concurrency']} "
+            f"  #{worker['id']} {worker['name']} [{worker['status']}/{state}] "
+            f"{worker['owner']} {worker['target']} "
+            f"cpu/conc {worker['cpu_count']}/{worker['concurrency']} "
             f"chunks {worker['chunks_done']} games {worker['games_done']}"
         )
     return 0
@@ -337,7 +351,8 @@ def cmd_workers(client: Client, args: argparse.Namespace) -> int:
     for worker in result.get("workers", []):
         state = "online" if worker.get("online") else "offline"
         print(
-            f"#{worker['id']} {worker['name']} [{state}] {worker['target']} "
+            f"#{worker['id']} {worker['name']} [{worker['status']}/{state}] "
+            f"{worker['owner']} {worker['target']} "
             f"cpu/conc {worker['cpu_count']}/{worker['concurrency']} "
             f"chunks {worker['chunks_done']} games {worker['games_done']}"
         )
@@ -360,11 +375,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Trioxide Test admin CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("invite", parents=[common], help="create a worker invite")
-    p.add_argument("--uses", type=int, default=1)
-    p.add_argument("--hours", type=float, default=24.0)
-    p.add_argument("--note", default="")
-    p.set_defaults(func=cmd_invite)
+    p = sub.add_parser("create-user", parents=[common], help="create a user account")
+    p.add_argument("--username", required=True)
+    p.add_argument("--password", required=True)
+    p.add_argument("--email", default="")
+    p.add_argument("--role", choices=("user", "admin"), default="user")
+    p.add_argument("--status", choices=("active", "pending", "disabled"), default="active")
+    p.set_defaults(func=cmd_create_user)
+
+    p = sub.add_parser("users", parents=[common], help="list users")
+    p.set_defaults(func=cmd_users)
 
     p = sub.add_parser("create", parents=[common], help="create a test")
     p.add_argument("--base", default="main")

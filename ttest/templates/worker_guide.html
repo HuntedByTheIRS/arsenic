@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Run a worker{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Volunteer computing</p>
+    <h1>Run a worker</h1>
+    <p class="muted">Turn any Linux, macOS, or Windows machine into an Arsenic test machine.</p>
+  </div>
+  {% if current_user %}
+  <div class="page-actions">
+    <a class="btn btn-primary" href="{{ url_for('account.account') }}">Get a worker key</a>
+  </div>
+  {% endif %}
+</div>
+
+<div class="steps">
+  <section class="panel step">
+    <div class="step-num">1</div>
+    <div class="step-body">
+      <h2>Create a worker key</h2>
+      <p>Register an account, wait for administrator approval, then open your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a> and create a worker key. Paste it into the command below as <code>--key</code>.</p>
+      <p class="muted">Worker keys can be revoked at any time and are stored as hashes on the server.</p>
+    </div>
+  </section>
+
+  <section class="panel step">
+    <div class="step-num">2</div>
+    <div class="step-body">
+      <h2>Download the worker files</h2>
+      <p>Each machine needs Python 3. The worker uses only the standard library.</p>
+      <div class="code-copy"><code>mkdir -p ~/ttest-worker && cd ~/ttest-worker
+curl -O {{ base_url }}/worker/worker.py
+curl -O {{ base_url }}/worker/match.py</code></div>
+    </div>
+  </section>
+
+  <section class="panel step">
+    <div class="step-num">3</div>
+    <div class="step-body">
+      <h2>Register and run</h2>
+      <div class="code-copy"><code>python3 worker.py --server {{ base_url }} --key YOUR_WORKER_KEY --name "$(hostname)"</code></div>
+      <p>The first run registers the machine with the server. New workers start in <strong>pending</strong> state until an administrator approves them in the admin panel; the worker keeps polling while it waits.</p>
+    </div>
+  </section>
+
+  <section class="panel step">
+    <div class="step-num">4</div>
+    <div class="step-body">
+      <h2>Useful options</h2>
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead><tr><th>Option</th><th>Default</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">--concurrency N</td><td>1</td><td>Run N chunks at once on a multi-core machine.</td></tr>
+            <tr><td class="mono">--work-dir PATH</td><td>~/.ttest-worker</td><td>Where credentials, builds, and PGNs are stored.</td></tr>
+            <tr><td class="mono">--name TEXT</td><td>hostname</td><td>Display name in the workers table.</td></tr>
+            <tr><td class="mono">--once</td><td>off</td><td>Claim one chunk and exit.</td></tr>
+            <tr><td class="mono">--max-chunks N</td><td>unlimited</td><td>Stop after N chunks.</td></tr>
+            <tr><td class="mono">--match-script PATH</td><td>auto-detect</td><td>Location of match.py when it is not next to worker.py.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="code-copy"><code>python3 worker.py --server {{ base_url }} --key YOUR_WORKER_KEY --concurrency 4 --work-dir ~/.ttest-worker</code></div>
+    </div>
+  </section>
+</div>
+{% endblock %}

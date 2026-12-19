@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Admin panel</h1>
+    <p class="muted">Approve accounts and machines, manage tests, and watch the build queue.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-primary" href="{{ url_for('main.new_test') }}">Start a test</a>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">Users</div>
+    <div class="stat-value">{{ counts.users }}</div>
+    <div class="stat-note">{{ counts.pending_users }} pending approval</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Workers</div>
+    <div class="stat-value">{{ counts.approved_workers }}</div>
+    <div class="stat-note">{{ counts.pending_workers }} pending · {{ worker_counts.disabled }} disabled</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Tests</div>
+    <div class="stat-value">{{ counts.active_tests }}</div>
+    <div class="stat-note">{{ counts.tests }} total</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Games</div>
+    <div class="stat-value">{{ '{:,}'.format(counts.games) }}</div>
+    <div class="stat-note">{{ counts.builds }} builds cached</div>
+  </div>
+</section>
+
+{% if pending_users %}
+<section class="panel action-panel">
+  <div class="panel-head">
+    <h2>Pending accounts</h2>
+    <a class="small" href="{{ url_for('admin.users') }}">All users →</a>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Username</th><th>Email</th><th>Registered</th><th>Action</th></tr></thead>
+      <tbody>
+        {% for user in pending_users %}
+        <tr>
+          <td><strong>{{ user.username }}</strong></td>
+          <td>{{ user.email or '-' }}</td>
+          <td>{{ user.created_at|dt }}</td>
+          <td>
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='approve') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+            </form>
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='disable') }}" class="inline-form" data-confirm="Disable {{ user.username }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Deny</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if pending_workers %}
+<section class="panel action-panel">
+  <div class="panel-head">
+    <h2>Pending workers</h2>
+    <a class="small" href="{{ url_for('admin.workers') }}">All workers →</a>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Machine</th><th>Owner</th><th>Target</th><th>Resources</th><th>Seen</th><th>Action</th></tr></thead>
+      <tbody>
+        {% for worker in pending_workers %}
+        <tr>
+          <td><strong>{{ worker.name }}</strong> <span class="muted">#{{ worker.id }}</span></td>
+          <td><a href="{{ url_for('main.user_profile', username=worker.owner) }}">{{ worker.owner }}</a></td>
+          <td class="mono">{{ worker.target }}</td>
+          <td class="mono">{{ worker.cpu_count }} cpu / {{ worker.concurrency }} slots</td>
+          <td>{{ worker.last_seen|age }}</td>
+          <td>
+            <form method="post" action="{{ url_for('admin.worker_action', worker_id=worker.id, action='approve') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+            </form>
+            <form method="post" action="{{ url_for('admin.worker_action', worker_id=worker.id, action='disable') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Disable</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Recent tests</h2>
+      <a class="small" href="{{ url_for('main.index') }}">All tests →</a>
+    </div>
+    <div class="list-stack">
+      {% for test in recent_tests %}
+      <a class="list-row" href="{{ url_for('main.test_detail', test_id=test.id) }}">
+        <span>{{ status_badge(test.status) }} <strong>#{{ test.id }}</strong> {{ test.name }}</span>
+        <span class="muted mono">{{ test.games }}/{{ test.config.max_games }} · LLR {{ '%+.2f'|format(test.sprt_state.llr) }}</span>
+      </a>
+      {% else %}
+      <p class="empty-note">No tests yet.</p>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>System</h2>
+      <a class="small" href="{{ url_for('admin.builds') }}">Build queue →</a>
+    </div>
+    <dl class="config-list">
+      <dt>Public URL</dt><dd>{{ config.public_url }}</dd>
+      <dt>GitHub repo</dt><dd class="mono">{{ config.github_repo }}</dd>
+      <dt>GitHub API</dt><dd>{{ 'connected' if config.github_token else 'not configured' }}</dd>
+      <dt>Auto-promote</dt><dd>{{ 'enabled' if config.auto_promote else 'disabled' }}</dd>
+      <dt>Build targets</dt><dd class="mono">{{ auto_targets|join(', ') }}</dd>
+      <dt>Build image</dt><dd class="mono">{{ config.build_image or 'host toolchain' }}</dd>
+      <dt>Registration</dt><dd>{{ 'open with approval' if config.registration_enabled else 'closed' }}</dd>
+      <dt>Auto-approve workers</dt><dd>{{ 'yes' if config.auto_approve_workers else 'no' }}</dd>
+    </dl>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Recent activity</h2>
+    <a class="small" href="{{ url_for('admin.audit') }}">Full audit log →</a>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table compact">
+      <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead>
+      <tbody>
+        {% for entry in audit %}
+        <tr>
+          <td>{{ entry.created_at|dt }}</td>
+          <td>{{ entry.username }}</td>
+          <td class="mono">{{ entry.action }}</td>
+          <td>{{ entry.detail }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="empty-row">No activity recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

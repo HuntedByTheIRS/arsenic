@@ -2,9 +2,9 @@
 """Trioxide Test worker.
 
 Cross-platform Python 3 worker for the Trioxide Test server. It registers with
-an invite code, stores its worker credential, claims game chunks, downloads
-engine builds with SHA-256 verification, runs tools/match.py, and submits
-results. Only the Python standard library is required.
+a worker key from your account page, stores its worker credential, claims game
+chunks, downloads engine builds with SHA-256 verification, runs tools/match.py,
+and submits results. Only the Python standard library is required.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0"
-USER_AGENT = "TrioxideTestWorker/1.0"
+VERSION = "2.0"
+USER_AGENT = "TrioxideTestWorker/2.0"
 FILE_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 TARGET_RE = re.compile(r"^[a-z0-9]+-[a-z0-9]+$")
 
@@ -37,10 +37,11 @@ class WorkerError(RuntimeError):
 
 
 class HttpFailure(WorkerError):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, code: str = "") -> None:
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
         self.message = message
+        self.code = code
 
 
 def detect_target() -> str:
@@ -96,13 +97,19 @@ def request_json(
     except urllib.error.HTTPError as error:
         detail = error.read(4000).decode("utf-8", "replace") if error.fp else ""
         message = detail
+        code = ""
         try:
             parsed = json.loads(detail)
-            if isinstance(parsed, dict) and parsed.get("error"):
-                message = str(parsed["error"])
+            if isinstance(parsed, dict):
+                if parsed.get("error"):
+                    message = str(parsed["error"])
+                if parsed.get("status"):
+                    code = str(parsed["status"])
+                elif parsed.get("code"):
+                    code = str(parsed["code"])
         except ValueError:
             pass
-        raise HttpFailure(error.code, message or str(error)) from error
+        raise HttpFailure(error.code, message or str(error), code) from error
     except urllib.error.URLError as error:
         raise WorkerError(f"cannot reach server: {error.reason}") from error
 
@@ -217,6 +224,7 @@ def find_match_script(explicit: str | None) -> Path:
     candidates.extend(
         [
             here.with_name("match.py"),
+            here.parent.parent / "tools" / "match.py",
             here.parent.parent / "match.py",
             Path.cwd() / "match.py",
         ]
@@ -254,6 +262,7 @@ class Worker:
         self.heartbeat_interval = max(5, int(args.heartbeat))
         self.retry_seconds = max(1, int(args.poll_interval))
         self.chunk_timeout = float(args.chunk_timeout)
+        self.pending_logged = False
 
     def log(self, message: str) -> None:
         print(f"[ttest-worker] {message}", flush=True)
@@ -267,7 +276,10 @@ class Worker:
     def heartbeat_loop(self) -> None:
         while not self.stop_event.wait(self.heartbeat_interval):
             try:
-                self.heartbeat_once()
+                response = self.heartbeat_once()
+                if response.get("worker_status") == "pending" and not self.pending_logged:
+                    self.log("worker is waiting for administrator approval")
+                    self.pending_logged = True
                 with self.active_lock:
                     items = list(self.active.items())
                 for chunk_id, cancel_event in items:
@@ -284,11 +296,15 @@ class Worker:
                             self.log("worker credentials were rejected; stopping")
                             self.stop_event.set()
                             return
+                        if error.status == 403:
+                            self.log(f"worker was disabled: {error.message}")
+                            self.stop_event.set()
+                            return
                         if error.status in (404, 409, 410):
                             cancel_event.set()
             except HttpFailure as error:
-                if error.status == 401:
-                    self.log("worker credentials were rejected; stopping")
+                if error.status in (401, 403):
+                    self.log(f"server rejected worker: {error.message}; stopping")
                     self.stop_event.set()
                     return
                 self.log(f"heartbeat failed: {error}")
@@ -475,6 +491,16 @@ class Worker:
                     self.log("worker credentials were rejected; stopping")
                     self.stop_event.set()
                     return
+                if error.status == 403:
+                    if error.code == "pending" or "pending approval" in error.message:
+                        if not self.pending_logged:
+                            self.log("worker is pending administrator approval; waiting")
+                            self.pending_logged = True
+                        self.stop_event.wait(max(10, self.retry_seconds))
+                        continue
+                    self.log(f"worker rejected: {error.message}; stopping")
+                    self.stop_event.set()
+                    return
                 self.log(f"claim failed: {error}")
                 self.stop_event.wait(self.retry_seconds)
                 continue
@@ -499,7 +525,10 @@ class Worker:
 
     def run(self) -> int:
         try:
-            self.heartbeat_once()
+            response = self.heartbeat_once()
+            if response.get("worker_status") == "pending":
+                self.log("worker is waiting for administrator approval")
+                self.pending_logged = True
         except Exception as error:  # noqa: BLE001
             self.log(f"initial heartbeat failed: {error}")
         heartbeat = threading.Thread(
@@ -533,7 +562,10 @@ class Worker:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Trioxide Test worker")
     parser.add_argument("--server", required=True, help="server base URL")
-    parser.add_argument("--invite", default="", help="invite code for first registration")
+    parser.add_argument(
+        "--key", "--token", "--invite", dest="key", default="",
+        help="worker key from your account page (used for first registration)",
+    )
     parser.add_argument("--name", default="", help="worker display name")
     parser.add_argument("--target", default="", help="override detected platform target")
     parser.add_argument("--work-dir", default="~/.ttest-worker", help="worker state directory")
@@ -564,9 +596,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("invalid target name")
     credentials = load_credentials(work_dir, server)
     if credentials is None:
-        if not args.invite:
+        if not args.key:
             raise SystemExit(
-                "no saved worker credentials; pass --invite CODE for first registration"
+                "no saved worker credentials; pass --key KEY from your account page "
+                "for first registration"
             )
         payload = {
             "name": args.name or socket.gethostname(),
@@ -574,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
             "cpu_count": os.cpu_count() or 1,
             "concurrency": args.concurrency,
             "version": VERSION,
-            "invite": args.invite,
+            "key": args.key,
         }
         try:
             response = request_json(server, "POST", "/api/worker/register", payload)
@@ -590,11 +623,18 @@ def main(argv: list[str] | None = None) -> int:
             "target": target,
         }
         save_credentials(work_dir, credentials)
+        status = response.get("status", "pending")
         print(
             f"[ttest-worker] registered worker {credentials['worker_id']} "
-            f"as {credentials['name']} ({target})",
+            f"as {credentials['name']} ({target}), status {status}",
             flush=True,
         )
+        if status == "pending":
+            print(
+                "[ttest-worker] waiting for an administrator to approve this "
+                "worker in the admin panel",
+                flush=True,
+            )
     try:
         match_script = find_match_script(args.match_script)
     except WorkerError as error:

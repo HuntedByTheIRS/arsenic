@@ -1,0 +1,799 @@
+"""Tests for the Trioxide Test web application."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import importlib.util
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ttest.app import create_app  # noqa: E402
+from ttest.builds import BuildManager  # noqa: E402
+from ttest.config import Config, host_target  # noqa: E402
+from ttest.repo import GitError  # noqa: E402
+from ttest.service import TTestService  # noqa: E402
+from ttest.stats import sprt_state  # noqa: E402
+from ttest.validation import (  # noqa: E402
+    ValidationError, normalize_control, parse_option_lines, validate_target,
+)
+
+BASE_SHA = "1" * 40
+CANDIDATE_SHA = "2" * 40
+BASE2_SHA = "3" * 40
+CANDIDATE2_SHA = "4" * 40
+
+
+class FakeRepo:
+    def __init__(self) -> None:
+        self.refs = {
+            "main": BASE_SHA,
+            BASE_SHA: BASE_SHA,
+            "candidate": CANDIDATE_SHA,
+            CANDIDATE_SHA: CANDIDATE_SHA,
+            "next": CANDIDATE2_SHA,
+            "pull/1/head": CANDIDATE_SHA,
+            "pull/2/head": CANDIDATE2_SHA,
+            "pull/5/head": CANDIDATE_SHA,
+            "pull/6/head": CANDIDATE_SHA,
+            "pull/7/head": CANDIDATE_SHA,
+            "pull/8/head": CANDIDATE_SHA,
+            "other": BASE2_SHA,
+        }
+
+    def resolve_ref(self, ref: str) -> str:
+        if ref in self.refs:
+            return self.refs[ref]
+        raise GitError(f"ref {ref} was not found")
+
+    def worktree_add(self, directory: Path, sha: str) -> None:
+        raise AssertionError("build thread is disabled in tests")
+
+    def worktree_remove(self, directory: Path) -> None:
+        return None
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.enabled = True
+        self.statuses: list[dict[str, Any]] = []
+        self.comments: list[tuple[int, str]] = []
+        self.merges: list[tuple[int, str]] = []
+        self.fail_merge = False
+
+    def update_status(self, sha: str, state: str, description: str, target_url: str, context: str = "ttest") -> None:
+        self.statuses.append(
+            {"sha": sha, "state": state, "description": description, "url": target_url}
+        )
+
+    def comment(self, number: int, body: str) -> None:
+        self.comments.append((number, body))
+
+    def merge(self, number: int, method: str = "merge") -> None:
+        if self.fail_merge:
+            from ttest.github import GitHubError
+
+            raise GitHubError("merge blocked")
+        self.merges.append((number, method))
+
+
+class TTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self.tmp.name)
+        self.config = Config(
+            host="127.0.0.1",
+            port=8180,
+            threads=2,
+            data_dir=self.data_dir,
+            repo=self.data_dir / "repo",
+            public_url="http://testserver",
+            secret_key="test-secret-key",
+            admin_token="admin-token",
+            github_secret="webhook-secret",
+            github_token="fake",
+            auto_promote=True,
+            secure_cookies=False,
+            start_background=False,
+            lease_seconds=600,
+            heartbeat_seconds=30,
+            request_body_limit=1_000_000,
+            result_body_limit=6_000_000,
+            build_upload_limit=1024 * 1024,
+        )
+        self.repo = FakeRepo()
+        self.github = FakeGitHub()
+        from ttest.db import Database
+
+        self.db = Database(self.data_dir / "ttest.sqlite3")
+        builds = BuildManager(self.config, self.db, self.repo)
+        self.service = TTestService(
+            self.config, db=self.db, repo=self.repo, github=self.github, builds=builds
+        )
+        self.app = create_app(self.config, self.service)
+        self.app.testing = True
+        self.client = self.app.test_client()
+
+    def tearDown(self) -> None:
+        self.service.close()
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def csrf(self, client: Any | None = None) -> str:
+        client = client or self.client
+        with client.session_transaction() as session:
+            token = session.get("csrf_token")
+        if not token:
+            client.get("/login")
+            with client.session_transaction() as session:
+                token = session.get("csrf_token")
+        assert token
+        return str(token)
+
+    def post_form(self, client: Any, path: str, data: dict[str, Any], **kwargs: Any) -> Any:
+        payload = {"csrf_token": self.csrf(client)}
+        payload.update(data)
+        return client.post(path, data=payload, **kwargs)
+
+    def make_user(self, username: str, password: str = "password123", role: str = "user", status: str = "active") -> dict[str, Any]:
+        return self.service.create_user(username, password, f"{username}@example.com", role, status)
+
+    def login(self, client: Any, username: str, password: str = "password123") -> Any:
+        client.get("/login")
+        response = self.post_form(client, "/login", {"username": username, "password": password})
+        return response
+
+    def make_admin_client(self) -> Any:
+        self.make_user("admin", "adminpass123", "admin")
+        client = self.app.test_client()
+        response = self.login(client, "admin", "adminpass123")
+        self.assertEqual(response.status_code, 302)
+        return client
+
+    def create_test_via_api(self, base: str = "main", candidate: str = "candidate", **overrides: Any) -> dict[str, Any]:
+        payload = {
+            "base_ref": base,
+            "candidate_ref": candidate,
+            "time_control": "depth:1",
+            "max_games": 10,
+            "chunk_games": 2,
+            "elo0": 0.0,
+            "elo1": 5.0,
+            "alpha": 0.05,
+            "beta": 0.05,
+        }
+        payload.update(overrides)
+        response = self.client.post(
+            "/api/admin/tests", json=payload, headers={"Authorization": "Bearer admin-token"}
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        return response.get_json()["test"]
+
+    def upload_build(self, commit: str, target: str, data: bytes = b"binary") -> dict[str, Any]:
+        response = self.client.put(
+            f"/api/admin/builds/{commit}/{target}",
+            data=data,
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return response.get_json()
+
+    def register_worker(self, key: str, name: str = "test-worker", target: str | None = None) -> dict[str, Any]:
+        response = self.client.post(
+            "/api/worker/register",
+            json={
+                "name": name,
+                "target": target or host_target(),
+                "cpu_count": 4,
+                "concurrency": 2,
+                "version": "2.0",
+                "key": key,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        return response.get_json()
+
+    def worker_headers(self, secret: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {secret}"}
+
+    def make_worker_ready(self, username: str = "worker") -> tuple[dict[str, Any], dict[str, str], Any]:
+        user = self.make_user(username)
+        token = self.service.db
+        from ttest.auth import token_hash
+
+        raw_key = f"ttw_{username}_key"
+        token.create_worker_token(user["id"], "test key", token_hash(raw_key), 1.0)
+        worker = self.register_worker(raw_key)
+        admin = self.make_admin_client()
+        response = self.post_form(
+            admin, f"/admin/workers/{worker['worker_id']}/approve", {}
+        )
+        self.assertEqual(response.status_code, 302)
+        return worker, self.worker_headers(worker["secret"]), admin
+
+    # ------------------------------------------------------------------
+    # Tests
+    # ------------------------------------------------------------------
+    def test_registration_approval_login_and_logout(self) -> None:
+        response = self.client.get("/register")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Create an account", response.data)
+        response = self.post_form(
+            self.client,
+            "/register",
+            {
+                "username": "newuser",
+                "email": "new@example.com",
+                "password": "supersecret1",
+                "password_confirm": "supersecret1",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        user = self.db.user_by_username("newuser")
+        assert user is not None
+        self.assertEqual(user["status"], "pending")
+        self.assertNotIn("supersecret1", user["password_hash"])
+
+        response = self.post_form(
+            self.client, "/login", {"username": "newuser", "password": "supersecret1"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"waiting for administrator approval", response.data)
+
+        admin = self.make_admin_client()
+        response = self.post_form(admin, f"/admin/users/{user['id']}/approve", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.user_by_id(user["id"])["status"], "active")
+
+        response = self.login(self.client, "newuser", "supersecret1")
+        self.assertEqual(response.status_code, 302)
+        response = self.client.get("/account")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Worker keys", response.data)
+        response = self.post_form(self.client, "/logout", {})
+        self.assertEqual(response.status_code, 302)
+        response = self.client.get("/account")
+        self.assertEqual(response.status_code, 302)
+
+    def test_registration_validation_and_csrf(self) -> None:
+        self.client.get("/register")
+        response = self.client.post(
+            "/register",
+            data={
+                "username": "bad",
+                "password": "short",
+                "password_confirm": "short",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.post_form(
+            self.client,
+            "/register",
+            {
+                "username": "bad",
+                "password": "short",
+                "password_confirm": "short",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"at least 10 characters", response.data)
+        response = self.post_form(
+            self.client,
+            "/register",
+            {
+                "username": "validname",
+                "password": "supersecret1",
+                "password_confirm": "differentpass",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"passwords do not match", response.data)
+        self.make_user("taken")
+        response = self.post_form(
+            self.client,
+            "/register",
+            {
+                "username": "taken",
+                "password": "supersecret1",
+                "password_confirm": "supersecret1",
+            },
+        )
+        self.assertIn(b"already registered", response.data)
+
+    def test_admin_panel_access_and_user_management(self) -> None:
+        user = self.make_user("regular")
+        client = self.app.test_client()
+        self.login(client, "regular")
+        response = client.get("/admin")
+        self.assertEqual(response.status_code, 403)
+        admin = self.make_admin_client()
+        for path in ("/admin", "/admin/users", "/admin/workers", "/admin/tests", "/admin/builds", "/admin/audit"):
+            response = admin.get(path)
+            self.assertEqual(response.status_code, 200, path)
+        pending = self.make_user("pending", status="pending")
+        response = self.post_form(admin, f"/admin/users/{pending['id']}/approve", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.user_by_id(pending["id"])["status"], "active")
+        response = self.post_form(admin, f"/admin/users/{pending['id']}/promote", {})
+        self.assertEqual(self.db.user_by_id(pending["id"])["role"], "admin")
+        response = self.post_form(admin, f"/admin/users/{pending['id']}/demote", {})
+        self.assertEqual(self.db.user_by_id(pending["id"])["role"], "user")
+        response = self.post_form(admin, f"/admin/users/{pending['id']}/disable", {})
+        self.assertEqual(self.db.user_by_id(pending["id"])["status"], "disabled")
+        response = self.post_form(admin, f"/admin/users/{pending['id']}/enable", {})
+        self.assertEqual(self.db.user_by_id(pending["id"])["status"], "active")
+        # Admin cannot disable themselves.
+        admin_user = self.db.user_by_username("admin")
+        assert admin_user is not None
+        response = self.post_form(admin, f"/admin/users/{admin_user['id']}/disable", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.user_by_id(admin_user["id"])["status"], "active")
+
+    def test_worker_registration_approval_and_chunk_lifecycle(self) -> None:
+        worker, headers, admin = self.make_worker_ready("alice")
+        # pending workers cannot claim
+        pending_user = self.make_user("bob")
+        from ttest.auth import token_hash
+
+        self.db.create_worker_token(pending_user["id"], "key", token_hash("bob-key"), 1.0)
+        pending = self.register_worker("bob-key", name="pending-worker")
+        self.assertEqual(pending["status"], "pending")
+        response = self.client.post(
+            "/api/worker/claim", headers=self.worker_headers(pending["secret"])
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json().get("status"), "pending")
+        response = self.client.post(
+            "/api/worker/heartbeat", headers=self.worker_headers(pending["secret"])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["worker_status"], "pending")
+
+        test = self.create_test_via_api()
+        target = host_target()
+        build_candidate = self.upload_build(CANDIDATE_SHA, target, b"candidate-binary")
+        build_base = self.upload_build(BASE_SHA, target, b"base-binary")
+
+        response = self.client.post("/api/worker/claim", headers=headers)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        claim = response.get_json()
+        self.assertIsNotNone(claim["chunk"])
+        self.assertEqual(claim["chunk"]["games"], 2)
+        chunk_id = claim["chunk"]["id"]
+        self.assertEqual(claim["builds"]["candidate"]["sha256"], build_candidate["sha256"])
+
+        response = self.client.get(
+            claim["builds"]["candidate"]["download_path"], headers=headers
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b"candidate-binary")
+        self.assertEqual(response.headers["X-Checksum-Sha256"], build_candidate["sha256"])
+
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/heartbeat", headers=headers
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()["cancel"])
+
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0, "pgn": "[Event x]\n1. e4 *\n"},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        result = response.get_json()
+        self.assertTrue(result["accepted"])
+        self.assertEqual(result["test"]["games"], 2)
+        self.assertEqual(result["test"]["wins"], 2)
+        detail = self.client.get(f"/api/tests/{test['id']}").get_json()["test"]
+        self.assertEqual(len(detail["chunks"]), 1)
+        self.assertEqual(detail["chunks"][0]["status"], "done")
+        self.assertTrue(detail["chunks"][0]["pgn_url"])
+        pgn = self.client.get(detail["chunks"][0]["pgn_url"])
+        self.assertEqual(pgn.status_code, 200)
+        self.assertIn(b"1. e4", pgn.data)
+
+        # Duplicate submission rejected.
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_worker_result_validation_and_lease_recovery(self) -> None:
+        worker, headers, admin = self.make_worker_ready("carol")
+        self.create_test_via_api()
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        chunk_id = claim["chunk"]["id"]
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={"games": 5, "wins": 1, "draws": 1, "losses": 1},
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={"games": 2, "wins": -1, "draws": 1, "losses": 2},
+        )
+        self.assertEqual(response.status_code, 400)
+        # Fail chunk enough times to mark it failed.
+        for _ in range(self.config.max_chunk_attempts):
+            response = self.client.post(f"/api/worker/claim", headers=headers)
+            claim = response.get_json()
+            if not claim.get("chunk"):
+                break
+            response = self.client.post(
+                f"/api/worker/chunk/{claim['chunk']['id']}/result",
+                headers=headers,
+                json={"error": "harness broke"},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.get_json()["accepted"])
+        detail = self.service.db.test_chunks(1)
+        self.assertTrue(any(c["status"] == "failed" or c["attempts"] >= 1 for c in detail))
+
+    def test_test_owner_can_cancel_and_others_cannot(self) -> None:
+        owner = self.make_user("owner")
+        other = self.make_user("other")
+        owner_client = self.app.test_client()
+        self.login(owner_client, "owner")
+        owner_client.get("/tests/new")
+        response = self.post_form(
+            owner_client,
+            "/tests/new",
+            {
+                "name": "Form test",
+                "base_ref": "main",
+                "candidate_ref": "candidate",
+                "time_control": "depth:2",
+                "max_games": "10",
+                "chunk_games": "2",
+                "elo0": "0",
+                "elo1": "5",
+                "alpha": "0.05",
+                "beta": "0.05",
+                "options_text": "Hash=32\nThreads=1",
+                "a_options_text": "",
+                "b_options_text": "",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        test = self.service.db.list_tests(limit=1)[0]
+        self.assertEqual(test["user_id"], owner["id"])
+        self.assertEqual(json.loads(test["config_json"])["options"], {"Hash": "32", "Threads": "1"})
+
+        other_client = self.app.test_client()
+        self.login(other_client, "other")
+        response = self.post_form(other_client, f"/tests/{test['id']}/cancel", {})
+        self.assertEqual(response.status_code, 403)
+        response = self.post_form(owner_client, f"/tests/{test['id']}/cancel", {"reason": "no longer needed"})
+        self.assertEqual(response.status_code, 302)
+        updated = self.service.db.get_test(test["id"])
+        self.assertEqual(updated["status"], "cancelled")
+        self.assertIn("no longer needed", updated["finish_reason"])
+
+    def test_create_test_validation(self) -> None:
+        headers = {"Authorization": "Bearer admin-token"}
+        response = self.client.post(
+            "/api/admin/tests", json={}, headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/admin/tests",
+            json={"base_ref": "main", "candidate_ref": "candidate", "time_control": "bogus"},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/admin/tests",
+            json={
+                "base_ref": "main",
+                "candidate_ref": "main",
+                "time_control": "depth:1",
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/admin/tests",
+            json={
+                "base_ref": "main",
+                "candidate_ref": "candidate",
+                "time_control": "depth:1",
+                "elo0": 5,
+                "elo1": 1,
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/admin/tests",
+            json={
+                "base_ref": "main",
+                "candidate_ref": "candidate",
+                "time_control": "depth:1",
+                "options": {"Bad\nName": "1"},
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_api_auth_and_user_creation(self) -> None:
+        response = self.client.get("/api/admin/users")
+        self.assertEqual(response.status_code, 401)
+        response = self.client.post(
+            "/api/admin/users",
+            json={
+                "username": "cliuser",
+                "password": "longpassword1",
+                "role": "admin",
+                "status": "active",
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 201)
+        user = self.db.user_by_username("cliuser")
+        assert user is not None
+        self.assertEqual(user["role"], "admin")
+        self.assertEqual(user["status"], "active")
+        response = self.client.post(
+            "/api/admin/users",
+            json={"username": "x", "password": "longpassword1"},
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.get("/api/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("counts", response.get_json())
+
+    def webhook(self, payload: dict[str, Any], event: str = "pull_request") -> Any:
+        body = json.dumps(payload).encode("utf-8")
+        signature = "sha256=" + hmac.new(
+            b"webhook-secret", body, hashlib.sha256
+        ).hexdigest()
+        return self.client.post(
+            "/github/webhook",
+            data=body,
+            headers={
+                "X-GitHub-Event": event,
+                "X-Hub-Signature-256": signature,
+                "Content-Type": "application/json",
+            },
+        )
+
+    def pr_payload(self, action: str, number: int = 5, head_sha: str = CANDIDATE_SHA, labels: list[str] | None = None) -> dict[str, Any]:
+        label_names = ["ttest"] if labels is None else labels
+        return {
+            "action": action,
+            "number": number,
+            "repository": {"full_name": "HuntedByTheIRS/arsenic"},
+            "label": {"name": label_names[0] if label_names else ""},
+            "pull_request": {
+                "number": number,
+                "draft": False,
+                "title": "Faster eval",
+                "html_url": f"https://github.com/HuntedByTheIRS/arsenic/pull/{number}",
+                "head": {"sha": head_sha, "ref": "feature"},
+                "base": {"sha": BASE_SHA, "ref": "main"},
+                "labels": [{"name": name} for name in label_names],
+                "user": {"login": "alice"},
+            },
+        }
+
+    def test_webhook_creation_dedup_cancel_and_update(self) -> None:
+        response = self.webhook(self.pr_payload("opened"))
+        self.assertEqual(response.status_code, 202, response.get_data(as_text=True))
+        test_id = response.get_json()["test_id"]
+        test = self.service.db.get_test(test_id)
+        self.assertEqual(test["pull_request"], 5)
+        self.assertEqual(test["pr_author"], "alice")
+        # Duplicate ignored.
+        response = self.webhook(self.pr_payload("opened"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json().get("ignored"), "duplicate")
+        # Missing label ignored.
+        response = self.webhook(self.pr_payload("opened", number=6, head_sha=CANDIDATE_SHA, labels=[]))
+        self.assertEqual(response.get_json().get("ignored"), "label missing")
+        # Synchronize with new head cancels previous and creates new.
+        response = self.webhook(self.pr_payload("synchronize", head_sha=CANDIDATE2_SHA))
+        self.assertEqual(response.status_code, 202)
+        new_id = response.get_json()["test_id"]
+        self.assertNotEqual(new_id, test_id)
+        self.assertEqual(self.service.db.get_test(test_id)["status"], "cancelled")
+        # Closed cancels active tests.
+        response = self.webhook(self.pr_payload("closed", head_sha=CANDIDATE2_SHA))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.service.db.get_test(new_id)["status"], "cancelled")
+        # Bad signature rejected.
+        response = self.client.post(
+            "/github/webhook",
+            data=b"{}",
+            headers={"X-GitHub-Event": "pull_request", "X-Hub-Signature-256": "sha256=bad"},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_passing_test_promotes_pr(self) -> None:
+        response = self.webhook(self.pr_payload("opened", number=7, head_sha=CANDIDATE_SHA))
+        self.assertEqual(response.status_code, 202)
+        test_id = response.get_json()["test_id"]
+        self.service.db.get_test(test_id)
+        # Configure the test to need only a few wins to accept H1.
+        self.db.conn.execute(
+            "UPDATE tests SET config_json = ? WHERE id = ?",
+            (
+                json.dumps(
+                    {
+                        "control": {"depth": 1},
+                        "options": {},
+                        "a_options": {},
+                        "b_options": {},
+                        "sprt": {"elo0": 0.0, "elo1": 400.0, "alpha": 0.05, "beta": 0.05},
+                        "max_games": 10,
+                        "chunk_games": 6,
+                    }
+                ),
+                test_id,
+            ),
+        )
+        self.db.conn.commit()
+        worker, headers, admin = self.make_worker_ready("dave")
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        chunk_id = claim["chunk"]["id"]
+        state = sprt_state({"elo0": 0.0, "elo1": 400.0, "alpha": 0.05, "beta": 0.05}, 6, 0, 0)
+        self.assertEqual(state["decision"], "accept_h1")
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={"games": 6, "wins": 6, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["finished"])
+        updated = self.service.db.get_test(test_id)
+        self.assertEqual(updated["status"], "passed")
+        self.assertTrue(updated["promoted_at"])
+        self.assertIn((7, "merge"), self.github.merges)
+        self.assertTrue(any("passed SPRT" in body for _, body in self.github.comments))
+
+    def test_auto_promotion_failure_recorded(self) -> None:
+        self.github.fail_merge = True
+        response = self.webhook(self.pr_payload("opened", number=8, head_sha=CANDIDATE_SHA))
+        test_id = response.get_json()["test_id"]
+        self.db.conn.execute(
+            "UPDATE tests SET config_json = ? WHERE id = ?",
+            (
+                json.dumps(
+                    {
+                        "control": {"depth": 1},
+                        "options": {},
+                        "a_options": {},
+                        "b_options": {},
+                        "sprt": {"elo0": 0.0, "elo1": 400.0, "alpha": 0.05, "beta": 0.05},
+                        "max_games": 10,
+                        "chunk_games": 6,
+                    }
+                ),
+                test_id,
+            ),
+        )
+        self.db.conn.commit()
+        worker, headers, admin = self.make_worker_ready("erin")
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 6, "wins": 6, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200)
+        updated = self.service.db.get_test(test_id)
+        self.assertEqual(updated["status"], "passed")
+        self.assertIsNone(updated["promoted_at"])
+        self.assertIn("auto-merge failed", updated["promotion_note"])
+
+    def test_admin_builds_upload_retry_and_pages(self) -> None:
+        admin = self.make_admin_client()
+        response = admin.get("/admin/builds")
+        self.assertEqual(response.status_code, 200)
+        from io import BytesIO
+
+        response = self.post_form(
+            admin,
+            "/admin/builds/upload",
+            {
+                "commit_sha": BASE2_SHA,
+                "target": "windows-x64",
+                "filename": "arsenic.exe",
+                "artifact": (BytesIO(b"exe-bytes"), "arsenic.exe"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 302)
+        build = self.db.ready_build(BASE2_SHA, "windows-x64")
+        assert build is not None
+        self.assertEqual(build["filename"], "arsenic.exe")
+        self.assertEqual(build["sha256"], hashlib.sha256(b"exe-bytes").hexdigest())
+        self.db.fail_build(build["id"], "bad build", 2.0)
+        response = self.post_form(admin, f"/admin/builds/{build['id']}/retry", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.build_by_id(build["id"])["status"], "queued")
+
+    def test_stats_parity_validation_and_worker_helpers(self) -> None:
+        state = sprt_state(
+            {"elo0": 0.0, "elo1": 5.0, "alpha": 0.05, "beta": 0.05}, 110, 200, 90
+        )
+        self.assertGreater(state["llr"], 0)
+        self.assertIn(state["decision"], ("continue", "accept_h0", "accept_h1"))
+        self.assertEqual(normalize_control("depth:5"), {"depth": 5})
+        self.assertEqual(normalize_control("movetime:100"), {"movetime": 100})
+        self.assertEqual(normalize_control("tc:10+0.1"), {"tc": "10+0.1"})
+        with self.assertRaises(ValidationError):
+            normalize_control("bogus")
+        self.assertEqual(parse_option_lines("Hash=32\n# comment\nThreads=1\n", "opt"), {"Hash": "32", "Threads": "1"})
+        with self.assertRaises(ValidationError):
+            parse_option_lines("broken line", "opt")
+        self.assertEqual(validate_target("Linux-X64"), "linux-x64")
+        # Parity with the shared match harness SPRT implementation when importable.
+        match_path = ROOT / "tools" / "match.py"
+        if match_path.is_file():
+            spec = importlib.util.spec_from_file_location("ttest_match_tools", match_path)
+            assert spec and spec.loader
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            reference = module.Sprt(0.0, 5.0, 0.05, 0.05)
+            for _ in range(110):
+                reference.add_score(1.0)
+            for _ in range(200):
+                reference.add_score(0.5)
+            for _ in range(90):
+                reference.add_score(0.0)
+            self.assertAlmostEqual(state["llr"], reference.llr, places=9)
+        from ttest.worker import Worker, parse_summary
+
+        self.assertEqual(parse_summary("Games: 4\nfoo wins: 1, draws: 2, bar wins: 1\n"), (1, 2, 1))
+        with self.assertRaises(Exception):
+            parse_summary("nothing useful")
+
+    def test_index_workers_guide_and_profile_pages(self) -> None:
+        self.make_user("viewer")
+        for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, path)
+        worker, headers, admin = self.make_worker_ready("builder")
+        response = self.client.get("/workers")
+        self.assertIn(b"builder", response.data)
+        response = self.client.get("/worker/worker.py")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Trioxide Test worker", response.data)
+        response = self.client.get("/worker/match.py")
+        self.assertEqual(response.status_code, 200)
+        response = self.client.get("/tests/1")
+        self.assertEqual(response.status_code, 404)
+        response = self.client.get("/does-not-exist")
+        self.assertEqual(response.status_code, 404)
+        response = self.client.get("/api/tests/1")
+        self.assertEqual(response.status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

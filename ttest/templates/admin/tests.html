@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_macros.html" import test_table with context %}
+{% block title %}Admin · Tests{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Tests</h1>
+    <p class="muted">Every test on the server, newest first. Cancel stuck or unwanted runs here.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-primary" href="{{ url_for('main.new_test') }}">Start a test</a>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="panel">
+  {{ test_table(tests, admin=true) }}
+</section>
+{% endblock %}

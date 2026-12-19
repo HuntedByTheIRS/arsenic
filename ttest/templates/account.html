@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% from "_macros.html" import test_table, status_badge with context %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Account</p>
+    <h1>{{ current_user.username }}</h1>
+    <p class="muted">
+      {{ current_user.role|title }} · member since {{ current_user.created_at|dt('date') }}
+      {% if current_user.email %} · {{ current_user.email }}{% endif %}
+    </p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-primary" href="{{ url_for('main.new_test') }}">Start a test</a>
+    <a class="btn" href="{{ url_for('main.user_profile', username=current_user.username) }}">Public profile</a>
+  </div>
+</div>
+
+{% if new_token %}
+<section class="panel token-panel">
+  <div class="panel-head">
+    <h2>Your new worker key</h2>
+    <span class="tag">shown once</span>
+  </div>
+  <p class="muted">Label: {{ new_token_label }}. Copy it now; the server stores only a hash and cannot show it again.</p>
+  <div class="code-copy">
+    <code id="worker-token">{{ new_token }}</code>
+    <button type="button" class="btn btn-sm" data-copy-target="worker-token">Copy</button>
+  </div>
+  <p class="muted small">Run a worker on this machine with:</p>
+  <div class="code-copy">
+    <code>python3 worker.py --server {{ config.public_url }} --key {{ new_token }} --name my-machine</code>
+  </div>
+</section>
+{% endif %}
+
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Worker keys</h2>
+      <span class="muted small">{{ tokens|length }} keys</span>
+    </div>
+    <form method="post" action="{{ url_for('account.create_key') }}" class="inline-create">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="text" name="label" maxlength="64" placeholder="Label, e.g. laptop or desktop" aria-label="Key label">
+      <button type="submit" class="btn btn-primary btn-sm">Create key</button>
+    </form>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Label</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          {% for token in tokens %}
+          <tr>
+            <td>{{ token.label }}</td>
+            <td>{{ token.created_at|dt('date') }}</td>
+            <td>{{ token.last_used_at|age if token.last_used_at else 'never' }}</td>
+            <td>{% if token.revoked_at %}{{ status_badge('revoked') }}{% else %}{{ status_badge('active') }}{% endif %}</td>
+            <td class="actions-cell">
+              {% if not token.revoked_at %}
+              <form method="post" action="{{ url_for('account.revoke_key', key_id=token.id) }}" class="inline-form" data-confirm="Revoke this worker key? New workers will no longer be able to register with it.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="empty-row">No worker keys yet. Create one to register a machine.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Your workers</h2>
+      <span class="muted small">{{ workers|length }} machines</span>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Name</th><th>Target</th><th>Status</th><th>Chunks</th><th>Games</th><th>Last seen</th></tr></thead>
+        <tbody>
+          {% for worker in workers %}
+          <tr>
+            <td>{{ worker.name }}</td>
+            <td class="mono">{{ worker.target }}</td>
+            <td>{{ status_badge(worker.status) }}</td>
+            <td>{{ worker.chunks_done }}</td>
+            <td>{{ worker.games_done }}</td>
+            <td>{{ worker.last_seen|age }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty-row">No workers registered under your account yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if workers|selectattr('status', 'equalto', 'pending')|list %}
+    <p class="hint">Pending workers need administrator approval before they claim chunks. They can stay connected while waiting.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head"><h2>Your tests</h2></div>
+  {{ test_table(tests, show_owner=false, empty_text='No tests created yet.') }}
+</section>
+{% endblock %}

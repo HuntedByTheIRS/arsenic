@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin · Users{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Users</h1>
+    <p class="muted">Approve registrations, manage roles, and disable accounts.</p>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="panel">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>User</th><th>Role</th><th>Status</th><th>Registered</th><th>Approved</th><th>Workers</th><th>Tests</th><th>Last login</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for user in users %}
+        <tr>
+          <td>
+            <a href="{{ url_for('main.user_profile', username=user.username) }}"><strong>{{ user.username }}</strong></a>
+            <div class="muted tiny">{{ user.email or 'no email' }} · #{{ user.id }}</div>
+          </td>
+          <td>
+            <span class="tag {% if user.role == 'admin' %}tag-accent{% endif %}">{{ user.role }}</span>
+          </td>
+          <td>{{ status_badge(user.status) }}</td>
+          <td>{{ user.created_at|dt }}</td>
+          <td>{{ user.approved_at|dt if user.approved_at else '-' }}{% if user.approved_by %}<div class="muted tiny">by {{ user.approved_by }}</div>{% endif %}</td>
+          <td>{{ user.worker_count }}{% if user.pending_workers %} <span class="muted">({{ user.pending_workers }} pending)</span>{% endif %}</td>
+          <td>{{ user.test_count }}</td>
+          <td>{{ user.last_login_at|age if user.last_login_at else 'never' }}</td>
+          <td class="actions-cell">
+            {% if user.status == 'pending' %}
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='approve') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+            </form>
+            {% endif %}
+            {% if user.status == 'active' and user.id != current_user.id %}
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='disable') }}" class="inline-form" data-confirm="Disable {{ user.username }} and revoke their worker keys?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Disable</button>
+            </form>
+            {% elif user.status == 'disabled' %}
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='enable') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Enable</button>
+            </form>
+            {% endif %}
+            {% if user.role == 'user' and user.status == 'active' %}
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='promote') }}" class="inline-form" data-confirm="Give {{ user.username }} administrator access?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Make admin</button>
+            </form>
+            {% elif user.role == 'admin' and user.id != current_user.id %}
+            <form method="post" action="{{ url_for('admin.user_action', user_id=user.id, action='demote') }}" class="inline-form" data-confirm="Remove administrator access from {{ user.username }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Demote</button>
+            </form>
+            {% endif %}
+            {% if user.id == current_user.id %}<span class="muted tiny">you</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="empty-row">No users found.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

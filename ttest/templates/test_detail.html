@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Test #{{ test.id }}{% endblock %}
+{% block content %}
+<div class="breadcrumb"><a href="{{ url_for('main.index') }}">Tests</a><span>/</span><span>#{{ test.id }}</span></div>
+
+<section class="test-header panel">
+  <div class="test-header-main">
+    <div class="test-heading">
+      {{ status_badge(test.status) }}
+      <h1>#{{ test.id }} {{ test.name }}</h1>
+    </div>
+    <p class="test-subhead">
+      Candidate <span class="mono">{{ test.candidate_sha|short }}</span>
+      <span class="vs">vs</span> base <span class="mono">{{ test.base_sha|short }}</span>
+      {% if test.owner %}· by <a href="{{ url_for('main.user_profile', username=test.owner) }}">{{ test.owner }}</a>{% endif %}
+      {% if test.pull_request %}· <a href="{{ test.pr_url or '#' }}" target="_blank" rel="noopener">PR #{{ test.pull_request }}</a>{% endif %}
+    </p>
+    {% if test.finish_reason %}<p class="muted">Finish reason: {{ test.finish_reason|replace('_', ' ') }}</p>{% endif %}
+    {% if test.promotion_note %}<p class="promotion-note">Promotion: {{ test.promotion_note }}</p>{% endif %}
+  </div>
+  {% if can_cancel and test.status not in ('passed', 'failed', 'inconclusive', 'cancelled', 'error') %}
+  <form method="post" action="{{ url_for('main.cancel_test', test_id=test.id) }}" class="cancel-form" data-confirm="Cancel test #{{ test.id }}?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="text" name="reason" maxlength="200" placeholder="Reason (optional)" aria-label="Cancellation reason">
+    <button type="submit" class="btn btn-danger">Cancel test</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="stat-grid detail-stats">
+  <div class="stat-card">
+    <div class="stat-label">Games</div>
+    <div class="stat-value">{{ test.games }}<span class="stat-of">/ {{ test.config.max_games }}</span></div>
+    <div class="progress"><span style="width: {{ '%.1f'|format(test.progress_percent) }}%"></span></div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Score (candidate)</div>
+    <div class="stat-value">{{ '%.1f'|format(test.sprt_state.score_pct) }}%</div>
+    <div class="stat-note">
+      W {{ test.wins }} · D {{ test.draws }} · L {{ test.losses }}
+      {% if test.sprt_state.elo is not none %} · {{ '%+.1f'|format(test.sprt_state.elo) }} Elo{% endif %}
+    </div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">LLR</div>
+    <div class="stat-value mono">{{ '%+.3f'|format(test.sprt_state.llr) }}</div>
+    <div class="stat-note">{{ '%.3f'|format(test.sprt_state.lower) }} to {{ '%.3f'|format(test.sprt_state.upper) }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Time control</div>
+    <div class="stat-value control-value mono">{{ test.config.control|control }}</div>
+    <div class="stat-note">chunks of {{ test.config.chunk_games }} games</div>
+  </div>
+</section>
+
+<section class="panel chart-panel">
+  <div class="panel-head">
+    <h2>SPRT progress</h2>
+    <span class="muted small">SPRT {{ '%.1f'|format(test.sprt_state.elo0) }} → {{ '%.1f'|format(test.sprt_state.elo1) }} Elo · alpha {{ test.sprt_state.alpha }} · beta {{ test.sprt_state.beta }}</span>
+  </div>
+  {% if test.llr_chart.has_data %}
+  <div class="chart-wrap">
+    <svg viewBox="0 0 {{ test.llr_chart.width }} {{ test.llr_chart.height }}" class="llr-chart" role="img" aria-label="LLR history chart">
+      <line x1="18" x2="{{ test.llr_chart.width - 18 }}" y1="{{ test.llr_chart.upper_y }}" y2="{{ test.llr_chart.upper_y }}" class="chart-bound chart-upper"/>
+      <line x1="18" x2="{{ test.llr_chart.width - 18 }}" y1="{{ test.llr_chart.zero_y }}" y2="{{ test.llr_chart.zero_y }}" class="chart-zero"/>
+      <line x1="18" x2="{{ test.llr_chart.width - 18 }}" y1="{{ test.llr_chart.lower_y }}" y2="{{ test.llr_chart.lower_y }}" class="chart-bound chart-lower"/>
+      <polyline points="{{ test.llr_chart.points }}" class="chart-line"/>
+    </svg>
+    <div class="chart-labels">
+      <span>accept H1 {{ '%.2f'|format(test.sprt_state.upper) }}</span>
+      <span>0</span>
+      <span>accept H0 {{ '%.2f'|format(test.sprt_state.lower) }}</span>
+    </div>
+  </div>
+  {% else %}
+  <p class="empty-note">No completed chunks yet. The chart draws once the first result arrives.</p>
+  {% endif %}
+</section>
+
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head"><h2>Builds</h2></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Commit</th><th>Target</th><th>Status</th><th>Size</th><th>Source</th><th>Error</th></tr></thead>
+        <tbody>
+          {% for build in test.builds %}
+          <tr>
+            <td class="mono">
+              <span title="{{ build.commit_sha }}">{{ build.commit_sha|short }}</span>
+              {% if build.commit_sha == test.candidate_sha %}<span class="tag">candidate</span>{% else %}<span class="tag tag-muted">base</span>{% endif %}
+            </td>
+            <td class="mono">{{ build.target }}</td>
+            <td>{{ status_badge(build.status) }}</td>
+            <td class="mono">{{ '{:,}'.format(build.size) }} B</td>
+            <td>{{ build.built_by }}</td>
+            <td class="error-cell">{{ build.error }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty-row">No builds requested yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Configuration</h2></div>
+    <dl class="config-list">
+      <dt>Created</dt><dd>{{ test.created_at|dt }}</dd>
+      <dt>Started</dt><dd>{{ test.started_at|dt if test.started_at else '-' }}</dd>
+      <dt>Finished</dt><dd>{{ test.finished_at|dt if test.finished_at else '-' }}</dd>
+      <dt>Base ref</dt><dd class="mono">{{ test.base_ref }} ({{ test.base_sha }})</dd>
+      <dt>Candidate ref</dt><dd class="mono">{{ test.candidate_ref }} ({{ test.candidate_sha }})</dd>
+      <dt>Max games</dt><dd>{{ test.config.max_games }}</dd>
+      <dt>Chunk games</dt><dd>{{ test.config.chunk_games }}</dd>
+      {% if test.config.options %}
+      <dt>Shared options</dt><dd class="mono">{{ test.config.options|options }}</dd>
+      {% endif %}
+      {% if test.config.a_options %}
+      <dt>Candidate options</dt><dd class="mono">{{ test.config.a_options|options }}</dd>
+      {% endif %}
+      {% if test.config.b_options %}
+      <dt>Baseline options</dt><dd class="mono">{{ test.config.b_options|options }}</dd>
+      {% endif %}
+    </dl>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Chunks</h2>
+    <span class="muted small">{{ test.chunks|length }} chunks</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>#</th><th>Status</th><th>Games</th><th>Candidate W/D/L</th><th>Worker</th><th>Owner</th><th>Finished</th><th>PGN</th><th>Error</th></tr></thead>
+      <tbody>
+        {% for chunk in test.chunks %}
+        <tr>
+          <td class="mono">{{ chunk.idx + 1 }}</td>
+          <td>{{ status_badge(chunk.status) }}</td>
+          <td>{{ chunk.games }}</td>
+          <td class="mono">{{ chunk.candidate_wins }}/{{ chunk.draws }}/{{ chunk.baseline_wins }}</td>
+          <td>{{ chunk.worker_name or '-' }}</td>
+          <td>{{ chunk.worker_owner or '-' }}</td>
+          <td>{{ chunk.finished_at|dt if chunk.finished_at else '-' }}</td>
+          <td>{% if chunk.pgn_url %}<a href="{{ chunk.pgn_url }}">download</a>{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td class="error-cell">{{ chunk.error }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="empty-row">No chunks have been handed out yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

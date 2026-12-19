@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Error {{ code }}{% endblock %}
+{% block content %}
+<section class="panel error-panel">
+  <p class="eyebrow">Error {{ code }}</p>
+  <h1>{{ message }}</h1>
+  <p class="muted">The server could not complete that request.</p>
+  <a class="btn btn-primary" href="{{ url_for('main.index') }}">Back to tests</a>
+</section>
+{% endblock %}

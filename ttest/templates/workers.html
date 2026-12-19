@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Workers{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Fleet</p>
+    <h1>Workers</h1>
+    <p class="muted">{{ workers|length }} approved machines · {{ online }} online</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-primary" href="{{ url_for('main.worker_guide') }}">Run a worker</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>Machine</th><th>Owner</th><th>Target</th><th>State</th><th>Resources</th><th>Chunks</th><th>Games</th><th>Last seen</th></tr>
+      </thead>
+      <tbody>
+        {% for worker in workers %}
+        <tr>
+          <td><strong>{{ worker.name }}</strong><div class="muted tiny">#{{ worker.id }} · v{{ worker.version or '?' }}</div></td>
+          <td><a href="{{ url_for('main.user_profile', username=worker.owner) }}">{{ worker.owner }}</a></td>
+          <td class="mono">{{ worker.target }}</td>
+          <td>
+            {% if worker.online %}<span class="online-dot" title="online"></span><span>online</span>{% else %}<span class="offline-dot"></span><span class="muted">offline</span>{% endif %}
+          </td>
+          <td class="mono">{{ worker.cpu_count }} cpu / {{ worker.concurrency }} slot{{ '' if worker.concurrency == 1 else 's' }}</td>
+          <td>{{ worker.chunks_done }}</td>
+          <td>{{ worker.games_done }}</td>
+          <td>{{ worker.last_seen|age }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="empty-row">No approved workers yet. Add a machine to start testing.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

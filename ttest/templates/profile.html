@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "_macros.html" import test_table, status_badge with context %}
+{% block title %}{{ profile.username }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="profile-head">
+    <span class="avatar avatar-lg">{{ profile.username[0]|upper }}</span>
+    <div>
+      <p class="eyebrow">Member</p>
+      <h1>{{ profile.username }}</h1>
+      <p class="muted">
+        Joined {{ profile.created_at|dt('date') }}
+        {% if profile.role == 'admin' %} · Administrator{% endif %}
+        {% if profile.status != 'active' %} · {{ status_badge(profile.status) }}{% endif %}
+      </p>
+    </div>
+  </div>
+</div>
+
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head"><h2>Workers</h2><span class="muted small">{{ workers|length }} machines</span></div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Name</th><th>Target</th><th>Status</th><th>Chunks</th><th>Games</th><th>Last seen</th></tr></thead>
+        <tbody>
+          {% for worker in workers %}
+          <tr>
+            <td>{{ worker.name }}</td>
+            <td class="mono">{{ worker.target }}</td>
+            <td>{{ status_badge(worker.status) }}</td>
+            <td>{{ worker.chunks_done }}</td>
+            <td>{{ worker.games_done }}</td>
+            <td>{{ worker.last_seen|age }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty-row">No workers registered.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-head"><h2>Summary</h2></div>
+    <dl class="config-list">
+      <dt>Tests created</dt><dd>{{ tests|length }}</dd>
+      <dt>Approved workers</dt><dd>{{ workers|selectattr('status', 'equalto', 'approved')|list|length }}</dd>
+      <dt>Role</dt><dd>{{ profile.role|title }}</dd>
+      <dt>Status</dt><dd>{{ profile.status|title }}</dd>
+    </dl>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head"><h2>Tests</h2></div>
+  {{ test_table(tests, show_owner=false) }}
+</section>
+{% endblock %}

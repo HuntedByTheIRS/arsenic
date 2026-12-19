@@ -1,0 +1,8 @@
+<nav class="admin-tabs" aria-label="Admin sections">
+  <a href="{{ url_for('admin.dashboard') }}" class="{% if request.endpoint == 'admin.dashboard' %}active{% endif %}">Overview</a>
+  <a href="{{ url_for('admin.users') }}" class="{% if request.endpoint == 'admin.users' %}active{% endif %}">Users</a>
+  <a href="{{ url_for('admin.workers') }}" class="{% if request.endpoint == 'admin.workers' %}active{% endif %}">Workers</a>
+  <a href="{{ url_for('admin.tests') }}" class="{% if request.endpoint == 'admin.tests' %}active{% endif %}">Tests</a>
+  <a href="{{ url_for('admin.builds') }}" class="{% if request.endpoint == 'admin.builds' %}active{% endif %}">Builds</a>
+  <a href="{{ url_for('admin.audit') }}" class="{% if request.endpoint == 'admin.audit' %}active{% endif %}">Audit log</a>
+</nav>

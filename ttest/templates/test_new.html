@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}New test{% endblock %}
+{% block content %}
+<div class="breadcrumb"><a href="{{ url_for('main.index') }}">Tests</a><span>/</span><span>New test</span></div>
+<section class="panel form-panel">
+  <div class="panel-head">
+    <h1>Start a test</h1>
+    <p class="muted">Resolve two refs in the Arsenic repository, build missing artifacts, and queue SPRT chunks for approved workers.</p>
+  </div>
+  <form method="post" action="{{ url_for('main.new_test_submit') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="name">Test name</label>
+      <input id="name" name="name" value="{{ values.name }}" placeholder="Optional; defaults to refs">
+    </div>
+    <div class="field">
+      <label for="base_ref">Base ref</label>
+      <input id="base_ref" name="base_ref" value="{{ values.base_ref }}" required>
+    </div>
+    <div class="field">
+      <label for="candidate_ref">Candidate ref</label>
+      <input id="candidate_ref" name="candidate_ref" value="{{ values.candidate_ref }}" placeholder="branch, tag, SHA, or pull/N/head" required>
+      <p class="hint">Branches are fetched from origin. Use <code>pull/123/head</code> for a pull request.</p>
+    </div>
+    <div class="field">
+      <label for="time_control">Time control</label>
+      <input id="time_control" name="time_control" value="{{ values.time_control }}" placeholder="depth:5, movetime:100, or tc:10+0.1" required>
+    </div>
+    <div class="field">
+      <label for="max_games">Max games</label>
+      <input id="max_games" name="max_games" type="number" min="2" max="100000" value="{{ values.max_games }}" required>
+    </div>
+    <div class="field">
+      <label for="chunk_games">Games per chunk</label>
+      <input id="chunk_games" name="chunk_games" type="number" min="1" max="1000" value="{{ values.chunk_games }}" required>
+    </div>
+    <div class="field">
+      <label for="elo0">SPRT elo0</label>
+      <input id="elo0" name="elo0" type="number" step="0.1" value="{{ values.elo0 }}" required>
+    </div>
+    <div class="field">
+      <label for="elo1">SPRT elo1</label>
+      <input id="elo1" name="elo1" type="number" step="0.1" value="{{ values.elo1 }}" required>
+    </div>
+    <div class="field">
+      <label for="alpha">Alpha</label>
+      <input id="alpha" name="alpha" type="number" step="0.001" min="0.001" max="0.499" value="{{ values.alpha }}" required>
+    </div>
+    <div class="field">
+      <label for="beta">Beta</label>
+      <input id="beta" name="beta" type="number" step="0.001" min="0.001" max="0.499" value="{{ values.beta }}" required>
+    </div>
+    <div class="field field-wide">
+      <label for="options_text">Shared UCI options</label>
+      <textarea id="options_text" name="options_text" rows="3" placeholder="Hash=64&#10;Threads=1">{{ values.options_text }}</textarea>
+      <p class="hint">One <code>Name=Value</code> per line, passed to both engines.</p>
+    </div>
+    <div class="field field-wide">
+      <label for="a_options_text">Candidate-only options</label>
+      <textarea id="a_options_text" name="a_options_text" rows="2">{{ values.a_options_text }}</textarea>
+    </div>
+    <div class="field field-wide">
+      <label for="b_options_text">Baseline-only options</label>
+      <textarea id="b_options_text" name="b_options_text" rows="2">{{ values.b_options_text }}</textarea>
+    </div>
+    <div class="form-actions field-wide">
+      <button type="submit" class="btn btn-primary">Create test</button>
+      <a class="btn" href="{{ url_for('main.index') }}">Back to tests</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

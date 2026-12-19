@@ -1,0 +1,127 @@
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at REAL NOT NULL,
+  approved_at REAL,
+  approved_by TEXT NOT NULL DEFAULT '',
+  last_login_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS worker_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at REAL NOT NULL,
+  last_used_at REAL,
+  revoked_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS workers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  target TEXT NOT NULL,
+  cpu_count INTEGER NOT NULL,
+  concurrency INTEGER NOT NULL,
+  version TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  chunks_done INTEGER NOT NULL DEFAULT 0,
+  games_done INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS builds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  commit_sha TEXT NOT NULL,
+  target TEXT NOT NULL,
+  ref TEXT NOT NULL DEFAULT '',
+  filename TEXT NOT NULL DEFAULT '',
+  rel_path TEXT NOT NULL DEFAULT '',
+  sha256 TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'queued',
+  error TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  built_by TEXT NOT NULL DEFAULT 'server',
+  UNIQUE(commit_sha, target)
+);
+
+CREATE TABLE IF NOT EXISTS tests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  base_sha TEXT NOT NULL,
+  candidate_sha TEXT NOT NULL,
+  base_ref TEXT NOT NULL DEFAULT '',
+  candidate_ref TEXT NOT NULL DEFAULT '',
+  pull_request INTEGER,
+  pr_url TEXT NOT NULL DEFAULT '',
+  pr_title TEXT NOT NULL DEFAULT '',
+  pr_author TEXT NOT NULL DEFAULT '',
+  config_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  finish_reason TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  games INTEGER NOT NULL DEFAULT 0,
+  wins INTEGER NOT NULL DEFAULT 0,
+  draws INTEGER NOT NULL DEFAULT 0,
+  losses INTEGER NOT NULL DEFAULT 0,
+  llr REAL NOT NULL DEFAULT 0.0,
+  last_activity REAL NOT NULL,
+  promotion_attempted INTEGER NOT NULL DEFAULT 0,
+  promoted_at REAL,
+  promotion_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  games INTEGER NOT NULL,
+  seed INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'available',
+  worker_id INTEGER,
+  lease_expires REAL,
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  candidate_wins INTEGER NOT NULL DEFAULT 0,
+  draws INTEGER NOT NULL DEFAULT 0,
+  baseline_wins INTEGER NOT NULL DEFAULT 0,
+  pgn_path TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(test_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at REAL NOT NULL,
+  user_id INTEGER,
+  username TEXT NOT NULL DEFAULT 'system',
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_test_status ON chunks(test_id, status);
+CREATE INDEX IF NOT EXISTS idx_tests_status ON tests(status);
+CREATE INDEX IF NOT EXISTS idx_tests_user ON tests(user_id);
+CREATE INDEX IF NOT EXISTS idx_builds_commit_target ON builds(commit_sha, target);
+CREATE INDEX IF NOT EXISTS idx_workers_user ON workers(user_id);
+CREATE INDEX IF NOT EXISTS idx_worker_tokens_user ON worker_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);

@@ -1,0 +1,95 @@
+{% macro status_badge(status) -%}
+<span class="status status-{{ status|lower|replace('_', '-') }}">{{ status|replace('_', ' ')|title }}</span>
+{%- endmacro %}
+
+{% macro sprt_bar(test) -%}
+{% set state = test.sprt_state %}
+{% set span = (state.upper - state.lower) or 1 %}
+{% set pct = ((state.llr - state.lower) / span * 100) %}
+{% set pct = 0 if pct < 0 else (100 if pct > 100 else pct) %}
+<div class="sprt-bar" title="LLR {{ '%+.3f'|format(state.llr) }} (bounds {{ '%.3f'|format(state.lower) }} to {{ '%.3f'|format(state.upper) }})">
+  <span class="sprt-lower" title="accept H0"></span>
+  <span class="sprt-upper" title="accept H1"></span>
+  <span class="sprt-marker" style="left: {{ '%.1f'|format(pct) }}%"></span>
+</div>
+{%- endmacro %}
+
+{% macro csrf_field() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+{%- endmacro %}
+
+{% macro test_table(tests, admin=false, show_owner=true, empty_text='No tests match this filter.') -%}
+<div class="table-wrap">
+<table class="data-table tests-table">
+  <thead>
+    <tr>
+      <th>Test</th>
+      {% if show_owner %}<th>Owner</th>{% endif %}
+      <th>Status</th>
+      <th>Progress</th>
+      <th>Score</th>
+      <th>LLR / SPRT</th>
+      <th>Control</th>
+      {% if admin %}<th>Actions</th>{% endif %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for test in tests %}
+    <tr>
+      <td class="test-cell">
+        <a class="test-title" href="{{ url_for('main.test_detail', test_id=test.id) }}">#{{ test.id }} {{ test.name }}</a>
+        <div class="test-meta">
+          <span class="mono" title="{{ test.candidate_sha }}">{{ test.candidate_sha|short }}</span>
+          <span class="vs">vs</span>
+          <span class="mono" title="{{ test.base_sha }}">{{ test.base_sha|short }}</span>
+          {% if test.pull_request %}
+          <a class="pr-link" href="{{ test.pr_url or '#' }}" target="_blank" rel="noopener">PR #{{ test.pull_request }}</a>
+          {% endif %}
+        </div>
+      </td>
+      {% if show_owner %}
+      <td>
+        {% if test.owner %}
+        <a href="{{ url_for('main.user_profile', username=test.owner) }}">{{ test.owner }}</a>
+        {% else %}
+        <span class="muted">system</span>
+        {% endif %}
+      </td>
+      {% endif %}
+      <td>{{ status_badge(test.status) }}</td>
+      <td class="progress-cell">
+        <div class="progress-info"><span>{{ test.games }} / {{ test.config.max_games }} games</span><span>{{ '%.0f'|format(test.progress_percent) }}%</span></div>
+        <div class="progress"><span style="width: {{ '%.1f'|format(test.progress_percent) }}%"></span></div>
+        <div class="wdl">W {{ test.wins }} · D {{ test.draws }} · L {{ test.losses }}</div>
+      </td>
+      <td class="score-cell">
+        <strong>{{ '%.1f'|format(test.sprt_state.score_pct) }}%</strong>
+        {% if test.sprt_state.elo is not none %}
+        <div class="muted">{{ '%+.1f'|format(test.sprt_state.elo) }} Elo</div>
+        {% endif %}
+      </td>
+      <td class="llr-cell">
+        <span class="mono llr-value">{{ '%+.2f'|format(test.sprt_state.llr) }}</span>
+        {{ sprt_bar(test) }}
+        <div class="muted tiny">SPRT {{ '%.1f'|format(test.sprt_state.elo0) }} → {{ '%.1f'|format(test.sprt_state.elo1) }} Elo</div>
+      </td>
+      <td class="mono small">{{ test.config.control|control }}</td>
+      {% if admin %}
+      <td class="actions-cell">
+        {% if test.status not in ('passed', 'failed', 'inconclusive', 'cancelled', 'error') %}
+        <form method="post" action="{{ url_for('admin.cancel_test', test_id=test.id) }}" class="inline-form" data-confirm="Cancel test #{{ test.id }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="next" value="{{ url_for('admin.tests') }}">
+          <button type="submit" class="btn btn-danger btn-sm">Cancel</button>
+        </form>
+        {% endif %}
+      </td>
+      {% endif %}
+    </tr>
+    {% else %}
+    <tr><td colspan="{{ 8 if show_owner else 7 }}" class="empty-row">{{ empty_text }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro %}

@@ -1,0 +1,203 @@
+"""Administrator panel routes."""
+
+from __future__ import annotations
+
+from flask import (
+    Blueprint, abort, current_app, flash, g, redirect, render_template, request,
+    url_for,
+)
+
+from ..auth import admin_required
+from ..service import ServiceError
+from ..utils import now_ts
+from ..validation import ValidationError, validate_commit_sha, validate_filename, validate_target
+
+bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+
+def service():
+    return current_app.extensions["ttest"]
+
+
+def client_ip() -> str:
+    svc = service()
+    if svc.config.trust_proxy:
+        header = request.headers.get("CF-Connecting-IP", "").strip()
+        if header and len(header) <= 64:
+            return header
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if forwarded and len(forwarded) <= 64:
+            return forwarded
+    return request.remote_addr or ""
+
+
+@bp.get("")
+@admin_required
+def dashboard():
+    svc = service()
+    return render_template(
+        "admin/dashboard.html",
+        counts=svc.db.counts(),
+        worker_counts=svc.db.worker_counts(),
+        recent_tests=svc.list_tests_view(limit=8),
+        pending_users=[u for u in svc.db.list_users() if u["status"] == "pending"][:8],
+        pending_workers=[w for w in svc.list_workers_view(include_pending=True) if w["status"] == "pending"][:8],
+        audit=svc.db.list_audit(10),
+        auto_targets=svc.auto_targets,
+    )
+
+
+@bp.get("/users")
+@admin_required
+def users():
+    svc = service()
+    return render_template("admin/users.html", users=svc.db.list_users())
+
+
+@bp.post("/users/<int:user_id>/<action>")
+@admin_required
+def user_action(user_id: int, action: str):
+    svc = service()
+    target = svc.db.user_by_id(user_id)
+    if target is None:
+        abort(404)
+    ip = client_ip()
+    try:
+        if action == "approve":
+            svc.set_user_status(user_id, "active", g.user, ip)
+            flash(f"{target['username']} approved.", "success")
+        elif action == "disable":
+            if user_id == g.user["id"]:
+                flash("You cannot disable your own account.", "error")
+            else:
+                svc.set_user_status(user_id, "disabled", g.user, ip)
+                flash(f"{target['username']} disabled.", "success")
+        elif action == "enable":
+            svc.set_user_status(user_id, "active", g.user, ip)
+            flash(f"{target['username']} enabled.", "success")
+        elif action == "promote":
+            svc.set_user_role(user_id, "admin", g.user, ip)
+            flash(f"{target['username']} is now an administrator.", "success")
+        elif action == "demote":
+            if user_id == g.user["id"]:
+                flash("You cannot remove your own administrator role.", "error")
+            else:
+                svc.set_user_role(user_id, "user", g.user, ip)
+                flash(f"{target['username']} is now a regular user.", "success")
+        else:
+            abort(404)
+    except ServiceError as error:
+        flash(error.message, "error")
+    return redirect(request.form.get("next") or url_for("admin.users"))
+
+
+@bp.get("/workers")
+@admin_required
+def workers():
+    svc = service()
+    return render_template("admin/workers.html", workers=svc.list_workers_view(include_pending=True))
+
+
+@bp.post("/workers/<int:worker_id>/<action>")
+@admin_required
+def worker_action(worker_id: int, action: str):
+    svc = service()
+    worker = svc.db.worker_by_id(worker_id)
+    if worker is None:
+        abort(404)
+    statuses = {"approve": "approved", "disable": "disabled", "enable": "approved"}
+    if action not in statuses:
+        abort(404)
+    svc.db.set_worker_status(worker_id, statuses[action])
+    svc.audit(
+        g.user["username"], f"worker.{action}",
+        f"worker #{worker_id} {worker['name']} ({worker['target']}) -> {statuses[action]}",
+        client_ip(), int(g.user["id"]),
+    )
+    flash(f"Worker {worker['name']} set to {statuses[action]}.", "success")
+    return redirect(request.form.get("next") or url_for("admin.workers"))
+
+
+@bp.get("/tests")
+@admin_required
+def tests():
+    svc = service()
+    return render_template("admin/tests.html", tests=svc.list_tests_view(limit=200))
+
+
+@bp.post("/tests/<int:test_id>/cancel")
+@admin_required
+def cancel_test(test_id: int):
+    svc = service()
+    reason = " ".join(request.form.get("reason", "").split())[:200] or "cancelled by admin"
+    try:
+        svc.cancel_test(
+            test_id, reason, actor_user=g.user, actor=g.user["username"],
+            ip=client_ip(),
+        )
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(f"Test #{test_id} cancelled.", "success")
+    return redirect(request.form.get("next") or url_for("admin.tests"))
+
+
+@bp.get("/builds")
+@admin_required
+def builds():
+    svc = service()
+    return render_template("admin/builds.html", builds=svc.db.list_builds(200))
+
+
+@bp.post("/builds/<int:build_id>/retry")
+@admin_required
+def retry_build(build_id: int):
+    svc = service()
+    try:
+        svc.retry_build(build_id, g.user, client_ip())
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(f"Build #{build_id} queued again.", "success")
+    return redirect(url_for("admin.builds"))
+
+
+@bp.post("/builds/upload")
+@admin_required
+def upload_build():
+    svc = service()
+    try:
+        commit = validate_commit_sha(request.form.get("commit_sha", ""))
+        target = validate_target(request.form.get("target", ""))
+        artifact = request.files.get("artifact")
+        if artifact is None or not artifact.filename:
+            raise ValidationError("choose an engine artifact to upload")
+        filename = validate_filename(
+            request.form.get("filename", "").strip() or artifact.filename
+        )
+        data = artifact.read(svc.config.build_upload_limit + 1)
+        if len(data) > svc.config.build_upload_limit:
+            raise ValidationError("artifact exceeds the upload limit")
+        if not data:
+            raise ValidationError("artifact is empty")
+        result = svc.store_uploaded_build(
+            commit, target, filename, data, g.user["username"], int(g.user["id"]),
+            client_ip(),
+        )
+    except (ValidationError, ServiceError) as error:
+        message = getattr(error, "message", str(error))
+        flash(message, "error")
+    else:
+        flash(
+            f"Uploaded build #{result['id']} for {commit[:12]} ({target}), "
+            f"{result['size']} bytes.",
+            "success",
+        )
+    return redirect(url_for("admin.builds"))
+
+
+@bp.get("/audit")
+@admin_required
+def audit():
+    svc = service()
+    return render_template("admin/audit.html", entries=svc.db.list_audit(300))

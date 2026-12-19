@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin · Workers{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Workers</h1>
+    <p class="muted">Approve new machines, disable stale ones, and inspect fleet activity.</p>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="panel">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>Machine</th><th>Owner</th><th>Target</th><th>Status</th><th>Online</th><th>Resources</th><th>Chunks</th><th>Games</th><th>Last seen</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for worker in workers %}
+        <tr>
+          <td><strong>{{ worker.name }}</strong><div class="muted tiny">#{{ worker.id }} · v{{ worker.version or '?' }} · {{ worker.created_at|dt('date') }}</div></td>
+          <td><a href="{{ url_for('main.user_profile', username=worker.owner) }}">{{ worker.owner }}</a></td>
+          <td class="mono">{{ worker.target }}</td>
+          <td>{{ status_badge(worker.status) }}</td>
+          <td>
+            {% if worker.online %}<span class="online-dot"></span><span>online</span>{% else %}<span class="offline-dot"></span><span class="muted">offline</span>{% endif %}
+          </td>
+          <td class="mono">{{ worker.cpu_count }} cpu / {{ worker.concurrency }} slots</td>
+          <td>{{ worker.chunks_done }}</td>
+          <td>{{ worker.games_done }}</td>
+          <td>{{ worker.last_seen|age }}</td>
+          <td class="actions-cell">
+            {% if worker.status == 'pending' %}
+            <form method="post" action="{{ url_for('admin.worker_action', worker_id=worker.id, action='approve') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+            </form>
+            {% endif %}
+            {% if worker.status != 'disabled' %}
+            <form method="post" action="{{ url_for('admin.worker_action', worker_id=worker.id, action='disable') }}" class="inline-form" data-confirm="Disable worker {{ worker.name }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Disable</button>
+            </form>
+            {% else %}
+            <form method="post" action="{{ url_for('admin.worker_action', worker_id=worker.id, action='enable') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Enable</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="10" class="empty-row">No workers registered yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

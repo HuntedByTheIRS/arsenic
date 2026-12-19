@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Trioxide Test{% endblock %} · Trioxide Test</title>
+  {% block head %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <link rel="icon" href="{{ url_for('static', filename='arsenic-logo.png') }}">
+</head>
+<body class="{% block body_class %}{% endblock %}">
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="{{ url_for('main.index') }}">
+      <img class="brand-logo" src="{{ url_for('static', filename='arsenic-logo.png') }}" alt="">
+      <span class="brand-text">Trioxide Test<span class="brand-sub">for Arsenic</span></span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="{{ url_for('main.index') }}" class="{% if request.endpoint == 'main.index' %}active{% endif %}">Tests</a>
+      <a href="{{ url_for('main.workers') }}" class="{% if request.endpoint == 'main.workers' %}active{% endif %}">Workers</a>
+      <a href="{{ url_for('main.worker_guide') }}" class="{% if request.endpoint == 'main.worker_guide' %}active{% endif %}">Run a worker</a>
+      {% if current_user %}
+      <a href="{{ url_for('main.new_test') }}" class="{% if request.endpoint in ('main.new_test', 'main.new_test_submit') %}active{% endif %}">New test</a>
+      {% endif %}
+      {% if current_user and current_user.role == 'admin' %}
+      <a href="{{ url_for('admin.dashboard') }}" class="{% if request.endpoint and request.endpoint.startswith('admin.') %}active{% endif %}">Admin</a>
+      {% endif %}
+    </nav>
+    <div class="account-nav">
+      {% if current_user %}
+      <a class="account-link" href="{{ url_for('account.account') }}">
+        <span class="avatar">{{ current_user.username[0]|upper }}</span>
+        <span>{{ current_user.username }}</span>
+      </a>
+      <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn btn-ghost btn-sm">Sign out</button>
+      </form>
+      {% else %}
+      <a href="{{ url_for('auth.login') }}" class="btn btn-ghost btn-sm">Sign in</a>
+      <a href="{{ url_for('auth.register') }}" class="btn btn-primary btn-sm">Register</a>
+      {% endif %}
+    </div>
+  </div>
+</header>
+<main class="page">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="flashes" aria-live="polite">
+      {% for category, message in messages %}
+      <div class="flash flash-{{ category }}">
+        <span>{{ message }}</span>
+        <button type="button" class="flash-close" aria-label="Dismiss" onclick="this.parentElement.remove()">×</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+<footer class="site-footer">
+  <span>Trioxide Test v{{ version }} · Arsenic distributed testing</span>
+  <span class="footer-links">
+    <a href="{{ url_for('main.healthz') }}">Health</a>
+    <a href="{{ config.public_url }}">Public URL</a>
+  </span>
+</footer>
+<script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

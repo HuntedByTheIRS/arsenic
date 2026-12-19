@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import test_table with context %}
+{% block title %}Tests{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="hero-copy">
+    <p class="eyebrow">Arsenic distributed testing</p>
+    <h1>Stronger moves, measured on every machine you own.</h1>
+    <p class="lede">Run SPRT matches for Arsenic branches and pull requests across your fleet. Every worker pulls signed builds, plays leased game chunks, and reports results into one shared ladder.</p>
+  </div>
+  <div class="hero-actions">
+    {% if current_user %}
+    <a class="btn btn-primary" href="{{ url_for('main.new_test') }}">Start a test</a>
+    <a class="btn" href="{{ url_for('main.worker_guide') }}">Add a worker</a>
+    {% else %}
+    <a class="btn btn-primary" href="{{ url_for('auth.register') }}">Create an account</a>
+    <a class="btn" href="{{ url_for('auth.login') }}">Sign in</a>
+    {% endif %}
+  </div>
+</section>
+
+<section class="stat-grid" aria-label="Server summary">
+  <div class="stat-card">
+    <div class="stat-label">Active tests</div>
+    <div class="stat-value">{{ counts.active_tests }}</div>
+    <div class="stat-note">{{ counts.tests }} total</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Approved workers</div>
+    <div class="stat-value">{{ counts.approved_workers }}</div>
+    <div class="stat-note">{{ counts.pending_workers }} awaiting approval</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Games played</div>
+    <div class="stat-value">{{ '{:,}'.format(counts.games) }}</div>
+    <div class="stat-note">across all tests</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Builds tracked</div>
+    <div class="stat-value">{{ counts.builds }}</div>
+    <div class="stat-note">queued and cached artifacts</div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Tests</h2>
+    <div class="tabs" role="tablist">
+      <a class="tab {% if active_filter == 'all' %}active{% endif %}" href="{{ url_for('main.index', filter='all') }}">All</a>
+      <a class="tab {% if active_filter == 'active' %}active{% endif %}" href="{{ url_for('main.index', filter='active') }}">Active</a>
+      <a class="tab {% if active_filter == 'finished' %}active{% endif %}" href="{{ url_for('main.index', filter='finished') }}">Finished</a>
+    </div>
+  </div>
+  {{ test_table(tests) }}
+</section>
+{% endblock %}
