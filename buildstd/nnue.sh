@@ -24,6 +24,19 @@ prepare_nnue() {
   local expected
   local actual
   local url="${NNUE_URL:-$nnue_default_url}"
+  local -a missing=()
+  if ! command -v python3 >/dev/null 2>&1; then
+    missing+=("python3")
+  fi
+  if [[ -z "${NNUE_FILE:-}" ]] &&
+     ! command -v curl >/dev/null 2>&1 &&
+     ! command -v wget >/dev/null 2>&1; then
+    missing+=("curl or wget")
+  fi
+  if (( ${#missing[@]} > 0 )); then
+    echo "error: preparing the embedded NNUE network needs: ${missing[*]}. Install the missing tools or pass NNUE_FILE=/path/to/net.nnue (still needs python3)." >&2
+    exit 1
+  fi
   mkdir -p "$cache_dir"
 
   if [[ -n "${NNUE_FILE:-}" ]]; then

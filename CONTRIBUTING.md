@@ -10,7 +10,7 @@ Both engines pass their own values into libtrioxide and use the results.
 
 ## Getting started
 
-Requirements: bash, Ninja, and a C++23 compiler (g++ or clang++). CMake is not used.
+Requirements: bash, Ninja, a C++23 compiler (g++ or clang++), python3, and curl or wget to download and embed the official NNUE network unless `NNUE_FILE` is set. CMake is not used.
 
 ```bash
 ./build.sh                # debug build (default)

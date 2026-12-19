@@ -273,11 +273,14 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 
 ## NNUE trainer
 
-`tools/nnue/arsenic_nnue.py` is the single offline tool to train, inspect, and submit quantized 768-input networks from FEN and result lines. It exports a `.nnue` file and JSON manifest for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient shards instead. Validation prints float and quantized loss plus int16 saturation counts.
+`tools/nnue/arsenic_nnue.py` is the single offline tool for self-play generation, training, inspection, and submission of quantized 768-input networks. It exports a `.nnue` file and JSON manifest for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient work instead. Validation prints float and quantized loss plus int16 saturation counts. Install its dependencies from `tools/nnue/requirements.txt`.
 
 ```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
+  --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
+  --games 20 --depth 4 --max-plies 100 --positions-per-game 24
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
-  --input positions.txt --out build/nnue/arsenic.nnue \
+  --input build/nnue/selfplay.txt --out build/nnue/arsenic.nnue \
   --hidden 256 --epochs 20 --cpu-fraction 0.05
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/arsenic.nnue
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
@@ -285,11 +288,11 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
   --key YOUR_WORKER_KEY
 ```
 
-The input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+Self-play options, the input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 
-Distributed shard training is paused. Contributors train offline with `tools/nnue/arsenic_nnue.py` and submit finished networks to `POST /api/nnue/submit` with an account worker key. Pending networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Administrators review pending networks at `/admin/nnue`, download them for testing, and mark them accepted or rejected. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
+Distributed shard training is disabled by default (`TTEST_NNUE_DISTRIBUTED=1` re-enables it). Contributors generate self-play data and train offline with `tools/nnue/arsenic_nnue.py`, then submit finished networks to `POST /api/nnue/submit` with an account worker key. Pending networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Administrators review pending networks at `/admin/nnue`, download them for testing, mark them accepted or rejected, and promote accepted networks to official releases. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
 
 ## Smoke tests
 
