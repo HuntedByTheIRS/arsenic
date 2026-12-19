@@ -46,7 +46,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
-- Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized 768-input network format, feature extraction, and inference live in libtrioxide; `tools/nnue/arsenic_nnue.py` is the single offline trainer and submission tool, which trains on GPU and CPU together and can submit networks to Trioxide Test for review. Published networks are served from `files.spectoria.dev/arsenic-nnue`; distributed shard training is paused.
+- Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized 768-input network format, feature extraction, and inference live in libtrioxide; `tools/nnue/arsenic_nnue.py` is the single offline trainer and submission tool, which trains on GPU and CPU together and can submit networks to Trioxide Test for review. Official networks are served from `files.spectoria.dev/arsenic-nnue`; the build downloads the pinned official `arsenic.nnue`, verifies its SHA-256, and compiles it into Arsenic as the default evaluation. Distributed shard training is paused.
 - Trioxide Test in `ttest/`: a Flask web application with Jinja templates, account registration and admin approval, per-user worker keys, worker approval, an admin panel, SQLite storage, SPRT, lease-based chunk scheduling, commit builds, checksummed artifact downloads, GitHub PR webhooks and automatic promotion, an admin CLI, and a cross-platform Python worker.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
@@ -96,7 +96,7 @@ Options advertised by both engines:
 
 Ratsbane also advertises the experimental spin options documented in [engines/ratsbane/README.md](engines/ratsbane/README.md). They cover the six evaluation scale knobs, plan guidance, the tuned profile selector, and the runtime search policy fields, and are intended for experiments and SPSA tuning, not for tournament defaults.
 
-Arsenic also advertises `EvalFile` (string, default `<empty>`). Setting it to a `.nnue` file produced by `tools/nnue/arsenic_nnue.py` switches Arsenic to NNUE evaluation; setting it to `<empty>` restores the handcrafted evaluation. See [tools/nnue/README.md](tools/nnue/README.md).
+Arsenic also advertises `EvalFile` (string, default `<embedded>`). Arsenic starts with the official NNUE network compiled into the binary; `<embedded>` reloads that network, `<empty>` restores the handcrafted evaluation, and any other value loads a `.nnue` file produced by `tools/nnue/arsenic_nnue.py`. See [tools/nnue/README.md](tools/nnue/README.md).
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 
@@ -108,7 +108,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 
 ## Build
 
-`build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default mode.
+`build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default mode. Real builds download the official NNUE network into `build/nnue/arsenic.nnue`, verify its pinned SHA-256, generate `build/nnue/embedded_network.cpp`, and link the bytes into Arsenic. The download uses `curl` or `wget`, and source generation uses `python3`; set `NNUE_FILE` to use a local network file instead, optionally with `NNUE_SHA256`, or `NNUE_URL` and `NNUE_SHA256` for another URL. `./build.sh --check` skips the network download.
 
 ```bash
 ./build.sh                # debug build of everything

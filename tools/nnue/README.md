@@ -54,8 +54,10 @@ TROXNNUE v1 is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fi
 
 ## Using the network
 
+Arsenic binaries include the official network compiled into the executable. The build downloads `https://files.spectoria.dev/arsenic-nnue/arsenic.nnue`, checks its pinned SHA-256, and embeds it, so no external file is required at runtime. The default `EvalFile` value is `<embedded>`. Set a different value to test a local network:
+
 ```text
-setoption name EvalFile value build/nnue/arsenic.nnue
+setoption name EvalFile value build/nnue/my-net.nnue
 ```
 
-Setting `EvalFile` to `<empty>` returns Arsenic to its handcrafted evaluation.
+Setting `EvalFile` to `<embedded>` reloads the compiled network, and `<empty>` returns Arsenic to its handcrafted evaluation. To build with a local network instead of downloading, pass `NNUE_FILE=/path/to/net.nnue` to `./build.sh`.
