@@ -21,6 +21,61 @@ void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept
   value.endgame = value.endgame * numerator / denominator;
 }
 
+constexpr trioxide::evaluation::PieceSquareTable kPawnEgView = {
+    0, 0, 0, 0, 0, 0, 0, 0,
+    120, 120, 120, 120, 120, 120, 120, 120,
+    60, 60, 60, 60, 60, 60, 60, 60,
+    30, 30, 35, 40, 40, 35, 30, 30,
+    15, 15, 20, 25, 25, 20, 15, 15,
+    8, 8, 10, 15, 15, 10, 8, 8,
+    5, 5, 5, 5, 5, 5, 5, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+constexpr trioxide::evaluation::PieceSquareTable kKnightEgView = {
+    -40, -30, -20, -20, -20, -20, -30, -40,
+    -30, -15, 0, 0, 0, 0, -15, -30,
+    -20, 0, 15, 20, 20, 15, 0, -20,
+    -20, 5, 20, 28, 28, 20, 5, -20,
+    -20, 5, 20, 28, 28, 20, 5, -20,
+    -20, 0, 15, 20, 20, 15, 0, -20,
+    -30, -15, 0, 0, 0, 0, -15, -30,
+    -40, -30, -20, -20, -20, -20, -30, -40,
+};
+
+constexpr trioxide::evaluation::PieceSquareTable kBishopEgView = {
+    -15, -10, -10, -10, -10, -10, -10, -15,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 10, 12, 12, 10, 0, -10,
+    -10, 5, 12, 15, 15, 12, 5, -10,
+    -10, 5, 12, 15, 15, 12, 5, -10,
+    -10, 0, 10, 12, 12, 10, 0, -10,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -15, -10, -10, -10, -10, -10, -10, -15,
+};
+
+constexpr trioxide::evaluation::PieceSquareTable kRookEgView = {
+    5, 5, 5, 5, 5, 5, 5, 5,
+    10, 10, 10, 10, 10, 10, 10, 10,
+    5, 5, 5, 5, 5, 5, 5, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 5, 5, 0, 0, 0,
+};
+
+constexpr trioxide::evaluation::PieceSquareTable kQueenEgView = {
+    -10, -5, -5, 0, 0, -5, -5, -10,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 5, 5, 5, 5, 0, -5,
+    0, 0, 5, 10, 10, 5, 0, 0,
+    0, 0, 5, 10, 10, 5, 0, 0,
+    -5, 0, 5, 5, 5, 5, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -10, -5, -5, 0, 0, -5, -5, -10,
+};
+
 void scale_percent(TaperedValue& value, int percent) noexcept {
   value.middlegame = value.middlegame * percent / 100;
   value.endgame = value.endgame * percent / 100;
@@ -35,6 +90,9 @@ struct ExperimentSettings {
   int tempo_bonus = 14;
   int overload_penalty = 0;
   int eval_profile = 0;
+  int king_count_scale = 0;
+  int king_escape_scale = 0;
+  int tapered_pst = 0;
 };
 
 ExperimentSettings settings;
@@ -127,6 +185,29 @@ Parameters build_parameters(const ExperimentSettings& current) noexcept {
   parameters.overloaded_defender_penalty = {
       static_cast<Score>(current.overload_penalty),
       static_cast<Score>(current.overload_penalty)};
+  static constexpr Score kCountMg[9] = {0, 0, 3, 8, 16, 28, 44, 64, 88};
+  static constexpr Score kCountEg[9] = {0, 0, 1, 2, 4, 6, 9, 12, 16};
+  for (int count = 0; count < 9; ++count) {
+    parameters.king_attacker_count_penalty[count] = {
+        static_cast<Score>(kCountMg[count] * current.king_count_scale / 100),
+        static_cast<Score>(kCountEg[count] * current.king_count_scale / 100)};
+  }
+  parameters.king_escape_bonus = {
+      static_cast<Score>(4 * current.king_escape_scale / 100),
+      static_cast<Score>(2 * current.king_escape_scale / 100)};
+  parameters.piece_square_endgame_weight = current.tapered_pst != 0 ? 1 : 0;
+  if (current.tapered_pst != 0) {
+    const trioxide::evaluation::PieceSquareTable* eg_tables[5] = {
+        &kPawnEgView, &kKnightEgView, &kBishopEgView, &kRookEgView,
+        &kQueenEgView};
+    for (int piece = 0; piece < 5; ++piece) {
+      parameters.piece_square_endgame[piece] =
+          trioxide::evaluation::make_table_from_view(*eg_tables[piece]);
+      for (auto& value : parameters.piece_square_endgame[piece]) {
+        value = value * 5 / 4;
+      }
+    }
+  }
   return parameters;
 }
 
@@ -160,15 +241,23 @@ void set_experiment_option(std::string_view name, int value) {
     settings.overload_penalty = value;
   } else if (lowered == "eval profile") {
     settings.eval_profile = value != 0 ? 1 : 0;
+  } else if (lowered == "king count scale") {
+    settings.king_count_scale = value;
+  } else if (lowered == "king escape scale") {
+    settings.king_escape_scale = value;
+  } else if (lowered == "tapered pst") {
+    settings.tapered_pst = value != 0 ? 1 : 0;
   } else {
     return;
   }
   active_parameters = build_parameters(settings);
+  trioxide::evaluation::clear_caches();
 }
 
 void reset_experiments() noexcept {
   settings = ExperimentSettings{};
   active_parameters = build_parameters(settings);
+  trioxide::evaluation::clear_caches();
 }
 
 }  // namespace ratsbane::eval

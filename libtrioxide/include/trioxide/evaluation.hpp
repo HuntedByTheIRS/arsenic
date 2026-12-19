@@ -26,6 +26,11 @@ struct Parameters {
   types::Score king_endgame_weight{};
   PieceSquareTable king_endgame{};
 
+  // Optional endgame tables for non-king pieces. When the weight is nonzero
+  // they blend with piece_square by the same phase as other tapered terms.
+  types::Score piece_square_endgame_weight{};
+  std::array<PieceSquareTable, 6> piece_square_endgame{};
+
   types::Score tempo_bonus{};
 
   TaperedValue bishop_pair_bonus{};
@@ -50,6 +55,10 @@ struct Parameters {
 
   // Extra penalty per attacker beyond the first that reaches the king zone.
   TaperedValue king_attack_stack_bonus{};
+  // Extra penalty indexed by total attackers in the king zone (0 to 8).
+  std::array<TaperedValue, 9> king_attacker_count_penalty{};
+  // Bonus per adjacent king square that is empty and not attacked by the enemy.
+  TaperedValue king_escape_bonus{};
 
   // Penalty per missing safe move below trapped_mobility_threshold for a
   // non-pawn piece, indexed by piece type. Safe moves are destinations not
@@ -152,5 +161,8 @@ types::Score evaluate(const position::Position& position) noexcept;
 types::Score evaluate_skeleton(const position::Position& position,
                                const Parameters& parameters) noexcept;
 types::Score evaluate_skeleton(const position::Position& position) noexcept;
+
+// Clears per-thread evaluation caches. Call after changing Parameters.
+void clear_caches() noexcept;
 
 }  // namespace trioxide::evaluation
