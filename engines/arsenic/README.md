@@ -17,6 +17,8 @@ The engine speaks UCI through libtrioxide and searches with principal variation 
 
 Search runs on a worker thread, so a GUI or match runner can send `stop` and `isready` while the engine is thinking and use `go infinite` for analysis. Search info reports depth, seldepth, score, nodes, nps, hashfull, and the principal variation, and the engine supports pondering through `go ponder`, `ponderhit`, and a `ponder` reply in `bestmove`.
 
+The `EvalFile` string option loads a quantized NNUE network produced by `tools/nnue/train.py`; when loaded, `evaluate` uses the network instead of the handcrafted terms. `<empty>` clears it again. Changing the option stops any active search first.
+
 ## Build and run
 
 From the repository root:

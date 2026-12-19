@@ -2,6 +2,15 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## Unreleased (0.4.1)
+
+### Added
+
+- Quantized TROXNNUE v1 network format, side-to-move feature extraction, incremental accumulator updates, checksummed load and save, and inference in libtrioxide (`ac9392b`).
+- UCI string options on `EngineInfo` and `setoption` handling for engines that need path or text options (`62d1926`).
+- Arsenic `EvalFile` option that loads a `.nnue` network for evaluation and returns to the handcrafted evaluation when cleared (`0e0638c`).
+- `tools/nnue/train.py` trainer that reads FEN and result lines, trains on the GPU while a CPU thread prepares the next feature batch, supports an optional CPU gradient shard through `--cpu-fraction`, and exports the quantized network (`7a48445`).
+
 ## 0.4.1
 
 Roadmap mini-goal 0.4.1: endgame knowledge, evaluation caching, opening book depth, and Lichess deployment fixes.

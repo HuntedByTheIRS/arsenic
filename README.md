@@ -46,6 +46,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
+- Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized 768-input network format, feature extraction, and inference live in libtrioxide, and `tools/nnue/train.py` trains networks with GPU updates and CPU batch prefetch, plus an optional split CPU gradient shard.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
@@ -93,6 +94,8 @@ Options advertised by both engines:
 | `TablebaseTimeout` | spin | 1200                      | Per-request timeout in milliseconds, 100 to 10000            |
 
 Ratsbane also advertises the experimental spin options documented in [engines/ratsbane/README.md](engines/ratsbane/README.md). They cover the six evaluation scale knobs, plan guidance, the tuned profile selector, and the runtime search policy fields, and are intended for experiments and SPSA tuning, not for tournament defaults.
+
+Arsenic also advertises `EvalFile` (string, default `<empty>`). Setting it to a `.nnue` file produced by `tools/nnue/train.py` switches Arsenic to NNUE evaluation; setting it to `<empty>` restores the handcrafted evaluation. See [tools/nnue/README.md](tools/nnue/README.md).
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 
@@ -161,6 +164,7 @@ libtrioxide/             shared core library
   attack/ book/          attack tables, Polyglot opening book
   evaluation/            tapered evaluation
   fen/ movegen/ perft/   FEN, move generation, perft verification
+  nnue/                  quantized NNUE network format and inference
   tablebase/             Lichess endgame tablebase probing
   position/ search/ tt/  board state, search, transposition table
   time/ uci/ util/       clock allocation, UCI protocol, helpers
@@ -168,7 +172,7 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
-tools/                   match harness, benchmarks, tactics, Lichess launcher
+tools/                   match harness, benchmarks, tactics, NNUE trainer, Lichess launcher
 .github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions
 ROADMAP.md               milestones and current progress
@@ -180,7 +184,7 @@ ROADMAP.md               milestones and current progress
 - [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 and 0.3 targets and the current 0.4 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
-- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, and Lichess bot usage.
+- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE trainer, and Lichess bot usage.
 
 ## License
 

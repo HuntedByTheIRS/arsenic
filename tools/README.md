@@ -259,6 +259,16 @@ python tools/search_prophet/collect.py --pgn games.pgn --engine build/arsenic/ar
 python tools/search_prophet/train.py --input prophet.jsonl --out prophet.json
 ```
 
+## NNUE trainer
+
+`tools/nnue/train.py` trains a quantized 768-input network from FEN and result lines and exports a `.nnue` file for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient shards instead. Validation prints float and quantized loss plus int16 saturation counts.
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/train.py --input positions.txt --out build/nnue/arsenic.nnue
+```
+
+The input format, quantization constants, file layout, measured speeds, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,

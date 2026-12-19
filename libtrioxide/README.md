@@ -21,11 +21,12 @@ Current headers:
 - `include/trioxide/movegen.hpp`: `generate_pseudo_legal`, check and pin aware `generate_legal`, and popcount-based `count_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
 - `include/trioxide/perft.hpp`: `perft` node counter using count-only legal generation at leaves (namespace `trioxide::perft`).
 - `include/trioxide/evaluation.hpp`: `TaperedValue`, `Parameters` for material, piece-square tables, rook files, outposts, pawn structure, pawn-safe mobility, bishop pair, king shield, king attack weights and attacker-count penalties, passed pawn terms, hanging pieces, overloaded-defender penalties, pawn storm, blockade, pawn island, king front, tapered tempo, evaluation scale, and tempo, plus `make_table_from_view`, `default_parameters`, `evaluate`, `evaluate_skeleton`, `clear_caches`, `parameter_cache_tag`, and `probe_kpk` for the exact king-and-pawn lookup (namespace `trioxide::evaluation`).
+- `include/trioxide/nnue.hpp`: `Network`, `Accumulator`, `feature_index`, `reset_accumulator`, `add_piece`, `remove_piece`, quantized `evaluate`, `serialize`, `deserialize`, `save`, and `load` for the TROXNNUE v1 format (namespace `trioxide::nnue`).
 - `include/trioxide/search.hpp`: `EvalFunction`, `Tuning` policy values for pruning, reductions, ordering, defensive skepticism, and the dual-eval gap gate, `Limits` with depth, node, time, thread count, stop flag, ponderhit flag, root `search_moves`, game `history_keys`, `Info`, `Result`, hash table controls, `evaluate_exchange`, and iterative deepening search with quiescence, SEE ordering, staged move picking, ProbCut, singular extensions, pruning, draw detection, mate depth completion, and Lazy SMP (namespace `trioxide::search`).
 - `include/trioxide/tt.hpp`: concurrent transposition table `Bound`, `Probe` with static evaluation and PV flag, `set_hash_size`, `clear`, `new_generation`, `hashfull_permille`, `probe`, and `store` (namespace `trioxide::tt`).
 - `include/trioxide/time.hpp`: `Clock`, `Values` with move overhead and an `increment_moves` horizon, and `allocate` and `allocate_budget` for soft and hard move-time budgets from remaining time, increment, moves to go, or fixed move time (namespace `trioxide::time`).
 - `include/trioxide/book.hpp`: Polyglot opening book loading, position hashing, move decoding, legal move validation, and deterministic or weighted selection (namespace `trioxide::book`).
-- `include/trioxide/uci.hpp`: `EngineInfo` with per-engine time values, optional extra spin options, and an optional skeleton evaluator, `SpinOption`, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits, `searchmoves`, `go perft`, options including `Hash`, `Threads`, `UCI_ShowWDL`, `OwnBook`, and `BookFile`, Polyglot book probing, info lines with optional WDL, and worker-thread search (namespace `trioxide::uci`).
+- `include/trioxide/uci.hpp`: `EngineInfo` with per-engine time values, optional extra spin and string options, and an optional skeleton evaluator, `SpinOption`, `StringOption`, `move_to_uci`, `parse_uci_move`, and `run` for the UCI command loop with `go` limits, `searchmoves`, `go perft`, options including `Hash`, `Threads`, `UCI_ShowWDL`, `OwnBook`, and `BookFile`, Polyglot book probing, info lines with optional WDL, and worker-thread search (namespace `trioxide::uci`).
 - `include/trioxide/plan.hpp`: option-space planner with `GoalKind`, `PlanOption`, `PlanMove`, `options`, `remaining_distance`, and `advancing_moves` for outposts, open files, passed pawns, and king attacks (namespace `trioxide::plan`).
 - `include/trioxide/prophet.hpp`: Search Prophet criticality features and `Model` for loading exported `.sprp` inference weights (namespace `trioxide::prophet`).
 - `include/trioxide/zobrist.hpp`: inline piece, castling, en passant, and side keys plus `compute_key` (namespace `trioxide::zobrist`).
@@ -65,6 +66,7 @@ book/          Polyglot opening book reading and selection
 evaluation/    evaluation framework and terms
 fen/           FEN parsing and writing
 movegen/       legal and pseudo-legal move generation
+nnue/          quantized NNUE network format and inference
 perft/         move generation verification
 plan/          option-space planner and plan-advancing moves
 position/      board state
