@@ -8,7 +8,7 @@
 int main() {
   const trioxide::uci::EngineInfo info{
       "Arsenic", "huntedbytheirs", trioxide::util::kVersion,
-      trioxide::time::Values{.default_moves = 30,
+      trioxide::time::Values{.default_moves = 50,
                              .increment_percent = 75,
                              .safety_margin_ms = 50,
                              .move_overhead_ms = 30,
