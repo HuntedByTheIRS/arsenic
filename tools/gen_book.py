@@ -406,6 +406,10 @@ def build_book(
     jobs: int,
     openings_path: Path | list[match.Board] | None,
     out_path: Path,
+    curated_depth: int = CURATED_DEPTH,
+    cover_depth: int = COVER_DEPTH,
+    max_branch: int = MAX_BRANCH,
+    margin: int = DEFAULT_MARGIN,
 ) -> None:
     bans = trap_bans()
     entries: dict[tuple[int, int], int] = {}
@@ -444,7 +448,7 @@ def build_book(
         frontier: list[tuple[str, match.Board, str]] = [
             ("curated:root", match.Board.startpos(), "")
         ]
-        for ply in range(CURATED_DEPTH):
+        for ply in range(curated_depth):
             positions = [(tag, board) for tag, board, _path in frontier]
             analysis = analyze_positions(pool, positions, analysis_cache)
             next_frontier: list[tuple[str, match.Board, str]] = []
@@ -470,15 +474,15 @@ def build_book(
                     chosen = select_moves(
                         analysis[key],
                         legal,
-                        margin=DEFAULT_MARGIN,
-                        max_branch=MAX_BRANCH,
+                        margin=margin,
+                        max_branch=max_branch,
                     )
                 children = add_entries(board, chosen, stats)
                 for uci, child in children:
                     next_frontier.append(
                         (f"curated:{ply + 1}:{tag}:{uci}", child, path + uci)
                     )
-            if ply + 1 >= CURATED_DEPTH:
+            if ply + 1 >= curated_depth:
                 break
             frontier = next_frontier
             if not frontier:
@@ -494,7 +498,7 @@ def build_book(
                 (f"cover:{index}:root", board, "")
                 for index, board in enumerate(roots)
             ]
-            for ply in range(COVER_DEPTH):
+            for ply in range(cover_depth):
                 positions = [(tag, board) for tag, board, _path in frontier]
                 analysis = analyze_positions(pool, positions, analysis_cache)
                 next_frontier = []
@@ -504,15 +508,15 @@ def build_book(
                     chosen = select_moves(
                         analysis[key],
                         legal,
-                        margin=DEFAULT_MARGIN,
-                        max_branch=MAX_BRANCH,
+                        margin=margin,
+                        max_branch=max_branch,
                     )
                     children = add_entries(board, chosen, stats)
                     for uci, child in children:
                         next_frontier.append(
                             (f"cover:{ply + 1}:{tag}:{uci}", child, path + uci)
                         )
-                if ply + 1 >= COVER_DEPTH:
+                if ply + 1 >= cover_depth:
                     break
                 frontier = next_frontier
                 if not frontier:
@@ -636,6 +640,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "use 'none' to skip coverage",
     )
     parser.add_argument("--out", default=str(DEFAULT_OUT))
+    parser.add_argument("--cover-depth", type=int, default=COVER_DEPTH)
+    parser.add_argument("--curated-depth", type=int, default=CURATED_DEPTH)
+    parser.add_argument("--branch", type=int, default=MAX_BRANCH)
+    parser.add_argument("--margin", type=int, default=DEFAULT_MARGIN)
     parser.add_argument("--verify", metavar="BOOK")
     parser.add_argument("--probe", nargs="+", metavar="MOVE")
     parser.add_argument("--probe-book", default=str(DEFAULT_OUT))
@@ -671,6 +679,10 @@ def main(argv: list[str]) -> int:
         jobs=args.jobs,
         openings_path=openings_path,
         out_path=Path(args.out),
+        curated_depth=args.curated_depth,
+        cover_depth=args.cover_depth,
+        max_branch=args.branch,
+        margin=args.margin,
     )
     return verify_book(Path(args.out))
 
