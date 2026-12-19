@@ -461,6 +461,18 @@ int main() {
   check(score_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", scaled) == 9,
         "zero eval scale leaves the score unchanged");
 
+  check(score_of("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", defaults) > 0,
+        "kpk winning position scores for the pawn side");
+  check(score_of("4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", defaults) < 0,
+        "kpk winning position scores against the defending side");
+  check(score_of("k7/P7/K7/8/8/8/8/8 w - - 0 1", defaults) == 0,
+        "rook pawn corner defense is a draw");
+  check(score_of("8/8/8/4k3/4P3/4K3/8/8 w - - 0 1", defaults) == 0,
+        "blocked king and pawn is a draw");
+  check(score_of("8/8/8/8/4p3/4k3/8/4K3 b - - 0 1", defaults) ==
+            score_of("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", defaults),
+        "black kpk mirrors the white kpk score");
+
   check(score_of("4k3/2p2ppp/8/3n4/8/5N2/PPP2PPP/4K3 w - - 0 1", defaults) ==
             score_of("4k3/ppp2ppp/5n2/8/3N4/8/2P2PPP/4K3 b - - 0 1", defaults),
         "evaluation is symmetric under color swap");

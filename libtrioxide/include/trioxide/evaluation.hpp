@@ -138,6 +138,10 @@ struct Parameters {
 
   // Scales the final side-to-move score by this value over 1000 when nonzero.
   types::Score eval_scale_permille{};
+
+  // Enables the exact king-and-pawn endgame lookup. Off for partially filled
+  // parameter sets so callers keep material-only behavior.
+  bool enable_kpk_bitbase{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
@@ -164,5 +168,9 @@ types::Score evaluate_skeleton(const position::Position& position) noexcept;
 
 // Clears per-thread evaluation caches. Call after changing Parameters.
 void clear_caches() noexcept;
+
+// Exact king and pawn versus king lookup. Returns true when the position has
+// only kings and one pawn, and fills score from the side-to-move perspective.
+bool probe_kpk(const position::Position& position, types::Score& score) noexcept;
 
 }  // namespace trioxide::evaluation

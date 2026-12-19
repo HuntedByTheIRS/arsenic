@@ -126,6 +126,7 @@ constexpr auto kPassedMasks = make_passed_masks();
 
 Parameters make_default_parameters() noexcept {
   Parameters parameters;
+  parameters.enable_kpk_bitbase = true;
   parameters.piece_values = {100, 320, 330, 500, 900, 0};
   const int pawn = static_cast<int>(PieceType::Pawn);
   const int knight = static_cast<int>(PieceType::Knight);
@@ -1118,6 +1119,10 @@ const Parameters& default_parameters() noexcept {
 
 types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept {
+  Score kpk = 0;
+  if (parameters.enable_kpk_bitbase && probe_kpk(position, kpk)) {
+    return kpk;
+  }
   const int phase = game_phase(position);
   const EvalContext context = make_eval_context(position);
   const std::array<Score, 2> pawn_terms =

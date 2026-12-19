@@ -489,7 +489,7 @@ int main() {
 
   {
     const Position ep =
-        must_parse("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
+        must_parse("4k3/8/8/3pP3/8/8/8/R3K3 w - d6 0 1");
     const auto result = search(ep, Limits{.max_depth = 2});
     check(result.best_move ==
               Move(Square::E5, Square::D6, PieceType::None,
