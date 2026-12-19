@@ -18,7 +18,7 @@ experiments.json    SPSA configuration for the experimental options
 
 Ratsbane searches with the same libtrioxide search as Arsenic: principal variation search, aspiration windows, a transposition table with static eval and age, null-move pruning, late move reductions and pruning, improving and declining pruning, ProbCut, singular extensions, staged move picking, check extensions, mate depth completion, static exchange ordering, and check and pin aware move generation. It supports Lazy SMP through `Threads` and optional Polyglot books through `OwnBook` and `BookFile`.
 
-The default evaluation starts from Arsenic's material, placement, mobility, pawn, king, and threat values. Six experimental scales are then applied and exposed as UCI spin options, so matches and SPSA runs can sweep them without rebuilding. The defaults are a bold candidate, not a settled profile. Setting every scale to 100, `Tempo Bonus` to 12, and `King Count Scale` to 50 recovers the Arsenic baseline.
+The default evaluation starts from Arsenic's material, placement, mobility, pawn, king, and threat values. Experimental scales are then applied and exposed as UCI spin options, so matches and SPSA runs can sweep them without rebuilding. The defaults are a bold candidate, not a settled profile. Setting the six original scales to 100, `Tempo Bonus` to 12, and `King Count Scale` to 50 recovers the Arsenic baseline.
 
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |
