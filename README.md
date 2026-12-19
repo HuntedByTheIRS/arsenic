@@ -25,6 +25,18 @@ Both engines speak UCI and run on Linux. The build needs bash, Ninja, and a C++2
 
 Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline and layers experimental knobs on top, so an idea can be measured before Arsenic adopts it. Ratsbane does not use the embedded NNUE evaluation. Its defaults are deliberately untuned, and every knob is a UCI spin option for SPSA and A/B runs. See [engines/ratsbane/README.md](engines/ratsbane/README.md).
 
+## At a glance
+
+| Metric | Value |
+| --- | --- |
+| Peak search speed | 2.63M NPS single-threaded and 21.2M NPS with 8 threads in a 1 s startpos search |
+| Average search speed | 3.04M NPS single-threaded and 21.9M NPS with 8 threads (`bench 8`, 12 positions) |
+| Peak depth | 8 plies single-threaded and 9 plies with 8 threads in a 1 s startpos search |
+| Estimated Elo | +142 Elo vs Stockfish 19 depth 2 (69.4% in 400 games) and +69 Elo vs depth 3 (59.8% in 200 games) at depth 5 |
+| Latest Elo gain | +3.91 +/- 17.06 Elo from `King Count Scale=50` over 800 games at 1+0.01 (and +11.30 +/- 10.02 at depth 5) |
+| Current NNUE network | 768-256-1, 197,121 parameters, 394,268 bytes, trained on 94,540 self-play positions |
+| Multithreading | `bench 8` runs in 7.80 s at 1 thread and 3.03 s at 8 threads (2.57x), reaching 9 plies instead of 8 in a 1 s startpos search |
+
 ## Strength
 
 Against Stockfish 19 at fixed depth 5, Arsenic scored **69.4% (+142 Elo)** in 400 games against Stockfish depth 2, and **59.8% (+69 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **79.2% (+233 Elo)** over 200 games against Stockfish depth 2.
