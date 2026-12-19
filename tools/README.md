@@ -259,6 +259,18 @@ python tools/search_prophet/collect.py --pgn games.pgn --engine build/arsenic/ar
 python tools/search_prophet/train.py --input prophet.jsonl --out prophet.json
 ```
 
+## Trioxide Test
+
+`tools/ttest/` is the self-hosted distributed test runner. The server stores commits, builds, chunks, and SPRT results in SQLite, leases game chunks to cross-platform workers, reports to GitHub pull requests, and can merge a passing PR automatically. Admin actions go through `tools/ttest/cli.py` and workers run `tools/ttest/worker.py` against the same match harness.
+
+```bash
+python3 tools/ttest/cli.py invite --uses 5 --hours 48
+python3 tools/ttest/cli.py create --base main --candidate feature/nnue --time-control depth:5
+python3 tools/ttest/worker.py --server https://ttest.spectoria.dev --invite CODE --name my-device
+```
+
+See `tools/ttest/README.md` for the data model, GitHub webhook and auto-promotion setup, build uploads, security notes, and server deployment.
+
 ## NNUE trainer
 
 `tools/nnue/train.py` trains a quantized 768-input network from FEN and result lines and exports a `.nnue` file for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient shards instead. Validation prints float and quantized loss plus int16 saturation counts.
