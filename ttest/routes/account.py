@@ -25,7 +25,11 @@ def account():
     new_token_label = session.pop("new_worker_token_label", "")
     tokens = svc.db.list_worker_tokens(int(g.user["id"]))
     workers = svc.db.user_workers(int(g.user["id"]))
-    trainers = svc.db.user_nnue_trainers(int(g.user["id"]))
+    trainers = (
+        svc.db.user_nnue_trainers(int(g.user["id"]))
+        if svc.config.nnue_distributed_enabled
+        else []
+    )
     tests = svc.list_tests_view(limit=30, user_id=int(g.user["id"]))
     return render_template(
         "account.html",

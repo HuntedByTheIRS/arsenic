@@ -217,6 +217,7 @@ def nnue_page():
         trainers=view["trainers"],
         trainer_counts=view["trainer_counts"],
         candidates=svc.list_nnue_candidates(),
+        distributed_enabled=svc.config.nnue_distributed_enabled,
     )
 
 
@@ -259,10 +260,32 @@ def nnue_candidate_review(candidate_id: int, action: str):
     return redirect(url_for("admin.nnue_page"))
 
 
+@bp.post("/nnue/candidates/<int:candidate_id>/promote")
+@admin_required
+def nnue_candidate_promote(candidate_id: int):
+    svc = service()
+    note = request.form.get("note", "")
+    try:
+        manifest = svc.promote_nnue_candidate(
+            candidate_id, g.user, note, client_ip()
+        )
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(
+            f"Submission #{candidate_id} promoted to official version "
+            f"{manifest['version']}.",
+            "success",
+        )
+    return redirect(url_for("admin.nnue_page"))
+
+
 @bp.post("/nnue/configure")
 @admin_required
 def nnue_configure():
     svc = service()
+    if not svc.config.nnue_distributed_enabled:
+        abort(404)
     artifact = request.files.get("dataset")
     if artifact is None or not artifact.filename:
         flash("Choose a dataset file before starting training.", "error")
@@ -313,6 +336,8 @@ def nnue_configure():
 @admin_required
 def nnue_control(action: str):
     svc = service()
+    if not svc.config.nnue_distributed_enabled:
+        abort(404)
     ip = client_ip()
     try:
         if action == "pause":
@@ -332,6 +357,8 @@ def nnue_control(action: str):
 @admin_required
 def nnue_trainer_action(trainer_id: int, action: str):
     svc = service()
+    if not svc.config.nnue_distributed_enabled:
+        abort(404)
     statuses = {"approve": "approved", "disable": "disabled", "enable": "approved"}
     if action not in statuses:
         abort(404)

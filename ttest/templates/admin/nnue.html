@@ -2,11 +2,19 @@
 {% from "_macros.html" import status_badge with context %}
 {% block title %}Admin · NNUE{% endblock %}
 {% block content %}
+{% set manifest = view.manifest %}
+{% set validation_loss = manifest.validation_loss if manifest and manifest.validation_loss is defined and manifest.validation_loss is not none else (manifest.train_loss if manifest and manifest.train_loss is defined and manifest.train_loss is not none else none) %}
+{% set pending = candidates|selectattr('status', 'equalto', 'pending')|list|length %}
+{% set accepted = candidates|selectattr('status', 'equalto', 'accepted')|list|length %}
 <div class="page-head">
   <div>
     <p class="eyebrow">Administration</p>
     <h1>NNUE training</h1>
-    <p class="muted">Review offline network submissions and manage the paused distributed trainer. Published weights are served from the files server.</p>
+    {% if distributed_enabled %}
+    <p class="muted">Review offline network submissions, promote accepted networks, and manage the distributed trainer. Published weights are served from the files server.</p>
+    {% else %}
+    <p class="muted">Review offline network submissions and promote accepted networks to official releases. Published weights are served from the files server.</p>
+    {% endif %}
   </div>
   <div class="page-actions">
     <a class="btn" href="{{ url_for('nnue.page') }}">Public page</a>
@@ -19,6 +27,7 @@
 {% endif %}
 
 <section class="stat-grid">
+  {% if distributed_enabled %}
   <div class="stat-card">
     <div class="stat-label">State</div>
     <div class="stat-value status-text">{{ status_badge(state.status) }}</div>
@@ -34,6 +43,23 @@
     <div class="stat-value">{{ trainer_counts.approved }}</div>
     <div class="stat-note">{{ trainer_counts.pending }} pending · {{ trainer_counts.disabled }} disabled</div>
   </div>
+  {% else %}
+  <div class="stat-card">
+    <div class="stat-label">Official version</div>
+    <div class="stat-value">{{ manifest.version if manifest and manifest.version is defined and manifest.version is not none else '-' }}</div>
+    <div class="stat-note">hidden {{ manifest.hidden if manifest and manifest.hidden else state.hidden }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Validation loss</div>
+    <div class="stat-value">{{ '%.6f'|format(validation_loss) if validation_loss is not none else '-' }}</div>
+    <div class="stat-note">last official network</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Offline submissions</div>
+    <div class="stat-value">{{ candidates|length }}</div>
+    <div class="stat-note">{{ pending }} pending · {{ accepted }} accepted</div>
+  </div>
+  {% endif %}
   <div class="stat-card">
     <div class="stat-label">Publish directory</div>
     <div class="stat-value publish-path"><code>{{ view.publish_dir }}</code></div>
@@ -41,10 +67,36 @@
   </div>
 </section>
 
+{% if manifest or view.nnue_exists %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Official network</h2>
+    <span class="muted small">version {{ manifest.version if manifest and manifest.version is defined else '-' }}</span>
+  </div>
+  <div class="form-actions">
+    {% if view.nnue_exists %}
+    <a class="btn btn-sm" href="{{ url_for('nnue.download_nnue') }}">Download current .nnue</a>
+    <a class="btn btn-sm" href="{{ url_for('nnue.download_manifest') }}">manifest.json</a>
+    {% endif %}
+    <a class="btn btn-sm" href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">Files server</a>
+  </div>
+  {% if manifest %}
+  <dl class="config-list" style="margin-top: 0.9rem">
+    <dt>Published version</dt><dd>{{ manifest.version if manifest.version is defined else '-' }}</dd>
+    <dt>Validation loss</dt><dd class="mono">{{ '%.6f'|format(validation_loss) if validation_loss is not none else '-' }}</dd>
+    <dt>Quantized loss</dt><dd class="mono">{{ '%.6f'|format(manifest.quantized_loss) if manifest.quantized_loss is defined and manifest.quantized_loss is not none else '-' }}</dd>
+    <dt>Contributors</dt><dd>{{ manifest.contributors|join(', ') if manifest.contributors else '-' }}</dd>
+    <dt>Files server</dt><dd><a href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">{{ view.public_url }}/arsenic.nnue</a></dd>
+  </dl>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if distributed_enabled %}
 {% if state.status != 'disabled' %}
 <section class="panel">
   <div class="panel-head">
-    <h2>Run controls</h2>
+    <h2>Distributed run controls</h2>
     <span class="muted small">Version {{ state.version }}{% if view.round %} · round {{ view.round.id }} collecting {{ view.round.submissions }}/{{ view.round.target_submissions }}{% endif %}</span>
   </div>
   <div class="form-actions">
@@ -59,26 +111,14 @@
       <button type="submit" class="btn btn-primary">Resume training</button>
     </form>
     {% endif %}
-    {% if view.nnue_exists %}
-    <a class="btn btn-sm" href="{{ url_for('nnue.download_nnue') }}">Download current .nnue</a>
-    <a class="btn btn-sm" href="{{ url_for('nnue.download_manifest') }}">manifest.json</a>
-    {% endif %}
   </div>
-  {% if view.manifest %}
-  <dl class="config-list" style="margin-top: 0.9rem">
-    <dt>Published version</dt><dd>{{ view.manifest.version }}</dd>
-    <dt>Train loss</dt><dd class="mono">{{ '%.6f'|format(view.manifest.train_loss) if view.manifest.train_loss is not none else '-' }}</dd>
-    <dt>Contributors</dt><dd>{{ view.manifest.contributors|join(', ') if view.manifest.contributors else '-' }}</dd>
-    <dt>Files server</dt><dd><a href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">{{ view.public_url }}/arsenic.nnue</a></dd>
-  </dl>
-  {% endif %}
 </section>
 {% endif %}
 
 <section class="panel form-panel">
   <div class="panel-head">
-    <h2>Start a fresh NNUE run</h2>
-    <p class="muted">Distributed training is paused. Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
+    <h2>Start a fresh distributed run</h2>
+    <p class="muted">Experimental distributed trainer. Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
   </div>
   <form method="post" action="{{ url_for('admin.nnue_configure') }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -126,18 +166,20 @@
     </div>
   </form>
 </section>
+{% endif %}
 
 <section class="panel">
   <div class="panel-head">
     <h2>Offline submissions</h2>
-    <span class="muted small">{{ candidates|length }} received</span>
+    <span class="muted small">{{ candidates|length }} received · {{ pending }} pending · {{ accepted }} accepted</span>
   </div>
-  <p class="muted">Networks trained with <code>arsenic_nnue.py</code> and uploaded through <code>/api/nnue/submit</code> land here for review. Accepting or rejecting a submission records your decision and notes it in the audit log. Download a network to test it locally before deciding.</p>
+  <p class="muted">Networks trained with <code>arsenic_nnue.py</code> and uploaded through <code>/api/nnue/submit</code> land here for review. Accept or reject a submission with an optional note; promote an accepted network to replace the official release. Download a network to test it locally before deciding.</p>
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Submission</th><th>Owner</th><th>Network</th><th>Metrics</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
         {% for candidate in candidates %}
+        {% set meta = candidate.metadata %}
         <tr>
           <td><strong>#{{ candidate.id }}</strong><div class="muted tiny">{{ candidate.created_at|dt }}</div></td>
           <td><a href="{{ url_for('main.user_profile', username=candidate.username) }}">{{ candidate.username }}</a></td>
@@ -151,14 +193,26 @@
             {% if candidate.notes %}<div class="muted small">{{ candidate.notes }}</div>{% endif %}
           </td>
           <td>
-            {% if candidate.metadata.validation_loss is defined and candidate.metadata.validation_loss is not none %}
-            <div class="mono tiny">val {{ '%.6f'|format(candidate.metadata.validation_loss) }}</div>
+            {% if meta.validation_loss is defined and meta.validation_loss is not none %}
+            <div class="mono tiny">val {{ '%.6f'|format(meta.validation_loss) }}</div>
             {% endif %}
-            {% if candidate.metadata.positions is defined %}
-            <div class="muted tiny">{{ candidate.metadata.positions }} positions</div>
+            {% if meta.quantized_loss is defined and meta.quantized_loss is not none %}
+            <div class="mono tiny">quant {{ '%.6f'|format(meta.quantized_loss) }}</div>
             {% endif %}
-            {% if candidate.metadata.epochs is defined %}
-            <div class="muted tiny">{{ candidate.metadata.epochs }} epochs</div>
+            {% if meta.positions is defined and meta.positions %}
+            <div class="muted tiny">{{ meta.positions }} positions</div>
+            {% endif %}
+            {% if meta.epochs is defined and meta.epochs %}
+            <div class="muted tiny">{{ meta.epochs }} epochs</div>
+            {% endif %}
+            {% if meta.dataset is defined and meta.dataset.name is defined and meta.dataset.name %}
+            <div class="muted tiny">data {{ meta.dataset.name }}</div>
+            {% endif %}
+            {% if meta.init_net is defined and meta.init_net and meta.init_net.name is defined and meta.init_net.name %}
+            <div class="muted tiny">init {{ meta.init_net.name }}</div>
+            {% endif %}
+            {% if meta.device is defined and meta.device %}
+            <div class="muted tiny">device {{ meta.device }}</div>
             {% endif %}
           </td>
           <td>
@@ -168,16 +222,31 @@
           </td>
           <td class="actions-cell">
             <a class="btn btn-sm" href="{{ url_for('admin.nnue_candidate_download', candidate_id=candidate.id) }}">Download</a>
-            {% if candidate.status != 'accepted' %}
+            {% if candidate.status != 'accepted' and candidate.status != 'promoted' %}
             <form method="post" action="{{ url_for('admin.nnue_candidate_review', candidate_id=candidate.id, action='accept') }}" class="inline-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="text" name="note" placeholder="note (optional)" class="input-note" maxlength="1000">
               <button type="submit" class="btn btn-primary btn-sm">Accept</button>
             </form>
             {% endif %}
             {% if candidate.status != 'rejected' %}
             <form method="post" action="{{ url_for('admin.nnue_candidate_review', candidate_id=candidate.id, action='reject') }}" class="inline-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="text" name="note" placeholder="note (optional)" class="input-note" maxlength="1000">
               <button type="submit" class="btn btn-danger btn-sm">Reject</button>
+            </form>
+            {% endif %}
+            {% if candidate.status == 'accepted' %}
+            <form method="post" action="{{ url_for('admin.nnue_candidate_promote', candidate_id=candidate.id) }}" class="inline-form" data-confirm="Promote submission #{{ candidate.id }} to the official network?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="text" name="note" placeholder="promotion note (optional)" class="input-note" maxlength="1000">
+              <button type="submit" class="btn btn-primary btn-sm">Promote</button>
+            </form>
+            {% endif %}
+            {% if candidate.status == 'accepted' or candidate.status == 'rejected' %}
+            <form method="post" action="{{ url_for('admin.nnue_candidate_review', candidate_id=candidate.id, action='pending') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Reopen</button>
             </form>
             {% endif %}
           </td>
@@ -190,6 +259,7 @@
   </div>
 </section>
 
+{% if distributed_enabled %}
 <section class="panel">
   <div class="panel-head">
     <h2>Trainers</h2>
@@ -284,4 +354,5 @@
     </div>
   </section>
 </div>
+{% endif %}
 {% endblock %}

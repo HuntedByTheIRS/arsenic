@@ -223,6 +223,9 @@ code { background: var(--surface-3); border: 1px solid var(--line); border-radiu
   border-radius: 5px; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em;
   color: var(--muted); background: var(--surface-2);
 }
+.tag-promoted { color: var(--accent); }
+.status-promoted { color: var(--accent); }
+.input-note { width: 10rem; max-width: 100%; padding: 0.25rem 0.45rem; font-size: 0.75rem; }
 .tag-accent { color: var(--accent); border-color: #3d5218; background: #11190c; }
 .tag-muted { color: var(--muted-2); }
 

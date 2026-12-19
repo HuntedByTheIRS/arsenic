@@ -128,6 +128,7 @@
   </form>
 </section>
 
+{% if config.nnue_distributed_enabled %}
 <section class="panel">
   <div class="panel-head">
     <h2>NNUE trainers</h2>
@@ -153,6 +154,7 @@
     </table>
   </div>
 </section>
+{% endif %}
 
 <section class="panel">
   <div class="panel-head"><h2>Your tests</h2></div>

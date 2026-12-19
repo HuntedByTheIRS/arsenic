@@ -29,15 +29,12 @@ def service():
 def page():
     svc = service()
     view = svc.nnue_state_view()
-    approved_trainers = [
-        trainer for trainer in view["trainers"]
-        if trainer["status"] == "approved"
-    ]
-    return render_template(
-        "nnue.html",
-        view=view,
-        trainers=approved_trainers,
-    )
+    return render_template("nnue.html", view=view)
+
+
+def require_distributed() -> None:
+    if not service().config.nnue_distributed_enabled:
+        abort(404)
 
 
 @bp.get("/nnue/weights/arsenic.nnue")
@@ -72,13 +69,14 @@ def download_manifest():
 
 @bp.get("/worker/nnue_worker.py")
 def download_trainer_worker():
+    require_distributed()
     source = Path(__file__).resolve().parent.parent / "nnue_worker.py"
     if not source.is_file():
         abort(404)
     return send_file(
         source,
         mimetype="text/x-python; charset=utf-8",
-        as_attachment=False,
+        as_attachment=True,
         download_name="nnue_worker.py",
         max_age=0,
     )
@@ -92,21 +90,36 @@ def download_offline_nnue_tool():
     return send_file(
         source,
         mimetype="text/x-python; charset=utf-8",
-        as_attachment=False,
+        as_attachment=True,
         download_name="arsenic_nnue.py",
+        max_age=0,
+    )
+
+
+@bp.get("/worker/nnue_requirements.txt")
+def download_nnue_requirements():
+    source = service().config.nnue_requirements_path
+    if not source.is_file():
+        abort(404)
+    return send_file(
+        source,
+        mimetype="text/plain; charset=utf-8",
+        as_attachment=True,
+        download_name="nnue_requirements.txt",
         max_age=0,
     )
 
 
 @bp.get("/worker/nnue_train.py")
 def download_trainer_library():
-    source = service().config.nnue_train_script
+    require_distributed()
+    source = service().config.nnue_train_script.parent / "train.py"
     if not source.is_file():
         abort(404)
     return send_file(
         source,
         mimetype="text/x-python; charset=utf-8",
-        as_attachment=False,
+        as_attachment=True,
         download_name="nnue_train.py",
         max_age=0,
     )
@@ -132,6 +145,7 @@ def json_body(required: bool = True) -> dict[str, Any]:
 
 @nnue_api_bp.post("/register")
 def register() -> Any:
+    require_distributed()
     svc = service()
     rate_limit("nnue_register", svc.config.registration_limit_per_hour, 3600.0)
     try:
@@ -146,6 +160,7 @@ def register() -> Any:
 
 @nnue_api_bp.post("/heartbeat")
 def heartbeat() -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_heartbeat", svc.config.rate_limit_per_minute * 4)
@@ -158,6 +173,7 @@ def heartbeat() -> Any:
 
 @nnue_api_bp.post("/claim")
 def claim() -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_claim", svc.config.rate_limit_per_minute * 2)
@@ -174,6 +190,7 @@ def claim() -> Any:
 
 @nnue_api_bp.post("/tasks/<int:task_id>/heartbeat")
 def task_heartbeat(task_id: int) -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_task_heartbeat", svc.config.rate_limit_per_minute * 4)
@@ -186,6 +203,7 @@ def task_heartbeat(task_id: int) -> Any:
 
 @nnue_api_bp.post("/tasks/<int:task_id>/fail")
 def task_fail(task_id: int) -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_task_fail", svc.config.rate_limit_per_minute * 2)
@@ -202,6 +220,7 @@ def task_fail(task_id: int) -> Any:
 
 @nnue_api_bp.post("/tasks/<int:task_id>/result")
 def task_result(task_id: int) -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_result", svc.config.rate_limit_per_minute * 2)
@@ -219,6 +238,7 @@ def task_result(task_id: int) -> Any:
 
 @nnue_api_bp.get("/tasks/<int:task_id>/data")
 def task_data(task_id: int) -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_task_data", svc.config.rate_limit_per_minute * 2)
@@ -263,6 +283,7 @@ def submit_offline_network() -> Any:
 
 @nnue_api_bp.get("/weights/<int:version>")
 def task_weights(version: int) -> Any:
+    require_distributed()
     svc = service()
     trainer = trainer_auth()
     rate_limit("nnue_weights", svc.config.rate_limit_per_minute)

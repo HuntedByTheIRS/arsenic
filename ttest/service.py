@@ -1518,11 +1518,13 @@ class TTestService:
         metadata = payload.get("metadata") or {}
         if not isinstance(metadata, dict):
             raise ServiceError(400, "metadata must be a JSON object")
-        metadata_json = json.dumps(metadata, sort_keys=True)
+        sha = hashlib.sha256(blob).hexdigest()
+        notes = str(payload.get("notes") or metadata.get("notes", ""))[:2000]
+        normalized = self.normalize_nnue_metadata(metadata, hidden, sha, len(blob))
+        normalized["notes"] = notes
+        metadata_json = json.dumps(normalized, sort_keys=True)
         if len(metadata_json) > 32 * 1024:
             raise ServiceError(400, "metadata is too large")
-        notes = str(payload.get("notes", ""))[:2000]
-        sha = hashlib.sha256(blob).hexdigest()
         now = now_ts()
         safe_user = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(owner["username"]))[:48] or "user"
         timestamp = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -1609,6 +1611,192 @@ class TTestService:
         updated = self.db.nnue_candidate_by_id(candidate_id)
         assert updated is not None
         return updated
+
+    def promote_nnue_candidate(
+        self, candidate_id: int, actor: dict[str, Any],
+        note: str = "", ip: str = "",
+    ) -> dict[str, Any]:
+        row = self.db.nnue_candidate_by_id(candidate_id)
+        if row is None:
+            raise ServiceError(404, "submission not found")
+        if row["status"] != "accepted":
+            raise ServiceError(400, "accept the submission before promoting it")
+        source = self.config.data_dir / row["path"]
+        if not source.is_file():
+            raise ServiceError(404, "submission file not found")
+        blob = source.read_bytes()
+        try:
+            weights = nnue.parse_nnue_bytes(blob)
+        except nnue.NnueError as error:
+            raise ServiceError(400, f"invalid NNUE network: {error}") from error
+        hidden = nnue.weights_hidden(weights)
+        sha = hashlib.sha256(blob).hexdigest()
+        try:
+            stored_metadata = json.loads(row.get("metadata_json") or "{}")
+        except ValueError:
+            stored_metadata = {}
+        if not isinstance(stored_metadata, dict):
+            stored_metadata = {}
+        metadata = self.normalize_nnue_metadata(
+            stored_metadata, hidden, sha, len(blob)
+        )
+        note = str(note or row.get("review_note") or "").strip()[:1000]
+        now = now_ts()
+        state = self.db.get_nnue_state()
+        version = max(int(state.get("version") or 0), 0) + 1
+        root = self._nnue_root()
+        local_published = root / "published"
+        local_published.mkdir(parents=True, exist_ok=True)
+        weights_relative = Path("nnue") / f"weights-v{version}.npz"
+        weights_sha = nnue.save_weights(
+            self.config.data_dir / weights_relative, weights
+        )
+        nnue.write_bytes_atomic(local_published / "arsenic.nnue", blob)
+        nnue.write_bytes_atomic(
+            local_published / f"arsenic-v{version}.nnue", blob
+        )
+        base = self.config.nnue_public_url.rstrip("/")
+        positions = int(metadata.get("positions") or 0) or int(
+            state.get("dataset_positions") or 0
+        )
+        validation_loss = metadata.get("validation_loss")
+        manifest = {
+            "format": "TROXNNUE",
+            "format_version": nnue.FORMAT_VERSION,
+            "version": version,
+            "hidden": hidden,
+            "dataset_positions": positions,
+            "submissions": 1,
+            "validation_loss": validation_loss,
+            "quantized_loss": metadata.get("quantized_loss"),
+            "train_loss": validation_loss,
+            "avg_seconds": metadata.get("train_seconds"),
+            "created_at": now,
+            "status": "official",
+            "contributors": [str(row["username"])],
+            "source_submission": int(row["id"]),
+            "promoted_by": str(actor["username"]),
+            "saturation": metadata.get("saturation", {}),
+            "files": {
+                "nnue": f"{base}/arsenic.nnue",
+                "nnue_versioned": f"{base}/arsenic-v{version}.nnue",
+                "manifest": f"{base}/manifest.json",
+            },
+            "sha256": {"nnue": sha},
+            "bytes": {"nnue": len(blob)},
+        }
+        manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+        nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
+        publish_dir = self.config.nnue_publish_dir
+        publish_dir.mkdir(parents=True, exist_ok=True)
+        nnue.write_bytes_atomic(publish_dir / "arsenic.nnue", blob)
+        nnue.write_bytes_atomic(publish_dir / f"arsenic-v{version}.nnue", blob)
+        nnue.write_text_atomic(publish_dir / "manifest.json", manifest_text)
+        if row.get("public_path"):
+            try:
+                (publish_dir / row["public_path"]).unlink(missing_ok=True)
+            except OSError as error:
+                self.note(f"NNUE potential cleanup failed: {error}")
+        self.db.update_nnue_candidate_review(
+            candidate_id, "promoted", str(actor["username"]), note, now
+        )
+        self.db.update_nnue_state(
+            {
+                "version": version,
+                "hidden": hidden,
+                "dataset_positions": positions,
+                "weights_path": weights_relative.as_posix(),
+                "weights_sha256": weights_sha,
+                "nnue_path": (local_published / "arsenic.nnue").relative_to(
+                    self.config.data_dir
+                ).as_posix(),
+                "manifest_path": (local_published / "manifest.json").relative_to(
+                    self.config.data_dir
+                ).as_posix(),
+                "published_url": self.config.nnue_public_url,
+                "last_error": "",
+            },
+            now,
+        )
+        self.audit(
+            str(actor["username"]), "nnue.promote",
+            f"candidate #{candidate_id} {row['filename']} -> official v{version}"
+            + (f" ({note})" if note else ""),
+            ip, int(actor["id"]), now,
+        )
+        return manifest
+
+    @staticmethod
+    def _metadata_number(value: Any, *, integer: bool = False) -> float | int | None:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        return int(number) if integer else number
+
+    def normalize_nnue_metadata(
+        self, metadata: dict[str, Any], hidden: int, sha256: str, size: int
+    ) -> dict[str, Any]:
+        validation = metadata.get("validation_loss", metadata.get("train_loss"))
+        dataset_raw = metadata.get("dataset")
+        if isinstance(dataset_raw, dict):
+            dataset = {
+                "name": str(dataset_raw.get("name", ""))[:128],
+                "size": int(self._metadata_number(dataset_raw.get("size"), integer=True) or 0),
+            }
+        elif isinstance(dataset_raw, str):
+            dataset = {"name": dataset_raw[:128], "size": 0}
+        else:
+            dataset = {"name": "", "size": 0}
+        init_raw = metadata.get("init_net")
+        if isinstance(init_raw, dict):
+            init_net: dict[str, str] | None = {
+                "name": str(init_raw.get("name", ""))[:128],
+                "sha256": str(init_raw.get("sha256", ""))[:64],
+            }
+        elif isinstance(init_raw, str) and init_raw:
+            init_net = {"name": init_raw[:128], "sha256": ""}
+        else:
+            init_net = None
+        saturation_raw = metadata.get("saturation")
+        saturation: dict[str, int] = {}
+        if isinstance(saturation_raw, dict):
+            for key in nnue.WEIGHT_KEYS:
+                number = self._metadata_number(saturation_raw.get(key), integer=True)
+                if number is not None:
+                    saturation[key] = int(number)
+        positions = self._metadata_number(
+            metadata.get("positions", metadata.get("dataset_positions")),
+            integer=True,
+        ) or 0
+        return {
+            "format": "TROXNNUE",
+            "format_version": nnue.FORMAT_VERSION,
+            "inputs": nnue.INPUTS,
+            "hidden": int(hidden),
+            "sha256": sha256,
+            "size": int(size),
+            "validation_loss": self._metadata_number(validation),
+            "quantized_loss": self._metadata_number(metadata.get("quantized_loss")),
+            "positions": int(positions),
+            "epochs": self._metadata_number(metadata.get("epochs"), integer=True),
+            "batch_size": self._metadata_number(metadata.get("batch_size"), integer=True),
+            "learning_rate": self._metadata_number(metadata.get("learning_rate")),
+            "weight_decay": self._metadata_number(metadata.get("weight_decay")),
+            "device": str(metadata.get("device", ""))[:32],
+            "train_seconds": self._metadata_number(metadata.get("train_seconds")),
+            "positions_per_s": self._metadata_number(metadata.get("positions_per_s")),
+            "dataset": dataset,
+            "init_net": init_net,
+            "saturation": saturation,
+            "tool": str(metadata.get("tool", ""))[:64],
+            "created_at": str(metadata.get("created_at", ""))[:64],
+            "notes": str(metadata.get("notes", ""))[:2000],
+        }
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()

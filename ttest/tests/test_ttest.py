@@ -116,6 +116,7 @@ class TTestCase(unittest.TestCase):
             nnue_result_limit=1024 * 1024,
             nnue_publish_dir=self.data_dir / "published-nnue",
             nnue_public_url="https://files.example/arsenic-nnue",
+            nnue_distributed_enabled=True,
         )
         self.repo = FakeRepo()
         self.github = FakeGitHub()
@@ -1046,7 +1047,7 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"Trioxide Test NNUE trainer worker", response.data)
         response = self.client.get("/worker/nnue_train.py")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"train_distributed", response.data)
+        self.assertIn(b"Compatibility entry point", response.data)
 
         # A completed round starts the next round automatically.
         state = self.db.get_nnue_state()
@@ -1152,6 +1153,9 @@ class TTestCase(unittest.TestCase):
             self.assertTrue((averaged[key] == weights[key]).all())
         with self.assertRaises(nnue.NnueError):
             nnue.validate_dataset_line("bad line")
+        self.assertEqual(
+            len(nnue.clean_dataset("4k3/8/8/8/8/8/8/4K3 w - - 0 1 1-0\n")), 1
+        )
         with self.assertRaises(nnue.NnueError):
             nnue.clean_dataset("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 9-9")
         self.assertEqual(
@@ -1283,7 +1287,148 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"def submit_network", tool.data)
         train = self.client.get("/worker/nnue_train.py")
         self.assertEqual(train.status_code, 200)
-        self.assertIn(b"train_distributed", train.data)
+        self.assertIn(b"Compatibility entry point", train.data)
+
+    def test_nnue_metadata_normalization_and_promotion(self) -> None:
+        admin = self.make_admin_client()
+        user = self.make_user("promoter")
+        from ttest.auth import token_hash
+        import base64
+
+        raw_key = "ttw_offline_promote_key"
+        self.db.create_worker_token(user["id"], "offline", token_hash(raw_key), 1.0)
+        weights = nnue.init_weights(10, 5)
+        blob, _ = nnue.serialize_nnue(weights)
+        sha = hashlib.sha256(blob).hexdigest()
+        payload = {
+            "filename": "selfplay-net.nnue",
+            "nnue_b64": base64.b64encode(blob).decode("ascii"),
+            "metadata": {
+                "validation_loss": 0.111,
+                "quantized_loss": 0.222,
+                "positions": 20,
+                "epochs": 2,
+                "learning_rate": 0.001,
+                "device": "cuda",
+                "dataset": {"name": "selfplay.txt", "size": 20},
+                "init_net": {"name": "arsenic.nnue", "sha256": "abc"},
+                "ignored": "dropped",
+            },
+            "notes": "promotion candidate",
+        }
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        response = self.client.post("/api/nnue/submit", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        candidate_id = response.get_json()["id"]
+        candidate = self.db.nnue_candidate_by_id(candidate_id)
+        assert candidate is not None
+        meta = json.loads(candidate["metadata_json"])
+        self.assertEqual(meta["format"], "TROXNNUE")
+        self.assertEqual(meta["format_version"], 1)
+        self.assertEqual(meta["inputs"], 768)
+        self.assertEqual(meta["hidden"], 10)
+        self.assertEqual(meta["sha256"], sha)
+        self.assertEqual(meta["validation_loss"], 0.111)
+        self.assertEqual(meta["quantized_loss"], 0.222)
+        self.assertEqual(meta["positions"], 20)
+        self.assertEqual(meta["dataset"], {"name": "selfplay.txt", "size": 20})
+        self.assertEqual(meta["init_net"], {"name": "arsenic.nnue", "sha256": "abc"})
+        self.assertNotIn("ignored", meta)
+
+        public_path = self.config.nnue_publish_dir / candidate["public_path"]
+        self.assertTrue(public_path.is_file())
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{candidate_id}/promote", {"note": "too early"}
+        )
+        self.assertEqual(response.status_code, 302)
+        dropped = self.db.nnue_candidate_by_id(candidate_id)
+        assert dropped is not None
+        self.assertEqual(dropped["status"], "pending")
+        self.assertFalse((self.config.nnue_publish_dir / "arsenic.nnue").exists())
+
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{candidate_id}/accept", {"note": "tested"}
+        )
+        self.assertEqual(response.status_code, 302)
+        response = self.post_form(
+            admin,
+            f"/admin/nnue/candidates/{candidate_id}/promote",
+            {"note": "stronger at depth 10"},
+        )
+        self.assertEqual(response.status_code, 302)
+        promoted = self.db.nnue_candidate_by_id(candidate_id)
+        assert promoted is not None
+        self.assertEqual(promoted["status"], "promoted")
+        self.assertEqual(promoted["review_note"], "stronger at depth 10")
+        self.assertFalse(public_path.exists())
+        published = self.config.nnue_publish_dir
+        self.assertEqual((published / "arsenic.nnue").read_bytes(), blob)
+        self.assertEqual((published / "arsenic-v1.nnue").read_bytes(), blob)
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(manifest["status"], "official")
+        self.assertEqual(manifest["validation_loss"], 0.111)
+        self.assertEqual(manifest["quantized_loss"], 0.222)
+        self.assertEqual(manifest["contributors"], ["promoter"])
+        self.assertEqual(manifest["source_submission"], candidate_id)
+        self.assertEqual(manifest["promoted_by"], "admin")
+        self.assertEqual(manifest["sha256"]["nnue"], sha)
+        self.assertIn("nnue_versioned", manifest["files"])
+        state = self.db.get_nnue_state()
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["hidden"], 10)
+        self.assertEqual(state["weights_path"], "nnue/weights-v1.npz")
+        self.assertTrue((self.data_dir / state["weights_path"]).is_file())
+        page = self.client.get("/nnue")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Validation loss", page.data)
+        self.assertIn(b"0.111000", page.data)
+        manifest_response = self.client.get("/nnue/manifest.json")
+        self.assertEqual(manifest_response.status_code, 200)
+        self.assertEqual(manifest_response.get_json()["version"], 1)
+        download = self.client.get("/nnue/weights/arsenic.nnue")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, blob)
+
+    def test_nnue_distributed_disabled_hides_legacy_routes(self) -> None:
+        admin = self.make_admin_client()
+        self.make_user("plainuser")
+        self.config.nnue_distributed_enabled = False
+        try:
+            self.assertEqual(self.client.get("/worker/arsenic_nnue.py").status_code, 200)
+            requirements = self.client.get("/worker/nnue_requirements.txt")
+            self.assertEqual(requirements.status_code, 200)
+            self.assertIn(b"torch", requirements.data)
+            self.assertEqual(self.client.get("/worker/nnue_worker.py").status_code, 404)
+            self.assertEqual(self.client.get("/worker/nnue_train.py").status_code, 404)
+            self.assertEqual(self.client.post("/api/nnue/heartbeat").status_code, 404)
+            self.assertEqual(self.client.post("/api/nnue/register", json={}).status_code, 404)
+            self.assertEqual(self.client.post("/api/nnue/claim").status_code, 404)
+            self.assertEqual(self.client.get("/api/nnue/weights/0").status_code, 404)
+            self.assertEqual(self.client.post("/api/nnue/submit").status_code, 401)
+            page = self.client.get("/nnue")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"selfplay", page.data)
+            self.assertNotIn(b"--input positions.txt", page.data)
+            self.assertNotIn(b"gradient shards", page.data)
+            admin_page = admin.get("/admin/nnue")
+            self.assertEqual(admin_page.status_code, 200)
+            self.assertIn(b"Offline submissions", admin_page.data)
+            self.assertNotIn(b"Start a fresh distributed run", admin_page.data)
+            self.assertNotIn(b"Distributed run controls", admin_page.data)
+            response = self.post_form(admin, "/admin/nnue/pause", {})
+            self.assertEqual(response.status_code, 404)
+            response = self.post_form(
+                admin, "/admin/nnue/trainers/1/approve", {}
+            )
+            self.assertEqual(response.status_code, 404)
+            account = self.app.test_client()
+            self.login(account, "plainuser")
+            account_page = account.get("/account")
+            self.assertEqual(account_page.status_code, 200)
+            self.assertNotIn(b"NNUE trainers", account_page.data)
+        finally:
+            self.config.nnue_distributed_enabled = True
 
     def test_nnue_initial_file_upload_becomes_baseline(self) -> None:
         admin = self.make_admin_client()

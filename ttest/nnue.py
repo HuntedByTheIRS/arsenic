@@ -68,7 +68,7 @@ def split_line(line: str) -> tuple[str, str]:
         fen, result = line.split("\t", 1)
         return fen.strip(), result.strip()
     fields = line.split()
-    if len(fields) < 8:
+    if len(fields) < 7:
         raise NnueError("expected a FEN followed by a result")
     return " ".join(fields[:-1]), fields[-1]
 

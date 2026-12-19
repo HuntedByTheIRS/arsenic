@@ -4,14 +4,15 @@
 {% block content %}
 {% set state = view.state %}
 {% set manifest = view.manifest %}
+{% set validation_loss = manifest.validation_loss if manifest and manifest.validation_loss is defined and manifest.validation_loss is not none else (manifest.train_loss if manifest and manifest.train_loss is defined and manifest.train_loss is not none else none) %}
 <div class="page-head">
   <div>
     <p class="eyebrow">Neural network training</p>
     <h1>NNUE training</h1>
-    <p class="muted">Train Arsenic's evaluation network offline on your own data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}</a>.</p>
+    <p class="muted">Train Arsenic's evaluation network offline on self-play data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}</a>.</p>
   </div>
   <div class="page-actions">
-    <a class="btn btn-primary" href="/worker/arsenic_nnue.py" download>Download trainer</a>
+    <a class="btn btn-primary" href="{{ url_for('nnue.download_offline_nnue_tool') }}">Download trainer</a>
     {% if current_user %}
     <a class="btn" href="{{ url_for('account.account') }}">Get a worker key</a>
     {% else %}
@@ -23,7 +24,7 @@
 <section class="stat-grid">
   <div class="stat-card">
     <div class="stat-label">Published version</div>
-    <div class="stat-value">{{ manifest.version if manifest and manifest.version is not none else '-' }}</div>
+    <div class="stat-value">{{ manifest.version if manifest and manifest.version is defined and manifest.version is not none else '-' }}</div>
     <div class="stat-note">TROXNNUE v1 · 768 inputs</div>
   </div>
   <div class="stat-card">
@@ -32,8 +33,8 @@
     <div class="stat-note">accumulator width</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Train loss</div>
-    <div class="stat-value">{{ '%.6f'|format(manifest.train_loss) if manifest and manifest.train_loss is not none else '-' }}</div>
+    <div class="stat-label">Validation loss</div>
+    <div class="stat-value">{{ '%.6f'|format(validation_loss) if validation_loss is not none else '-' }}</div>
     <div class="stat-note">last published network</div>
   </div>
   <div class="stat-card">
@@ -61,8 +62,9 @@
     </div>
     {% if manifest %}
     <dl class="config-list" style="margin-top: 0.8rem">
-      <dt>Version</dt><dd>{{ manifest.version if manifest.version is not none else '-' }}</dd>
-      <dt>Validation loss</dt><dd class="mono">{{ '%.6f'|format(manifest.train_loss) if manifest.train_loss is not none else '-' }}</dd>
+      <dt>Version</dt><dd>{{ manifest.version if manifest.version is defined else '-' }}</dd>
+      <dt>Validation loss</dt><dd class="mono">{{ '%.6f'|format(validation_loss) if validation_loss is not none else '-' }}</dd>
+      <dt>Quantized loss</dt><dd class="mono">{{ '%.6f'|format(manifest.quantized_loss) if manifest.quantized_loss is defined and manifest.quantized_loss is not none else '-' }}</dd>
       <dt>Contributors</dt><dd>{{ manifest.contributors|join(', ') if manifest.contributors else '-' }}</dd>
       <dt>NNUE SHA-256</dt><dd class="mono">{{ manifest.sha256.nnue }}</dd>
     </dl>
@@ -75,54 +77,78 @@
   <section class="panel">
     <div class="panel-head">
       <h2>Offline workflow</h2>
-      <span class="muted small">single tool</span>
+      <span class="muted small">one tool</span>
     </div>
-    <p>Train on your own positions with one script. It uses the GPU and CPU together when CUDA is available, writes a <code>.nnue</code> file and a JSON manifest, and needs no live server connection. Submit the file when you are ready for review.</p>
+    <p>Generate self-play games with Arsenic, train on the resulting positions, then submit the finished network for review. The trainer needs no live server connection and uses GPU and CPU together when CUDA is available.</p>
     <dl class="config-list">
-      <dt>Requirements</dt><dd>Python 3, NumPy, PyTorch (CUDA optional)</dd>
-      <dt>Input format</dt><dd>One FEN per line, <code>|</code>, then result <code>1-0</code>, <code>0-1</code>, <code>1/2-1/2</code>, or a number in [0, 1]</dd>
-      <dt>Review</dt><dd>Submitted networks appear as pending at <code>/admin/nnue</code> until an administrator accepts or rejects them</dd>
+      <dt>Requirements</dt><dd>Python 3, NumPy, PyTorch (CUDA optional), and a built Arsenic binary</dd>
+      <dt>Data</dt><dd>Self-play games become one FEN per line with a result token; the tool deduplicates positions and writes <code>build/nnue/selfplay.txt</code></dd>
+      <dt>Review</dt><dd>Submitted networks are published under <code>potential/</code> until an administrator accepts them; accepted networks can be promoted to official releases</dd>
     </dl>
   </section>
 </div>
 
 <section class="panel">
   <div class="panel-head">
-    <h2>Train offline</h2>
+    <h2>Train from self-play</h2>
     <span class="muted small">Python 3 + NumPy + PyTorch</span>
   </div>
   <div class="steps">
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h2>Download the trainer</h2>
-        <div class="code-copy"><code>curl -O {{ config.public_url }}/worker/arsenic_nnue.py</code></div>
-        <p>One file handles training, inspection, and submission.</p>
+        <h2>Build Arsenic</h2>
+        <div class="code-copy"><code>./build.sh --release --native arsenic</code></div>
+        <p>Run this from an Arsenic checkout, or point <code>--engine</code> at any existing Arsenic binary.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-body">
-        <h2>Train on your data</h2>
-        <div class="code-copy"><code>python3 arsenic_nnue.py train \
-  --input positions.txt --out my-net.nnue \
-  --hidden 256 --epochs 20 --batch-size 1024 \
-  --cpu-fraction 0.05</code></div>
-        <p>On CUDA machines the default path trains weights on the GPU while a CPU thread prepares the next sparse feature batch. Add <code>--cpu-fraction 0.05</code> to run concurrent GPU and CPU gradient shards, or use <code>--device cpu</code> for a CPU only run. Pass <code>--init-net arsenic.nnue</code> to start from the current published network. The trainer writes <code>my-net.nnue</code> and <code>my-net.nnue.json</code>.</p>
+        <h2>Install the offline trainer</h2>
+        <div class="code-copy"><code>mkdir -p ~/arsenic-nnue && cd ~/arsenic-nnue
+python3 -m venv .venv
+source .venv/bin/activate
+curl -O {{ config.public_url }}/worker/arsenic_nnue.py
+curl -O {{ config.public_url }}/worker/nnue_requirements.txt
+pip install -r nnue_requirements.txt</code></div>
+        <p>One script handles self-play generation, training, inspection, and submission.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
-        <h2>Submit the network</h2>
-        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>, then upload the network and its manifest for review.</p>
-        <div class="code-copy"><code>python3 arsenic_nnue.py submit \
-  --net my-net.nnue --server {{ config.public_url }} \
+        <h2>Generate self-play positions</h2>
+        <div class="code-copy"><code>python3 arsenic_nnue.py selfplay \
+  --engine /path/to/arsenic/build/arsenic/arsenic \
+  --out build/nnue/selfplay.txt \
+  --games 20 --depth 4 --max-plies 100 \
+  --positions-per-game 24</code></div>
+        <p>The engine plays both sides from randomized openings and labels every sampled position with the game result. Raise <code>--games</code> and <code>--depth</code> for more data. Use <code>--threads</code> to set engine threads and <code>--hash</code> for the transposition table size in MB.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">4</div>
+      <div class="step-body">
+        <h2>Train the network</h2>
+        <div class="code-copy"><code>python3 arsenic_nnue.py train \
+  --input build/nnue/selfplay.txt --out build/nnue/my-net.nnue \
+  --hidden 256 --epochs 20 --batch-size 1024 \
+  --cpu-fraction 0.05</code></div>
+        <p>On CUDA machines the default path trains weights on the GPU while a CPU thread prepares the next sparse feature batch. Add <code>--cpu-fraction 0.05</code> to split each batch between GPU and CPU gradient work, or use <code>--device cpu</code> for a CPU only run. Pass <code>--init-net build/nnue/arsenic.nnue</code> to start from the current published network after downloading it with <code>curl -O {{ view.public_url }}/arsenic.nnue</code>. The trainer writes <code>my-net.nnue</code> and <code>my-net.nnue.json</code>.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">5</div>
+      <div class="step-body">
+        <h2>Inspect and submit</h2>
+        <div class="code-copy"><code>python3 arsenic_nnue.py inspect --net build/nnue/my-net.nnue
+python3 arsenic_nnue.py submit \
+  --net build/nnue/my-net.nnue --server {{ config.public_url }} \
   --key YOUR_WORKER_KEY</code></div>
-        <p>Use <code>python3 arsenic_nnue.py inspect --net my-net.nnue</code> to verify the file before sending it.</p>
+        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>. Pending networks appear at <code>{{ view.public_url }}/potential/</code> and at <code>/admin/nnue</code> for review.</p>
       </div>
     </div>
   </div>
 </section>
-
 {% endblock %}

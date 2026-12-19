@@ -85,10 +85,20 @@ class Config:
     nnue_result_limit: int = 16 * 1024 * 1024
     nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
     nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
+    nnue_distributed_enabled: bool = False
 
     @property
     def nnue_potential_dir(self) -> Path:
         return self.nnue_publish_dir / "potential"
+
+    @property
+    def nnue_requirements_path(self) -> Path:
+        folder = self.match_script.parent / "nnue"
+        candidate = folder / "requirements.txt"
+        if candidate.is_file():
+            return candidate.resolve()
+        return (SOURCE_ROOT / "tools" / "nnue" / "requirements.txt").resolve()
+
     auto_approve_trainers: bool = False
     nnue_keep_versions: int = 10
     rate_limit_per_minute: int = 180
@@ -263,6 +273,9 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         ),
         nnue_publish_dir=args.nnue_publish_dir,
         nnue_public_url=args.nnue_public_url.rstrip("/"),
+        nnue_distributed_enabled=_bool_env(
+            env.get("TTEST_NNUE_DISTRIBUTED"), False
+        ),
         nnue_keep_versions=int(env.get("TTEST_NNUE_KEEP_VERSIONS", "10")),
         secure_cookies=(
             not args.no_secure_cookies
