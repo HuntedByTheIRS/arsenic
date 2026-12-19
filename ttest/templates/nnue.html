@@ -3,88 +3,51 @@
 {% block title %}NNUE training{% endblock %}
 {% block content %}
 {% set state = view.state %}
-{% set current_round = view['round'] %}
+{% set manifest = view.manifest %}
 <div class="page-head">
   <div>
     <p class="eyebrow">Neural network training</p>
     <h1>NNUE training</h1>
-    <p class="muted">Help train Arsenic's evaluation network from your own GPU or CPU. The server averages submitted weights and publishes them at <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}</a>.</p>
+    <p class="muted">Train Arsenic's evaluation network offline on your own data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}</a>.</p>
   </div>
   <div class="page-actions">
+    <a class="btn btn-primary" href="/worker/arsenic_nnue.py" download>Download trainer</a>
     {% if current_user %}
-    <a class="btn btn-primary" href="{{ url_for('account.account') }}">Get a worker key</a>
+    <a class="btn" href="{{ url_for('account.account') }}">Get a worker key</a>
     {% else %}
-    <a class="btn btn-primary" href="{{ url_for('auth.register') }}">Create an account</a>
+    <a class="btn" href="{{ url_for('auth.register') }}">Create an account</a>
     {% endif %}
-    <a class="btn" href="/worker/nnue_worker.py" download>Download trainer</a>
   </div>
 </div>
 
-{% if state.last_error %}
-<div class="alert alert-error">{{ state.last_error }}</div>
-{% endif %}
-
 <section class="stat-grid">
   <div class="stat-card">
-    <div class="stat-label">Training state</div>
-    <div class="stat-value status-text">{{ status_badge(state.status) }}</div>
-    <div class="stat-note">model version {{ state.version }}</div>
+    <div class="stat-label">Published version</div>
+    <div class="stat-value">{{ manifest.version if manifest and manifest.version is not none else '-' }}</div>
+    <div class="stat-note">TROXNNUE v1 · 768 inputs</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Hidden size</div>
-    <div class="stat-value">{{ state.hidden }}</div>
-    <div class="stat-note">768 inputs · TROXNNUE v1</div>
+    <div class="stat-value">{{ manifest.hidden if manifest and manifest.hidden else state.hidden }}</div>
+    <div class="stat-note">accumulator width</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Dataset</div>
-    <div class="stat-value">{{ '{:,}'.format(state.dataset_positions) }}</div>
-    <div class="stat-note">positions on the server</div>
+    <div class="stat-label">Train loss</div>
+    <div class="stat-value">{{ '%.6f'|format(manifest.train_loss) if manifest and manifest.train_loss is not none else '-' }}</div>
+    <div class="stat-note">last published network</div>
   </div>
   <div class="stat-card">
-    <div class="stat-label">Trainers</div>
-    <div class="stat-value">{{ view.trainer_counts.approved }}</div>
-    <div class="stat-note">{{ view.trainer_counts.pending }} pending approval</div>
+    <div class="stat-label">Files server</div>
+    <div class="stat-value"><a href="{{ view.public_url }}/arsenic.nnue">arsenic.nnue</a></div>
+    <div class="stat-note"><a href="{{ view.public_url }}/manifest.json">manifest.json</a></div>
   </div>
 </section>
 
-{% if state.status == 'disabled' %}
-<section class="panel">
-  <div class="panel-head"><h2>No training run yet</h2></div>
-  <p class="muted">An administrator needs to upload a dataset and start a fresh training run in the <a href="{{ url_for('admin.nnue_page') if current_user and current_user.role == 'admin' else '/admin/nnue' }}">NNUE admin panel</a>. Once a run is active, volunteers can claim dataset shards from this page.</p>
-  {% if not view.manifest %}
-  <p class="empty-note">No weights have been published yet.</p>
-  {% endif %}
-</section>
-{% else %}
 <div class="two-col">
   <section class="panel">
     <div class="panel-head">
-      <h2>Current round</h2>
-      {% if current_round %}<span class="muted small">version {{ current_round.base_version }} → {{ current_round.version }}</span>{% endif %}
-    </div>
-    {% if current_round %}
-    <div class="progress-info">
-      <span>{{ current_round.submissions }} / {{ current_round.target_submissions }} submissions</span>
-      <span>{{ current_round.positions }} positions assigned</span>
-    </div>
-    <div class="progress"><span style="width: {{ '%.1f'|format(current_round.submissions / current_round.target_submissions * 100) }}%"></span></div>
-    <dl class="config-list" style="margin-top: 0.9rem">
-      <dt>Base version</dt><dd>v{{ current_round.base_version }}</dd>
-      <dt>Next version</dt><dd>v{{ current_round.version }}</dd>
-      <dt>Learning rate</dt><dd class="mono">{{ state.learning_rate }}</dd>
-      <dt>Batch size</dt><dd class="mono">{{ state.batch_size }}</dd>
-      <dt>Epochs per shard</dt><dd class="mono">{{ state.epochs }}</dd>
-      <dt>Target submissions</dt><dd class="mono">{{ state.target_submissions }}</dd>
-    </dl>
-    {% else %}
-    <p class="empty-note">No collecting round right now. The next round starts when training resumes.</p>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
       <h2>Published weights</h2>
-      <span class="tag tag-accent">live</span>
+      <span class="tag tag-accent">download</span>
     </div>
     {% if view.nnue_exists %}
     <div class="code-copy">
@@ -95,56 +58,80 @@
     <div class="form-actions">
       <a class="btn btn-sm" href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">Files server</a>
       <a class="btn btn-sm" href="{{ view.public_url }}/manifest.json" target="_blank" rel="noopener">manifest.json</a>
-      {% if view.manifest.version %}
-      <a class="btn btn-sm" href="{{ view.public_url }}/arsenic-v{{ view.manifest.version }}.nnue" target="_blank" rel="noopener">v{{ view.manifest.version }} archive</a>
+      {% if manifest and manifest.version is not none %}
+      <a class="btn btn-sm" href="{{ view.public_url }}/arsenic-v{{ manifest.version }}.nnue" target="_blank" rel="noopener">v{{ manifest.version }} archive</a>
       {% endif %}
     </div>
-    {% if view.manifest %}
+    {% if manifest %}
     <dl class="config-list" style="margin-top: 0.8rem">
-      <dt>Version</dt><dd>{{ view.manifest.version }}</dd>
-      <dt>Train loss</dt><dd class="mono">{{ '%.6f'|format(view.manifest.train_loss) if view.manifest.train_loss is not none else '-' }}</dd>
-      <dt>Contributors</dt><dd>{{ view.manifest.contributors|join(', ') if view.manifest.contributors else '-' }}</dd>
-      <dt>NNUE SHA-256</dt><dd class="mono">{{ view.manifest.sha256.nnue }}</dd>
+      <dt>Version</dt><dd>{{ manifest.version if manifest.version is not none else '-' }}</dd>
+      <dt>Validation loss</dt><dd class="mono">{{ '%.6f'|format(manifest.train_loss) if manifest.train_loss is not none else '-' }}</dd>
+      <dt>Contributors</dt><dd>{{ manifest.contributors|join(', ') if manifest.contributors else '-' }}</dd>
+      <dt>NNUE SHA-256</dt><dd class="mono">{{ manifest.sha256.nnue }}</dd>
     </dl>
     {% endif %}
     {% else %}
-    <p class="empty-note">Weights will appear here and on the files server after the first round completes.</p>
+    <p class="empty-note">No network has been published yet.</p>
     {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Offline workflow</h2>
+      <span class="muted small">single tool</span>
+    </div>
+    <p>Train on your own positions with one script. It uses the GPU and CPU together when CUDA is available, writes a <code>.nnue</code> file and a JSON manifest, and needs no live server connection. Submit the file when you are ready for review.</p>
+    <dl class="config-list">
+      <dt>Requirements</dt><dd>Python 3, NumPy, PyTorch (CUDA optional)</dd>
+      <dt>Input format</dt><dd>One FEN per line, <code>|</code>, then result <code>1-0</code>, <code>0-1</code>, <code>1/2-1/2</code>, or a number in [0, 1]</dd>
+      <dt>Review</dt><dd>Submitted networks appear as pending at <code>/admin/nnue</code> until an administrator accepts or rejects them</dd>
+    </dl>
   </section>
 </div>
 
 <section class="panel">
   <div class="panel-head">
-    <h2>Trainers</h2>
-    <span class="muted small">{{ trainers|length }} approved</span>
+    <h2>Train offline</h2>
+    <span class="muted small">Python 3 + NumPy + PyTorch</span>
   </div>
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead><tr><th>Trainer</th><th>Owner</th><th>Device</th><th>State</th><th>Tasks</th><th>Positions</th><th>Last seen</th></tr></thead>
-      <tbody>
-        {% for trainer in trainers %}
-        <tr>
-          <td><strong>{{ trainer.name }}</strong> <span class="muted">#{{ trainer.id }}</span></td>
-          <td><a href="{{ url_for('main.user_profile', username=trainer.owner) }}">{{ trainer.owner }}</a></td>
-          <td class="mono">{{ trainer.device }}{% if trainer.gpu_name %} · {{ trainer.gpu_name }}{% endif %}</td>
-          <td>{% if trainer.online %}<span class="online-dot"></span>online{% else %}<span class="offline-dot"></span><span class="muted">offline</span>{% endif %}</td>
-          <td>{{ trainer.tasks_done }}</td>
-          <td>{{ trainer.positions_done }}</td>
-          <td>{{ trainer.last_seen|age }}</td>
-        </tr>
-        {% else %}
-        <tr><td colspan="7" class="empty-row">No approved trainers yet. Be the first to join.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="steps">
+    <div class="step">
+      <div class="step-num">1</div>
+      <div class="step-body">
+        <h2>Download the trainer</h2>
+        <div class="code-copy"><code>curl -O {{ config.public_url }}/worker/arsenic_nnue.py</code></div>
+        <p>One file handles training, inspection, and submission.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">2</div>
+      <div class="step-body">
+        <h2>Train on your data</h2>
+        <div class="code-copy"><code>python3 arsenic_nnue.py train \
+  --input positions.txt --out my-net.nnue \
+  --hidden 256 --epochs 20 --batch-size 1024 \
+  --cpu-fraction 0.05</code></div>
+        <p>On CUDA machines the default path trains weights on the GPU while a CPU thread prepares the next sparse feature batch. Add <code>--cpu-fraction 0.05</code> to run concurrent GPU and CPU gradient shards, or use <code>--device cpu</code> for a CPU only run. Pass <code>--init-net arsenic.nnue</code> to start from the current published network. The trainer writes <code>my-net.nnue</code> and <code>my-net.nnue.json</code>.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">3</div>
+      <div class="step-body">
+        <h2>Submit the network</h2>
+        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>, then upload the network and its manifest for review.</p>
+        <div class="code-copy"><code>python3 arsenic_nnue.py submit \
+  --net my-net.nnue --server {{ config.public_url }} \
+  --key YOUR_WORKER_KEY</code></div>
+        <p>Use <code>python3 arsenic_nnue.py inspect --net my-net.nnue</code> to verify the file before sending it.</p>
+      </div>
+    </div>
   </div>
 </section>
-{% endif %}
 
 <section class="panel">
   <div class="panel-head">
-    <h2>Rounds</h2>
-    <span class="muted small">Newest first</span>
+    <h2>Published history</h2>
+    <span class="muted small">newest first</span>
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -167,44 +154,10 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="7" class="empty-row">No rounds yet.</td></tr>
+        <tr><td colspan="7" class="empty-row">No published networks yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
-  </div>
-</section>
-
-<section class="panel">
-  <div class="panel-head">
-    <h2>Run a trainer</h2>
-    <span class="muted small">Python 3 + NumPy + PyTorch</span>
-  </div>
-  <div class="steps">
-    <div class="step">
-      <div class="step-num">1</div>
-      <div class="step-body">
-        <h2>Create a worker key</h2>
-        <p>Use the same account worker key as game workers. Create or copy one from your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>. New trainers need administrator approval before they receive tasks.</p>
-      </div>
-    </div>
-    <div class="step">
-      <div class="step-num">2</div>
-      <div class="step-body">
-        <h2>Download the trainer</h2>
-        <div class="code-copy"><code>mkdir -p ~/ttest-nnue && cd ~/ttest-nnue
-curl -O {{ config.public_url }}/worker/nnue_train.py
-curl -O {{ config.public_url }}/worker/nnue_worker.py</code></div>
-      </div>
-    </div>
-    <div class="step">
-      <div class="step-num">3</div>
-      <div class="step-body">
-        <h2>Train from your GPU and CPU</h2>
-        <div class="code-copy"><code>python3 nnue_worker.py --server {{ config.public_url }} \
-  --key YOUR_WORKER_KEY --name my-machine</code></div>
-        <p>On CUDA machines the trainer runs batches on the GPU while a CPU thread prepares the next sparse feature batch. Add <code>--cpu-fraction 0.05</code> to run concurrent GPU and CPU gradient shards, or <code>--device cpu</code> to contribute CPU-only compute. Use <code>--once</code> for one task and <code>--threads N</code> to set PyTorch CPU threads.</p>
-      </div>
-    </div>
   </div>
 </section>
 {% endblock %}

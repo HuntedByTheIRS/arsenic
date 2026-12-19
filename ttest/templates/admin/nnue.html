@@ -78,7 +78,7 @@
 <section class="panel form-panel">
   <div class="panel-head">
     <h2>Start a fresh NNUE run</h2>
-    <p class="muted">Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
+    <p class="muted">Distributed training is paused. Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
   </div>
   <form method="post" action="{{ url_for('admin.nnue_configure') }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -125,6 +125,66 @@
       <button type="submit" class="btn btn-primary" data-confirm="Start a fresh run and cancel any active round?">Start fresh run</button>
     </div>
   </form>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Offline submissions</h2>
+    <span class="muted small">{{ candidates|length }} received</span>
+  </div>
+  <p class="muted">Networks trained with <code>arsenic_nnue.py</code> and uploaded through <code>/api/nnue/submit</code> land here for review. Accepting or rejecting a submission records your decision and notes it in the audit log. Download a network to test it locally before deciding.</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Submission</th><th>Owner</th><th>Network</th><th>Metrics</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for candidate in candidates %}
+        <tr>
+          <td><strong>#{{ candidate.id }}</strong><div class="muted tiny">{{ candidate.created_at|dt }}</div></td>
+          <td><a href="{{ url_for('main.user_profile', username=candidate.username) }}">{{ candidate.username }}</a></td>
+          <td>
+            <strong>{{ candidate.filename }}</strong>
+            <div class="muted tiny mono">hidden {{ candidate.hidden }} · {{ candidate.size }} B</div>
+            <div class="muted tiny mono" title="{{ candidate.sha256 }}">sha {{ candidate.sha256[:16] }}</div>
+            {% if candidate.notes %}<div class="muted small">{{ candidate.notes }}</div>{% endif %}
+          </td>
+          <td>
+            {% if candidate.metadata.validation_loss is defined and candidate.metadata.validation_loss is not none %}
+            <div class="mono tiny">val {{ '%.6f'|format(candidate.metadata.validation_loss) }}</div>
+            {% endif %}
+            {% if candidate.metadata.positions is defined %}
+            <div class="muted tiny">{{ candidate.metadata.positions }} positions</div>
+            {% endif %}
+            {% if candidate.metadata.epochs is defined %}
+            <div class="muted tiny">{{ candidate.metadata.epochs }} epochs</div>
+            {% endif %}
+          </td>
+          <td>
+            {{ status_badge(candidate.status) }}
+            {% if candidate.reviewer %}<div class="muted tiny">{{ candidate.reviewer }}</div>{% endif %}
+            {% if candidate.review_note %}<div class="muted tiny">{{ candidate.review_note }}</div>{% endif %}
+          </td>
+          <td class="actions-cell">
+            <a class="btn btn-sm" href="{{ url_for('admin.nnue_candidate_download', candidate_id=candidate.id) }}">Download</a>
+            {% if candidate.status != 'accepted' %}
+            <form method="post" action="{{ url_for('admin.nnue_candidate_review', candidate_id=candidate.id, action='accept') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Accept</button>
+            </form>
+            {% endif %}
+            {% if candidate.status != 'rejected' %}
+            <form method="post" action="{{ url_for('admin.nnue_candidate_review', candidate_id=candidate.id, action='reject') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Reject</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">No offline networks submitted yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
 
 <section class="panel">

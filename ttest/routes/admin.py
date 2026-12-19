@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask import (
     Blueprint, abort, current_app, flash, g, redirect, render_template, request,
-    url_for,
+    send_file, url_for,
 )
 
 from ..auth import admin_required
@@ -216,7 +216,47 @@ def nnue_page():
         rounds=view["rounds"],
         trainers=view["trainers"],
         trainer_counts=view["trainer_counts"],
+        candidates=svc.list_nnue_candidates(),
     )
+
+
+@bp.get("/nnue/candidates/<int:candidate_id>/download")
+@admin_required
+def nnue_candidate_download(candidate_id: int):
+    svc = service()
+    path = svc.nnue_candidate_path(candidate_id)
+    if path is None:
+        abort(404)
+    row = svc.db.nnue_candidate_by_id(candidate_id)
+    filename = (row or {}).get("filename") or "network.nnue"
+    return send_file(
+        path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=filename,
+        max_age=0,
+    )
+
+
+@bp.post("/nnue/candidates/<int:candidate_id>/<action>")
+@admin_required
+def nnue_candidate_review(candidate_id: int, action: str):
+    svc = service()
+    statuses = {"accept": "accepted", "reject": "rejected", "pending": "pending"}
+    if action not in statuses:
+        abort(404)
+    note = request.form.get("note", "")
+    try:
+        candidate = svc.review_nnue_candidate(
+            candidate_id, statuses[action], g.user, note, client_ip()
+        )
+    except ServiceError as error:
+        flash(error.message, "error")
+    else:
+        flash(
+            f"Submission #{candidate['id']} marked {candidate['status']}.", "success"
+        )
+    return redirect(url_for("admin.nnue_page"))
 
 
 @bp.post("/nnue/configure")

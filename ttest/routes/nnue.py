@@ -84,6 +84,20 @@ def download_trainer_worker():
     )
 
 
+@bp.get("/worker/arsenic_nnue.py")
+def download_offline_nnue_tool():
+    source = service().config.nnue_train_script
+    if not source.is_file():
+        abort(404)
+    return send_file(
+        source,
+        mimetype="text/x-python; charset=utf-8",
+        as_attachment=False,
+        download_name="arsenic_nnue.py",
+        max_age=0,
+    )
+
+
 @bp.get("/worker/nnue_train.py")
 def download_trainer_library():
     source = service().config.nnue_train_script
@@ -220,6 +234,31 @@ def task_data(task_id: int) -> Any:
             "Cache-Control": "no-store",
         },
     )
+
+
+@nnue_api_bp.post("/submit")
+def submit_offline_network() -> Any:
+    svc = service()
+    owner = svc.nnue_submitter_for_key(bearer_token())
+    if owner is None:
+        return jsonify({"error": "a valid account worker key is required"}), 401
+    rate_limit("nnue_submit", svc.config.rate_limit_per_minute, 60.0)
+    try:
+        payload = json_body()
+        candidate = svc.submit_nnue_candidate(payload, owner, client_ip())
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(
+        {
+            "id": int(candidate["id"]),
+            "status": candidate["status"],
+            "sha256": candidate["sha256"],
+            "hidden": int(candidate["hidden"]),
+            "size": int(candidate["size"]),
+        }
+    ), 201
 
 
 @nnue_api_bp.get("/weights/<int:version>")

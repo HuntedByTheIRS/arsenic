@@ -1180,6 +1180,97 @@ class TTestCase(unittest.TestCase):
             ["arsenic-v3.nnue", "arsenic-v4.nnue", "weights-v3.npz", "weights-v4.npz"],
         )
 
+    def test_nnue_offline_submission_and_review(self) -> None:
+        admin = self.make_admin_client()
+        user = self.make_user("trainer")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_offline_submit_key"
+        self.db.create_worker_token(user["id"], "offline", token_hash(raw_key), 1.0)
+        starter = nnue.init_weights(10, 3)
+        blob, _ = nnue.serialize_nnue(starter)
+        import base64
+
+        payload = {
+            "filename": "my-net.nnue",
+            "nnue_b64": base64.b64encode(blob).decode("ascii"),
+            "metadata": {
+                "validation_loss": 0.123,
+                "positions": 20,
+                "epochs": 2,
+            },
+            "notes": "trained on local games",
+        }
+        response = self.client.post("/api/nnue/submit", json=payload)
+        self.assertEqual(response.status_code, 401)
+        response = self.client.post(
+            "/api/nnue/submit", json=payload,
+            headers={"Authorization": "Bearer wrong-key"},
+        )
+        self.assertEqual(response.status_code, 401)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        response = self.client.post("/api/nnue/submit", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        body = response.get_json()
+        self.assertEqual(body["status"], "pending")
+        self.assertEqual(body["hidden"], 10)
+        self.assertEqual(body["size"], len(blob))
+        self.assertEqual(body["sha256"], hashlib.sha256(blob).hexdigest())
+        candidate_id = body["id"]
+        candidate = self.db.nnue_candidate_by_id(candidate_id)
+        self.assertEqual(candidate["username"], "trainer")
+        self.assertEqual(candidate["notes"], "trained on local games")
+        path = self.service.nnue_candidate_path(candidate_id)
+        self.assertIsNotNone(path)
+        self.assertEqual(path.read_bytes(), blob)
+
+        response = self.client.get("/admin/nnue")
+        self.assertEqual(response.status_code, 302)
+        page = admin.get("/admin/nnue")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Offline submissions", page.data)
+        self.assertIn(b"my-net.nnue", page.data)
+        download = admin.get(f"/admin/nnue/candidates/{candidate_id}/download")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, blob)
+        response = self.post_form(
+            admin,
+            f"/admin/nnue/candidates/{candidate_id}/accept",
+            {"note": "tested at depth 8"},
+        )
+        self.assertEqual(response.status_code, 302)
+        accepted = self.db.nnue_candidate_by_id(candidate_id)
+        self.assertEqual(accepted["status"], "accepted")
+        self.assertEqual(accepted["reviewer"], "admin")
+        self.assertEqual(accepted["review_note"], "tested at depth 8")
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{candidate_id}/reject", {"note": "no"}
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.nnue_candidate_by_id(candidate_id)["status"], "rejected")
+
+        broken = bytearray(blob)
+        broken[64] ^= 0xFF
+        bad_payload = dict(payload, nnue_b64=base64.b64encode(bytes(broken)).decode())
+        response = self.client.post("/api/nnue/submit", json=bad_payload, headers=headers)
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/nnue/submit", json=dict(payload, metadata="nope"), headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/nnue/submit", json=dict(payload, nnue_b64="!!!"), headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
+
+        tool = self.client.get("/worker/arsenic_nnue.py")
+        self.assertEqual(tool.status_code, 200)
+        self.assertIn(b"Offline NNUE trainer", tool.data)
+        self.assertIn(b"def submit_network", tool.data)
+        train = self.client.get("/worker/nnue_train.py")
+        self.assertEqual(train.status_code, 200)
+        self.assertIn(b"train_distributed", train.data)
+
     def test_nnue_initial_file_upload_becomes_baseline(self) -> None:
         admin = self.make_admin_client()
         dataset = (

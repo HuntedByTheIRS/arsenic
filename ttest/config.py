@@ -107,10 +107,12 @@ class Config:
 
     @property
     def nnue_train_script(self) -> Path:
-        candidate = self.match_script.parent / "nnue" / "train.py"
-        if candidate.is_file():
-            return candidate.resolve()
-        return (SOURCE_ROOT / "tools" / "nnue" / "train.py").resolve()
+        folder = self.match_script.parent / "nnue"
+        for name in ("arsenic_nnue.py", "train.py"):
+            candidate = folder / name
+            if candidate.is_file():
+                return candidate.resolve()
+        return (SOURCE_ROOT / "tools" / "nnue" / "arsenic_nnue.py").resolve()
 
 
 def _bool_env(value: str | None, default: bool) -> bool:

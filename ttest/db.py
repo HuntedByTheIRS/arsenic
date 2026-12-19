@@ -1284,6 +1284,62 @@ class Database:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    # ------------------------------------------------------------------
+    # Offline NNUE network submissions
+    # ------------------------------------------------------------------
+    def create_nnue_candidate(
+        self, user_id: int, username: str, filename: str, sha256: str,
+        size: int, hidden: int, path: str, metadata_json: str, notes: str,
+        now: float,
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO nnue_candidates(user_id, username, filename, "
+                "sha256, size, hidden, path, metadata_json, notes, status, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    user_id, username, filename, sha256, size, hidden, path,
+                    metadata_json, notes, now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def nnue_candidate_by_id(self, candidate_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_candidates WHERE id = ?", (candidate_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_nnue_candidates(
+        self, limit: int = 100, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self.lock:
+            if status:
+                rows = self.conn.execute(
+                    "SELECT * FROM nnue_candidates WHERE status = ? "
+                    "ORDER BY id DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM nnue_candidates ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_nnue_candidate_review(
+        self, candidate_id: int, status: str, reviewer: str,
+        review_note: str, now: float,
+    ) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE nnue_candidates SET status = ?, reviewer = ?, "
+                "review_note = ?, reviewed_at = ? WHERE id = ?",
+                (status, reviewer, review_note, now, candidate_id),
+            )
+
     def counts(self) -> dict[str, int]:
         with self.lock:
             tests = self.conn.execute("SELECT COUNT(*) AS n FROM tests").fetchone()["n"]

@@ -218,6 +218,25 @@ CREATE TABLE IF NOT EXISTS nnue_submissions (
   created_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS nnue_candidates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  hidden INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewer TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  reviewed_at REAL
+);
+
 CREATE INDEX IF NOT EXISTS idx_nnue_trainers_user ON nnue_trainers(user_id);
 CREATE INDEX IF NOT EXISTS idx_nnue_tasks_round ON nnue_tasks(round_id, status);
 CREATE INDEX IF NOT EXISTS idx_nnue_submissions_round ON nnue_submissions(round_id, id);
+CREATE INDEX IF NOT EXISTS idx_nnue_candidates_status ON nnue_candidates(status, id);

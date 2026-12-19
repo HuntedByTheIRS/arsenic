@@ -28,6 +28,7 @@ from .utils import now_ts, safe_http_url, sha256_hex
 from .validation import (
     ValidationError,
     normalize_test_config,
+    validate_filename,
     validate_ref,
     validate_target,
 )
@@ -1475,6 +1476,107 @@ class TTestService:
             return None
         path = self.config.data_dir / state["nnue_path"]
         return path if path.is_file() else None
+
+    def nnue_submitter_for_key(self, key: str) -> dict[str, Any] | None:
+        if not key:
+            return None
+        token = self.db.worker_token_by_hash(token_hash(key.strip()))
+        if token is None or token["revoked_at"] is not None:
+            return None
+        owner = self.db.user_by_id(int(token["user_id"]))
+        if owner is None or owner["status"] != "active":
+            return None
+        self.db.touch_worker_token(int(token["id"]), now_ts())
+        return owner
+
+    def submit_nnue_candidate(
+        self, payload: dict[str, Any], owner: dict[str, Any], ip: str = ""
+    ) -> dict[str, Any]:
+        encoded = payload.get("nnue_b64")
+        if not isinstance(encoded, str) or not encoded:
+            raise ServiceError(400, "nnue_b64 is required")
+        try:
+            blob = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ServiceError(400, "nnue_b64 is not valid base64") from error
+        limit = min(self.config.nnue_result_limit, 4 * 1024 * 1024)
+        if len(blob) > limit:
+            raise ServiceError(413, "NNUE network exceeds the upload limit")
+        try:
+            weights = nnue.parse_nnue_bytes(blob)
+        except nnue.NnueError as error:
+            raise ServiceError(400, f"invalid NNUE network: {error}") from error
+        hidden = nnue.weights_hidden(weights)
+        raw_name = Path(str(payload.get("filename") or "network.nnue")).name
+        try:
+            filename = validate_filename(raw_name)
+        except ValidationError:
+            filename = "network.nnue"
+        if len(filename) > 128:
+            filename = filename[-128:]
+        metadata = payload.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            raise ServiceError(400, "metadata must be a JSON object")
+        metadata_json = json.dumps(metadata, sort_keys=True)
+        if len(metadata_json) > 32 * 1024:
+            raise ServiceError(400, "metadata is too large")
+        notes = str(payload.get("notes", ""))[:2000]
+        sha = hashlib.sha256(blob).hexdigest()
+        relative = Path("nnue") / "candidates" / f"candidate-{secrets.token_hex(12)}.nnue"
+        nnue.write_bytes_atomic(self.config.data_dir / relative, blob)
+        now = now_ts()
+        candidate_id = self.db.create_nnue_candidate(
+            int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
+            hidden, relative.as_posix(), metadata_json, notes, now,
+        )
+        self.audit(
+            str(owner["username"]), "nnue.submit",
+            f"candidate #{candidate_id} {filename} hidden={hidden} sha={sha[:16]}",
+            ip, int(owner["id"]), now,
+        )
+        row = self.db.nnue_candidate_by_id(candidate_id)
+        assert row is not None
+        return row
+
+    def list_nnue_candidates(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self.db.list_nnue_candidates(limit)
+        for row in rows:
+            try:
+                row["metadata"] = json.loads(row.get("metadata_json") or "{}")
+            except ValueError:
+                row["metadata"] = {}
+        return rows
+
+    def nnue_candidate_path(self, candidate_id: int) -> Path | None:
+        row = self.db.nnue_candidate_by_id(candidate_id)
+        if row is None:
+            return None
+        path = self.config.data_dir / row["path"]
+        return path if path.is_file() else None
+
+    def review_nnue_candidate(
+        self, candidate_id: int, status: str, actor: dict[str, Any],
+        note: str = "", ip: str = "",
+    ) -> dict[str, Any]:
+        if status not in ("pending", "accepted", "rejected"):
+            raise ServiceError(400, "invalid review status")
+        row = self.db.nnue_candidate_by_id(candidate_id)
+        if row is None:
+            raise ServiceError(404, "submission not found")
+        note = str(note).strip()[:1000]
+        now = now_ts()
+        self.db.update_nnue_candidate_review(
+            candidate_id, status, str(actor["username"]), note, now
+        )
+        self.audit(
+            str(actor["username"]), "nnue.review",
+            f"candidate #{candidate_id} {row['filename']} -> {status}"
+            + (f" ({note})" if note else ""),
+            ip, int(actor["id"]), now,
+        )
+        updated = self.db.nnue_candidate_by_id(candidate_id)
+        assert updated is not None
+        return updated
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()
