@@ -22,7 +22,14 @@ struct SpinOption {
   int max_value = 0;
 };
 
+struct StringOption {
+  std::string_view name;
+  std::string_view default_value;
+};
+
 using SpinOptionHandler = std::function<void(std::string_view, int)>;
+using StringOptionHandler =
+    std::function<void(std::string_view, std::string_view)>;
 using SearchHook = std::function<void(search::Limits&, const position::Position&,
                                       const time::Clock&)>;
 
@@ -35,6 +42,8 @@ struct EngineInfo {
   SpinOptionHandler on_spin_option{};
   SearchHook on_search_limits{};
   search::EvalFunction skeleton_eval = nullptr;
+  std::span<const StringOption> string_options{};
+  StringOptionHandler on_string_option{};
 };
 
 std::string move_to_uci(const move::Move& move);

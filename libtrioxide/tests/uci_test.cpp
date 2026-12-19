@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "trioxide/book.hpp"
@@ -886,6 +887,43 @@ int main() {
                    "option name Test Scale type spin default 10 min 0 max 20"),
           "advertises extra spin option");
     check(seen_value == 15, "extra spin option calls handler with valid value");
+  }
+
+  {
+    static constexpr std::array<StringOption, 2> options{{
+        {"EvalFile", "<empty>"},
+        {"Model Path", "none"},
+    }};
+    std::vector<std::string> seen_names;
+    std::vector<std::string> seen_values;
+    EngineInfo info{"ExtraEngine", "tester", "1.0"};
+    info.string_options = options;
+    info.on_string_option = [&seen_names, &seen_values](
+                                std::string_view name,
+                                std::string_view value) {
+      seen_names.emplace_back(name);
+      seen_values.emplace_back(value);
+    };
+    std::istringstream string_input(
+        "uci\n"
+        "setoption name EvalFile value weights/model.nnue\n"
+        "setoption name Model Path value a b c\n"
+        "quit\n");
+    std::ostringstream string_output;
+    run(info, string_input, string_output);
+    const std::string string_text = string_output.str();
+    check(contains(string_text,
+                   "option name EvalFile type string default <empty>"),
+          "advertises string option");
+    check(contains(string_text,
+                   "option name Model Path type string default none"),
+          "advertises string option with spaces");
+    check(seen_names.size() == 2 && seen_values.size() == 2 &&
+              seen_names[0] == "EvalFile" &&
+              seen_values[0] == "weights/model.nnue" &&
+              seen_names[1] == "Model Path" &&
+              seen_values[1] == "a b c",
+          "string option handler receives names and full values");
   }
 
   if (failures != 0) {

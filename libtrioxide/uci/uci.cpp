@@ -721,6 +721,10 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
              " min " + std::to_string(option.min_value) + " max " +
              std::to_string(option.max_value));
       }
+      for (const StringOption& option : info.string_options) {
+        emit("option name " + std::string(option.name) +
+             " type string default " + std::string(option.default_value));
+      }
       emit("uciok");
     } else if (command == "isready") {
       emit("readyok");
@@ -754,6 +758,17 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
                 info.on_spin_option) {
               stop_search();
               info.on_spin_option(option.name, parsed);
+            }
+            break;
+          }
+          for (const StringOption& option : info.string_options) {
+            if (to_lower(std::string(option.name)) != name) {
+              continue;
+            }
+            extra_option_handled = true;
+            stop_search();
+            if (info.on_string_option) {
+              info.on_string_option(option.name, value);
             }
             break;
           }
