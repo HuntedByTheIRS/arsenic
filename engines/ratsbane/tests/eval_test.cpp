@@ -58,6 +58,35 @@ int main() {
   }
   ratsbane::eval::reset_experiments();
 
+  // Skeleton evaluation is material plus piece squares only.
+  const auto start = trioxide::fen::parse_fen(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+  const auto knight = trioxide::fen::parse_fen(
+      "4k3/8/8/8/4N3/8/8/4K3 w - - 0 1");
+  if (!start.has_value() || !knight.has_value() ||
+      ratsbane::eval::evaluate_skeleton(*start) != 0 ||
+      ratsbane::eval::evaluate_skeleton(*knight) <= 0) {
+    std::cerr << "ratsbane skeleton evaluation failed\n";
+    return 1;
+  }
+
+  // Overloaded defender: the queen on d1 defends a rook and a bishop that
+  // are both attacked by black pieces.
+  const auto overloaded =
+      trioxide::fen::parse_fen("k2r2b1/8/8/8/8/1B1R4/8/3Q3K w - - 0 1");
+  if (!overloaded.has_value()) {
+    std::cerr << "ratsbane overload fen failed to parse\n";
+    return 1;
+  }
+  const auto overload_before = ratsbane::eval::evaluate(*overloaded);
+  ratsbane::eval::set_experiment_option("Overload Penalty", 30);
+  const auto overload_after = ratsbane::eval::evaluate(*overloaded);
+  if (overload_after >= overload_before) {
+    std::cerr << "ratsbane overload penalty did not change evaluation\n";
+    return 1;
+  }
+  ratsbane::eval::reset_experiments();
+
   std::cout << "ratsbane eval_test passed\n";
   return 0;
 }

@@ -34,6 +34,7 @@ struct EngineInfo {
   std::span<const SpinOption> spin_options{};
   SpinOptionHandler on_spin_option{};
   SearchHook on_search_limits{};
+  search::EvalFunction skeleton_eval = nullptr;
 };
 
 std::string move_to_uci(const move::Move& move);

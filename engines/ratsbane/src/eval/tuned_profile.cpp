@@ -1,0 +1,93 @@
+#include "trioxide/evaluation.hpp"
+
+namespace ratsbane::eval {
+
+trioxide::evaluation::Parameters make_tuned_profile() noexcept {
+  using trioxide::evaluation::TaperedValue;
+  trioxide::evaluation::Parameters p;
+  p.piece_values = {97, 325, 332, 497, 974, 0};
+  p.piece_square[0] = {0, 0, 0, 0, 0, 0, 0, 0, 6, 10, 10, -25, -25, 14, 14, 6, 6, -5, -10, -1, -2, -11, -6, 5, 0, 1, 0, 25, 25, -1, 0, 2, 6, 8, 12, 30, 31, 12, 7, 5, 12, 11, 25, 37, 37, 25, 12, 12, 62, 62, 62, 62, 62, 62, 61, 62, 0, 0, 0, 0, 0, 0, 0, 0};
+  p.piece_square[1] = {-62, -50, -37, -37, -37, -37, -50, -62, -50, -25, 0, 6, 6, 0, -25, -50, -37, 6, 11, 18, 18, 12, 6, -37, -37, 0, 18, 24, 25, 18, 0, -37, -37, 6, 18, 25, 26, 19, 6, -37, -37, 0, 12, 18, 18, 12, 0, -37, -50, -25, 0, 0, 0, 0, -25, -50, -62, -50, -37, -37, -37, -37, -50, -62};
+  p.piece_square[2] = {-25, -12, -14, -12, -12, -13, -12, -25, -12, 6, 0, 0, 0, 0, 6, -12, -12, 12, 12, 13, 12, 12, 12, -12, -12, 0, 12, 12, 12, 12, 0, -12, -12, 6, 6, 12, 12, 6, 6, -12, -12, 0, 6, 12, 12, 6, 0, -12, -12, 0, 0, 0, 0, 0, 0, -12, -25, -12, -12, -12, -12, -12, -12, -25};
+  p.piece_square[3] = {-1, 0, 0, 6, 7, 1, 0, 0, -6, 0, 0, 0, 0, -1, 0, -6, -6, 0, 0, 0, 0, 0, 0, -6, -6, 0, 0, 0, 0, 0, 0, -6, -6, 0, 0, 0, 0, 0, 0, -6, -6, 0, 0, 0, 0, 0, 0, -6, 6, 11, 12, 12, 12, 12, 12, 6, 0, 0, 0, 0, 0, 0, 0, -1};
+  p.piece_square[4] = {-25, -12, -12, -6, -6, -12, -12, -25, -12, 0, 7, 0, -1, 0, 0, -12, -12, 6, 6, 6, 6, 6, 0, -12, 0, 0, 6, 6, 6, 6, 0, -6, -6, 0, 6, 6, 6, 6, 0, -6, -12, 0, 6, 6, 6, 6, 0, -12, -12, 0, 0, 0, 0, 0, 0, -12, -25, -12, -12, -6, -6, -12, -12, -25};
+  p.piece_square[5] = {25, 37, 12, -1, 0, 11, 39, 25, 25, 25, 0, 0, 0, 0, 25, 25, -12, -25, -25, -25, -25, -25, -25, -12, -25, -37, -37, -50, -50, -37, -37, -25, -37, -50, -50, -62, -62, -50, -50, -37, -37, -50, -50, -62, -62, -50, -50, -37, -37, -50, -50, -62, -62, -50, -50, -37, -37, -50, -50, -62, -62, -50, -50, -37};
+  p.king_endgame = {-37, -25, -12, -7, -6, -13, -24, -37, -25, -12, 0, 12, 13, 0, -12, -25, -12, 0, 24, 36, 37, 25, 0, -12, -6, 12, 37, 49, 50, 37, 12, -6, -6, 12, 37, 50, 50, 37, 12, -6, -12, 0, 25, 37, 37, 25, 0, -12, -25, -12, 0, 12, 12, 0, -12, -25, -37, -25, -12, -6, -6, -12, -25, -37};
+  p.king_endgame_weight = 1;
+  p.tempo_bonus = 12;
+  p.bishop_pair_bonus = TaperedValue{62, 99};
+  p.doubled_pawn_penalty = TaperedValue{10, 22};
+  p.isolated_pawn_penalty = TaperedValue{14, 18};
+  p.pawn_shield_bonus = TaperedValue{17, 0};
+  p.rook_open_file_bonus = TaperedValue{31, 18};
+  p.rook_semi_open_file_bonus = TaperedValue{16, 9};
+  p.rook_seventh_rank_bonus = TaperedValue{0, 0};
+  p.knight_outpost_bonus = TaperedValue{18, 14};
+  p.king_attack_stack_bonus = TaperedValue{16, 2};
+  p.passed_pawn_king_bonus = TaperedValue{-3, 7};
+  p.connected_pawn_bonus = TaperedValue{2, -1};
+  p.rook_behind_passed_pawn_bonus = TaperedValue{0, 0};
+  p.king_open_file_penalty = TaperedValue{2, 1};
+  p.bishop_outpost_bonus = TaperedValue{0, 0};
+  p.backward_pawn_penalty = TaperedValue{1, 1};
+  p.passed_pawn_enemy_king_penalty = TaperedValue{4, 14};
+  p.central_pawn_bonus = TaperedValue{0, -3};
+  p.pawn_storm_bonus = TaperedValue{0, -2};
+  p.passed_pawn_blockade_penalty = TaperedValue{1, 1};
+  p.pawn_island_penalty = TaperedValue{1, -1};
+  p.king_front_pawn_bonus = TaperedValue{1, 0};
+  p.tapered_tempo_bonus = TaperedValue{0, 0};
+  p.passed_pawn_bonus[0] = TaperedValue{0, 0};
+  p.passed_pawn_bonus[1] = TaperedValue{6, 14};
+  p.passed_pawn_bonus[2] = TaperedValue{14, 30};
+  p.passed_pawn_bonus[3] = TaperedValue{30, 52};
+  p.passed_pawn_bonus[4] = TaperedValue{51, 89};
+  p.passed_pawn_bonus[5] = TaperedValue{90, 149};
+  p.passed_pawn_bonus[6] = TaperedValue{150, 223};
+  p.passed_pawn_bonus[7] = TaperedValue{0, 0};
+  p.mobility[0] = TaperedValue{0, 0};
+  p.safe_mobility[0] = TaperedValue{0, 0};
+  p.king_attack_weight[0] = TaperedValue{2, 0};
+  p.trapped_piece_penalty[0] = TaperedValue{0, 0};
+  p.pawn_threat_penalty[0] = TaperedValue{0, 0};
+  p.hanging_piece_penalty[0] = TaperedValue{0, 0};
+  p.mobility[1] = TaperedValue{0, -2};
+  p.safe_mobility[1] = TaperedValue{7, 3};
+  p.king_attack_weight[1] = TaperedValue{16, 2};
+  p.trapped_piece_penalty[1] = TaperedValue{30, 30};
+  p.pawn_threat_penalty[1] = TaperedValue{1, 0};
+  p.hanging_piece_penalty[1] = TaperedValue{11, 11};
+  p.mobility[2] = TaperedValue{1, -2};
+  p.safe_mobility[2] = TaperedValue{4, 3};
+  p.king_attack_weight[2] = TaperedValue{10, 2};
+  p.trapped_piece_penalty[2] = TaperedValue{26, 26};
+  p.pawn_threat_penalty[2] = TaperedValue{1, 0};
+  p.hanging_piece_penalty[2] = TaperedValue{11, 10};
+  p.mobility[3] = TaperedValue{2, -1};
+  p.safe_mobility[3] = TaperedValue{3, 2};
+  p.king_attack_weight[3] = TaperedValue{18, 3};
+  p.trapped_piece_penalty[3] = TaperedValue{1, 1};
+  p.pawn_threat_penalty[3] = TaperedValue{0, 0};
+  p.hanging_piece_penalty[3] = TaperedValue{12, 13};
+  p.mobility[4] = TaperedValue{0, -3};
+  p.safe_mobility[4] = TaperedValue{2, -1};
+  p.king_attack_weight[4] = TaperedValue{25, 6};
+  p.trapped_piece_penalty[4] = TaperedValue{0, 0};
+  p.pawn_threat_penalty[4] = TaperedValue{1, 0};
+  p.hanging_piece_penalty[4] = TaperedValue{16, 15};
+  p.mobility[5] = TaperedValue{0, 0};
+  p.safe_mobility[5] = TaperedValue{0, 0};
+  p.king_attack_weight[5] = TaperedValue{0, 0};
+  p.trapped_piece_penalty[5] = TaperedValue{0, 0};
+  p.pawn_threat_penalty[5] = TaperedValue{0, 0};
+  p.hanging_piece_penalty[5] = TaperedValue{0, 0};
+  p.trapped_mobility_threshold = 2;
+  p.overloaded_defender_penalty = TaperedValue{0, 0};
+  p.king_attack_missing_shield_scale = 0;
+  p.king_attack_queen_scale = 0;
+  p.king_attack_off_back_rank_scale = 0;
+  p.king_attack_exposure_min_attackers = 0;
+  return p;
+}
+
+}  // namespace ratsbane::eval

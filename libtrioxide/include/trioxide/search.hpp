@@ -17,6 +17,46 @@ using EvalFunction = types::Score (*)(const position::Position&);
 
 inline constexpr types::Score kMateScore = 30000;
 
+struct Tuning {
+  // Search policy values. Defaults reproduce the long-standing engine
+  // behavior; engines may override them through Limits::tuning.
+  int lmr_scale = 30;
+  int rfp_margin = 100;
+  int rfp_improving_margin = 75;
+  int rfp_declining_bonus = 15;
+  int rfp_max_depth = 6;
+  int futility_margin = 100;
+  int futility_max_depth = 4;
+  int lmp_base = 4;
+  int lmp_improving_percent = 150;
+  int lmp_max_depth = 4;
+  int late_move_margin = 50;
+  int null_reduction_base = 2;
+  int null_extra_reduction_depth = 6;
+  int null_non_improving_margin = 50;
+  int probcut_depth = 5;
+  int probcut_margin = 185;
+  int singular_depth = 5;
+  int singular_margin = 2;
+  int aspiration_initial_delta = 50;
+
+  // Experimental switches, all off by default.
+  int root_previous_ordering = 0;
+  int continuation_history_weight = 0;
+  int see_prune_depth = 0;
+  int see_prune_margin = 0;
+  int history_malus = 0;
+  // Defensive skepticism: scales pruning margins at odd plies (opponent to
+  // move). 1000 keeps the symmetric policy.
+  int defensive_prune_permille = 1000;
+  int defensive_lmr_delta = 0;
+  // Dual-eval consistency gate. A zero threshold disables the gate.
+  int eval_gap_threshold = 0;
+  int eval_gap_lmr_delta = 1;
+  int eval_gap_prune = 1;
+  int eval_gap_extra_reduction = 0;
+};
+
 struct Limits {
   types::Depth max_depth = 4;
   std::uint64_t max_nodes = 0;
@@ -42,6 +82,10 @@ struct Limits {
   std::vector<move::Move> root_bonus_moves{};
   int root_ordering_bonus = 0;
   std::vector<move::Move> root_extended_moves{};
+  // Engine-supplied search policy. Defaults keep policy-free behavior.
+  Tuning tuning{};
+  // Optional cheap skeleton evaluator used by the dual-eval gap gate.
+  EvalFunction skeleton_eval = nullptr;
 };
 
 struct Info {

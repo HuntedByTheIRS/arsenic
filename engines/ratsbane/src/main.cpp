@@ -4,13 +4,14 @@
 
 #include "ratsbane/eval.hpp"
 #include "ratsbane/planning.hpp"
+#include "ratsbane/tuning.hpp"
 #include "trioxide/time.hpp"
 #include "trioxide/uci.hpp"
 #include "trioxide/version.hpp"
 
 namespace {
 
-constexpr std::array<trioxide::uci::SpinOption, 12> kExperimentOptions{{
+constexpr std::array<trioxide::uci::SpinOption, 44> kExperimentOptions{{
     {"King Attack Scale", 150, 25, 300},
     {"King Attack Stack Scale", 200, 0, 400},
     {"Mobility Scale", 125, 0, 250},
@@ -23,17 +24,57 @@ constexpr std::array<trioxide::uci::SpinOption, 12> kExperimentOptions{{
     {"Prophet Extra Percent", 0, 0, 300},
     {"Prophet Threshold", 150, 0, 1000},
     {"Plan Gain Only", 0, 0, 1},
+    {"LMR Scale", 30, 0, 100},
+    {"RFP Margin", 100, 0, 300},
+    {"RFP Improving Margin", 75, 0, 300},
+    {"RFP Declining Bonus", 15, 0, 100},
+    {"RFP Max Depth", 6, 0, 12},
+    {"Futility Margin", 100, 0, 300},
+    {"Futility Max Depth", 4, 0, 10},
+    {"LMP Base", 4, 0, 20},
+    {"LMP Improving Percent", 150, 50, 300},
+    {"LMP Max Depth", 4, 0, 12},
+    {"Late Move Margin", 50, 0, 300},
+    {"Null Reduction", 2, 0, 5},
+    {"Null Extra Depth", 6, 2, 16},
+    {"Null Non Improving Margin", 50, 0, 300},
+    {"ProbCut Depth", 5, 2, 12},
+    {"ProbCut Margin", 185, 50, 400},
+    {"Singular Depth", 5, 2, 12},
+    {"Singular Margin", 2, 1, 10},
+    {"Aspiration Delta", 50, 10, 500},
+    {"Root Ordering", 0, 0, 1},
+    {"Continuation History", 0, 0, 128},
+    {"See Prune Depth", 0, 0, 10},
+    {"See Prune Margin", 0, 0, 500},
+    {"History Malus", 0, 0, 1},
+    {"Defensive Pruning", 1000, 300, 1500},
+    {"Defensive LMR Delta", 0, 0, 3},
+    {"Eval Gap Gate", 0, 0, 800},
+    {"Eval Gap LMR Delta", 1, 0, 3},
+    {"Eval Gap Prune", 1, 0, 1},
+    {"Eval Gap Extra Reduction", 0, 0, 2},
+    {"Overload Penalty", 0, 0, 100},
+    {"Eval Profile", 0, 0, 1},
 }};
 
 void set_ratsbane_option(std::string_view name, int value) {
   ratsbane::eval::set_experiment_option(name, value);
   ratsbane::planning::set_option(name, value);
+  ratsbane::tuning::set_option(name, value);
+}
+
+void on_search_limits(trioxide::search::Limits& limits,
+                      const trioxide::position::Position& position,
+                      const trioxide::time::Clock& clock) {
+  ratsbane::planning::on_search_limits(limits, position, clock);
+  ratsbane::tuning::apply(limits);
 }
 
 }  // namespace
 
 int main() {
-  const trioxide::uci::EngineInfo info{
+  trioxide::uci::EngineInfo info{
       "Ratsbane",
       "huntedbytheirs",
       trioxide::util::kVersion,
@@ -44,7 +85,8 @@ int main() {
                              .increment_moves = 25},
       kExperimentOptions,
       set_ratsbane_option,
-      ratsbane::planning::on_search_limits};
+      on_search_limits};
+  info.skeleton_eval = ratsbane::eval::evaluate_skeleton;
   trioxide::uci::run(info, std::cin, std::cout, ratsbane::eval::evaluate);
   return 0;
 }

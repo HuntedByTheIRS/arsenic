@@ -96,4 +96,8 @@ Score evaluate(const trioxide::position::Position& position) noexcept {
   return trioxide::evaluation::evaluate(position, parameters());
 }
 
+Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
+  return trioxide::evaluation::evaluate_skeleton(position, parameters());
+}
+
 }  // namespace arsenic::eval

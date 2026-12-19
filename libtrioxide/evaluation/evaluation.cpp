@@ -913,6 +913,46 @@ Score king_safety_score(const position::Position& position, Color color,
   return total;
 }
 
+Score overloaded_defender_score(const position::Position& position,
+                                Color color, const Parameters& parameters,
+                                int phase,
+                                const EvalContext& context) noexcept {
+  const Score penalty = blend(parameters.overloaded_defender_penalty, phase);
+  if (penalty == 0) {
+    return 0;
+  }
+  const Bitboard occupied = context.occupied;
+  const Color enemy = types::opposite(color);
+  const Bitboard enemy_attacks =
+      context.attacks[static_cast<std::size_t>(enemy)];
+  Bitboard friendly = 0;
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    friendly |= position.pieces(color, static_cast<PieceType>(index));
+  }
+  const Bitboard targets_mask = friendly & enemy_attacks;
+  if (targets_mask == 0) {
+    return 0;
+  }
+  Score total = 0;
+  for (int index = static_cast<int>(PieceType::Knight);
+       index <= static_cast<int>(PieceType::Queen); ++index) {
+    const auto type = static_cast<PieceType>(index);
+    Bitboard pieces = position.pieces(color, type);
+    while (pieces != 0) {
+      const Square square = bitboard::pop_lsb(pieces);
+      const Bitboard attacks =
+          attack::attacks_from(type, color, square, occupied);
+      const int defended =
+          bitboard::popcount(attacks & targets_mask);
+      if (defended >= 2) {
+        total -= penalty * static_cast<Score>(defended - 1);
+      }
+    }
+  }
+  return total;
+}
+
 Score score_for_color(const position::Position& position, Color color,
                       const Parameters& parameters, int phase,
                       const EvalContext& context) noexcept {
@@ -953,6 +993,8 @@ Score score_for_color(const position::Position& position, Color color,
   total += pawn_storm_score(position, color, parameters, phase);
   total += pawn_threat_score(position, color, parameters, phase, context);
   total += hanging_piece_score(position, color, parameters, phase, context);
+  total += overloaded_defender_score(position, color, parameters, phase,
+                                     context);
   total += connected_pawn_score(position, color, parameters, phase);
   total += rook_behind_passed_pawn_score(position, color, parameters, phase);
   return total;
@@ -986,6 +1028,47 @@ types::Score evaluate(const position::Position& position,
 
 types::Score evaluate(const position::Position& position) noexcept {
   return evaluate(position, default_parameters());
+}
+
+types::Score evaluate_skeleton(const position::Position& position,
+                               const Parameters& parameters) noexcept {
+  const int phase = game_phase(position);
+  Score white = 0;
+  Score black = 0;
+  for (const Color color : {Color::White, Color::Black}) {
+    Score total = 0;
+    for (int index = 0; index < 6; ++index) {
+      const auto type = static_cast<PieceType>(index);
+      Bitboard pieces = position.pieces(color, type);
+      total += parameters.piece_values[index] *
+               static_cast<Score>(bitboard::popcount(pieces));
+      while (pieces != 0) {
+        const Square square = bitboard::pop_lsb(pieces);
+        const int table = table_index(color, square);
+        if (index == static_cast<int>(PieceType::King) &&
+            parameters.king_endgame_weight != 0) {
+          const Score middlegame = parameters.piece_square[index][table];
+          const Score endgame = parameters.king_endgame[table];
+          total += middlegame +
+                   (endgame - middlegame) * (kMaxPhase - phase) *
+                       parameters.king_endgame_weight / kMaxPhase;
+        } else {
+          total += parameters.piece_square[index][table];
+        }
+      }
+    }
+    if (color == Color::White) {
+      white = total;
+    } else {
+      black = total;
+    }
+  }
+  const Score difference = white - black;
+  return position.side_to_move() == Color::White ? difference : -difference;
+}
+
+types::Score evaluate_skeleton(const position::Position& position) noexcept {
+  return evaluate_skeleton(position, default_parameters());
 }
 
 }  // namespace trioxide::evaluation

@@ -422,7 +422,8 @@ void run_search(const position::Position& position,
                 const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
                 const std::atomic<bool>& ponderhit_requested, int threads,
-                bool show_wdl, const SearchHook& on_search_limits) {
+                bool show_wdl, const SearchHook& on_search_limits,
+                search::EvalFunction skeleton_eval) {
   const GoLimits params = parse_go(fields, position.side_to_move());
   search::Limits limits = params.search;
   limits.stop_flag = &stop_requested;
@@ -431,6 +432,7 @@ void run_search(const position::Position& position,
   }
   limits.history_keys = history;
   limits.threads = threads;
+  limits.skeleton_eval = skeleton_eval;
   for (std::size_t index = 1; index < fields.size(); ++index) {
     if (fields[index] != "searchmoves") {
       continue;
@@ -913,11 +915,12 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
                             search_position, search_history, go_line, eval,
                             time_values, search_threads = options.threads,
                             show_wdl = options.show_wdl,
-                            search_hook = info.on_search_limits]() {
+                            search_hook = info.on_search_limits,
+                            skeleton_eval = info.skeleton_eval]() {
         const auto go_fields = util::split_fields(go_line);
         run_search(search_position, go_fields, emit, eval, time_values,
                    search_history, stop_requested, ponderhit_requested,
-                   search_threads, show_wdl, search_hook);
+                   search_threads, show_wdl, search_hook, skeleton_eval);
       });
     } else if (command == "ponderhit") {
       ponderhit_requested.store(true, std::memory_order_relaxed);

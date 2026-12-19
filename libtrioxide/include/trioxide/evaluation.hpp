@@ -114,6 +114,10 @@ struct Parameters {
   // kings are ignored.
   std::array<TaperedValue, 6> hanging_piece_penalty{};
 
+  // Penalty per own piece that is the only defender of two or more friendly
+  // pieces under enemy attack. Zero disables the term.
+  TaperedValue overloaded_defender_penalty{};
+
   // Penalty per additional pawn island beyond the first.
   TaperedValue pawn_island_penalty{};
 
@@ -142,5 +146,11 @@ const Parameters& default_parameters() noexcept;
 types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept;
 types::Score evaluate(const position::Position& position) noexcept;
+
+// Material plus piece-square tables only, from the side-to-move perspective.
+// Used to measure how much positional machinery drives the full evaluation.
+types::Score evaluate_skeleton(const position::Position& position,
+                               const Parameters& parameters) noexcept;
+types::Score evaluate_skeleton(const position::Position& position) noexcept;
 
 }  // namespace trioxide::evaluation

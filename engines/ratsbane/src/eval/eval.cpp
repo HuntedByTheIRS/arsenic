@@ -12,6 +12,8 @@ using trioxide::evaluation::Parameters;
 using trioxide::evaluation::TaperedValue;
 using trioxide::types::Score;
 
+Parameters make_tuned_profile() noexcept;
+
 namespace {
 
 void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept {
@@ -31,6 +33,8 @@ struct ExperimentSettings {
   int passed_pawn_percent = 150;
   int hanging_piece_percent = 150;
   int tempo_bonus = 14;
+  int overload_penalty = 0;
+  int eval_profile = 0;
 };
 
 ExperimentSettings settings;
@@ -51,6 +55,9 @@ std::string lower_copy(std::string_view text) {
 // rebuild. Shared terms outside the Arsenic profile stay at zero unless an
 // experiment turns them on.
 Parameters build_parameters(const ExperimentSettings& current) noexcept {
+  if (current.eval_profile != 0) {
+    return make_tuned_profile();
+  }
   Parameters parameters = trioxide::evaluation::default_parameters();
   parameters.piece_values = {100, 325, 335, 500, 975, 0};
   for (auto& table : parameters.piece_square) {
@@ -91,6 +98,15 @@ Parameters build_parameters(const ExperimentSettings& current) noexcept {
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Bishop)] = {10, 10};
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Rook)] = {12, 12};
   parameters.hanging_piece_penalty[static_cast<int>(PieceType::Queen)] = {15, 15};
+  parameters.trapped_mobility_threshold = 2;
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Knight)] = {30, 30};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Bishop)] = {25, 25};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Rook)] = {0, 0};
+  parameters.trapped_piece_penalty[static_cast<int>(PieceType::Queen)] = {0, 0};
+  parameters.king_attack_missing_shield_scale = 0;
+  parameters.king_attack_queen_scale = 0;
+  parameters.king_attack_off_back_rank_scale = 0;
+  parameters.king_attack_exposure_min_attackers = 0;
 
   // Experimental multipliers. These are the current candidate values for
   // testing before promotion to Arsenic.
@@ -108,6 +124,9 @@ Parameters build_parameters(const ExperimentSettings& current) noexcept {
     scale_percent(penalty, current.hanging_piece_percent);
   }
   parameters.tempo_bonus = current.tempo_bonus;
+  parameters.overloaded_defender_penalty = {
+      static_cast<Score>(current.overload_penalty),
+      static_cast<Score>(current.overload_penalty)};
   return parameters;
 }
 
@@ -117,6 +136,10 @@ Parameters active_parameters = build_parameters(settings);
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
   return trioxide::evaluation::evaluate(position, active_parameters);
+}
+
+Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
+  return trioxide::evaluation::evaluate_skeleton(position, active_parameters);
 }
 
 void set_experiment_option(std::string_view name, int value) {
@@ -133,6 +156,10 @@ void set_experiment_option(std::string_view name, int value) {
     settings.hanging_piece_percent = value;
   } else if (lowered == "tempo bonus") {
     settings.tempo_bonus = value;
+  } else if (lowered == "overload penalty") {
+    settings.overload_penalty = value;
+  } else if (lowered == "eval profile") {
+    settings.eval_profile = value != 0 ? 1 : 0;
   } else {
     return;
   }

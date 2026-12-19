@@ -33,21 +33,7 @@ constexpr Score kMateBound = kMateScore - kMaxPly;
 constexpr Score kDeltaMargin = 200;
 constexpr int kHistoryLimit = 100000;
 constexpr std::size_t kEvalCacheSize = 16384;
-constexpr int kRfpMaxDepth = 6;
-constexpr int kRfpMargin = 100;
-constexpr int kRfpImprovingMargin = 75;
-constexpr int kRfpDecliningBonus = 15;
-constexpr int kNullMoveNonImprovingMargin = 50;
 constexpr int kUnknownEval = kInfinity + 1;
-constexpr int kFutilityMaxDepth = 4;
-constexpr int kFutilityMargin = 100;
-constexpr int kLateMoveMargin = 50;
-constexpr int kLateMoveMaxDepth = 4;
-constexpr int kProbCutDepth = 5;
-constexpr int kProbCutMargin = 185;
-constexpr int kSingularDepth = 5;
-constexpr int kSingularMargin = 2;
-constexpr int kLmrScale = 30;
 constexpr int kLmrMaxDepth = 64;
 constexpr int kLmrMaxMove = 64;
 constexpr int kMoveBufferCapacity = 256;
@@ -57,6 +43,9 @@ constexpr int kLosingCaptureScore = -kHistoryLimit;
 constexpr int kLosingCaptureLimit = 500000;
 constexpr int kKillerScore = 300000;
 constexpr int kCounterMoveScore = 280000;
+constexpr int kRootPreviousScoreBase = 2000000;
+constexpr int kContinuationHistoryLimit = 16384;
+constexpr int kContinuationHistoryDivisor = 16;
 constexpr int kSoftMinFactorPermille = 600;
 constexpr int kSoftMaxFactorPermille = 1500;
 constexpr int kSoftNearScoreChange = 10;
@@ -331,33 +320,23 @@ constexpr int log2_fixed(int value) noexcept {
   return floor_log * 256 + fraction;
 }
 
-constexpr std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth>
-make_lmr_table() noexcept {
-  std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth> table{};
+using LmrTable =
+    std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth>;
+
+LmrTable make_lmr_table(int scale) noexcept {
+  LmrTable table{};
   for (int depth = 1; depth < kLmrMaxDepth; ++depth) {
     for (int move_number = 1; move_number < kLmrMaxMove; ++move_number) {
       const int depth_log = log2_fixed(depth);
       const int move_log = log2_fixed(move_number);
       const int hundredths =
-          75 + (depth_log * move_log * kLmrScale) / 65536;
+          75 + (depth_log * move_log * scale) / 65536;
       table[static_cast<std::size_t>(depth)]
            [static_cast<std::size_t>(move_number)] =
           static_cast<std::uint8_t>(hundredths / 100);
     }
   }
   return table;
-}
-
-constexpr auto kLmrTable = make_lmr_table();
-
-int lmr_reduction(Depth depth, int move_number) noexcept {
-  const int clamped_depth =
-      std::clamp(depth, 1, kLmrMaxDepth - 1);
-  const int clamped_move =
-      std::clamp(move_number, 1, kLmrMaxMove - 1);
-  return static_cast<int>(
-      kLmrTable[static_cast<std::size_t>(clamped_depth)]
-               [static_cast<std::size_t>(clamped_move)]);
 }
 
 int soft_time_factor_permille(int stable_iterations, bool have_previous,
@@ -412,7 +391,9 @@ class Searcher {
            std::atomic<std::uint64_t>* shared_nodes = nullptr,
            const std::vector<move::Move>& root_bonus_moves = {},
            int root_ordering_bonus = 0,
-           const std::vector<move::Move>& root_extended_moves = {})
+           const std::vector<move::Move>& root_extended_moves = {},
+           const Tuning& tuning = Tuning{},
+           EvalFunction skeleton_eval = nullptr)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
@@ -427,7 +408,13 @@ class Searcher {
         history_keys_(history_keys.begin(), history_keys.end()),
         root_bonus_moves_(root_bonus_moves.begin(), root_bonus_moves.end()),
         root_ordering_bonus_(root_ordering_bonus),
-        root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()) {
+        root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()),
+        tuning_(tuning),
+        lmr_table_(make_lmr_table(tuning.lmr_scale)) {
+    if (tuning_.continuation_history_weight != 0) {
+      continuation_history_.assign(kContinuationHistorySize, 0);
+    }
+    skeleton_eval_ = skeleton_eval;
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
       move_buffers_[ply].reserve(kMoveBufferCapacity);
       scored_buffers_[ply].reserve(kMoveBufferCapacity);
@@ -555,6 +542,8 @@ class Searcher {
     const Score root_eval = root_in_check ? 0 : eval_cached(position);
     static_eval_stack_[0] =
         root_in_check ? static_cast<Score>(kUnknownEval) : root_eval;
+    std::vector<ScoredMove> iteration_scores;
+    iteration_scores.reserve(moves.size());
     for (int move_index = 0;; ++move_index) {
       move::Move move;
       int item_score = 0;
@@ -565,8 +554,11 @@ class Searcher {
         return false;
       }
       position::Position next = position;
+      const PieceType moving_piece =
+          types::type_of(position.piece_on(move.from()));
       next.apply_move(move);
       move_stack_[0] = move;
+      piece_stack_[0] = moving_piece;
       Depth child_depth = depth - 1;
       if (std::find(root_extended_moves_.begin(), root_extended_moves_.end(),
                     move) != root_extended_moves_.end()) {
@@ -585,6 +577,7 @@ class Searcher {
       if (stopped_) {
         return false;
       }
+      iteration_scores.push_back({move, score});
       const std::uint64_t move_nodes = nodes_ - nodes_before;
       root_nodes_total_ += move_nodes;
       if (score > best) {
@@ -602,6 +595,21 @@ class Searcher {
     }
     if (best_move_found.is_null()) {
       return false;
+    }
+    if (tuning_.root_previous_ordering != 0) {
+      for (const ScoredMove& item : iteration_scores) {
+        bool updated = false;
+        for (ScoredMove& previous : root_previous_scores_) {
+          if (previous.move == item.move) {
+            previous.score = item.score;
+            updated = true;
+            break;
+          }
+        }
+        if (!updated) {
+          root_previous_scores_.push_back(item);
+        }
+      }
     }
     best_move = best_move_found;
     out_score = best;
@@ -650,11 +658,35 @@ class Searcher {
 
  private:
   static constexpr std::size_t kHistoryFilterBits = 4096;
+  static constexpr std::size_t kContinuationHistorySize =
+      2ULL * 6 * 64 * 6 * 64;
 
   static std::uint64_t mix_key(types::Key key) noexcept {
     std::uint64_t mixed = key * 0x9E3779B97F4A7C15ULL;
     mixed ^= mixed >> 29;
     return mixed;
+  }
+
+  static std::size_t continuation_index(Color color, PieceType previous_piece,
+                                        Square previous_to,
+                                        PieceType current_piece,
+                                        Square current_to) noexcept {
+    return (((static_cast<std::size_t>(color_index(color)) * 6 +
+             static_cast<std::size_t>(previous_piece)) *
+                64 +
+            static_cast<std::size_t>(previous_to)) *
+               6 +
+           static_cast<std::size_t>(current_piece)) *
+              64 +
+          static_cast<std::size_t>(current_to);
+  }
+
+  int lmr_reduction(Depth depth, int move_number) const noexcept {
+    const int clamped_depth = std::clamp(depth, 1, kLmrMaxDepth - 1);
+    const int clamped_move = std::clamp(move_number, 1, kLmrMaxMove - 1);
+    return static_cast<int>(
+        lmr_table_[static_cast<std::size_t>(clamped_depth)]
+                  [static_cast<std::size_t>(clamped_move)]);
   }
 
   // A Bloom filter rejects nearly every non-history key before the binary
@@ -710,6 +742,17 @@ class Searcher {
             root_bonus_moves_.end()) {
       item.score += root_ordering_bonus_;
     }
+    if (ply == 0 && tuning_.root_previous_ordering != 0 &&
+        !root_previous_scores_.empty()) {
+      for (const ScoredMove& previous : root_previous_scores_) {
+        if (previous.move == move) {
+          if (!move.is_capture() || item.score >= kWinningCaptureScore) {
+            item.score = kRootPreviousScoreBase + previous.score;
+          }
+          break;
+        }
+      }
+    }
     return item;
   }
 
@@ -763,7 +806,26 @@ class Searcher {
         history_[color_index(position.side_to_move())]
                 [static_cast<unsigned>(move.from())]
                 [static_cast<unsigned>(move.to())];
-    return {move, std::min(history, kHistoryLimit)};
+    int total = std::min(history, kHistoryLimit);
+    if (tuning_.continuation_history_weight != 0 &&
+        !continuation_history_.empty() && ply > 0 && ply < kMaxPly) {
+      const move::Move previous =
+          move_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType previous_piece =
+          piece_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType current_piece =
+          types::type_of(position.piece_on(move.from()));
+      if (!previous.is_null() && static_cast<int>(previous_piece) < 6 &&
+          static_cast<int>(current_piece) < 6) {
+        const int continuation =
+            continuation_history_[continuation_index(
+                position.side_to_move(), previous_piece, previous.to(),
+                current_piece, move.to())];
+        total += continuation * tuning_.continuation_history_weight /
+                 kContinuationHistoryDivisor;
+      }
+    }
+    return {move, total};
   }
 
   void order_moves(const position::Position& position,
@@ -1041,6 +1103,27 @@ class Searcher {
     if (value > kHistoryLimit) {
       value = kHistoryLimit;
     }
+    if (tuning_.continuation_history_weight != 0 &&
+        !continuation_history_.empty() && ply > 0) {
+      const move::Move previous =
+          move_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType previous_piece =
+          piece_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType current_piece =
+          piece_stack_[static_cast<std::size_t>(ply)];
+      if (!previous.is_null() && static_cast<int>(previous_piece) < 6 &&
+          static_cast<int>(current_piece) < 6) {
+        std::int16_t& continuation =
+            continuation_history_[continuation_index(
+                color, previous_piece, previous.to(), current_piece,
+                move.to())];
+        int updated = static_cast<int>(continuation) + depth * depth;
+        if (updated > kContinuationHistoryLimit) {
+          updated = kContinuationHistoryLimit;
+        }
+        continuation = static_cast<std::int16_t>(updated);
+      }
+    }
     if (ply > 0) {
       const move::Move previous =
           move_stack_[static_cast<std::size_t>(ply - 1)];
@@ -1048,6 +1131,48 @@ class Searcher {
         counter_moves_[static_cast<std::size_t>(color_index(color))]
                       [static_cast<unsigned>(previous.from())]
                       [static_cast<unsigned>(previous.to())] = move;
+      }
+    }
+  }
+
+  void apply_history_malus(Color color, const move::Move& cutoff_move,
+                           Depth depth, int ply) noexcept {
+    if (ply >= kMaxPly) {
+      return;
+    }
+    const int delta = depth * depth;
+    const int count = quiet_tried_count_[static_cast<std::size_t>(ply)];
+    for (int index = 0; index < count; ++index) {
+      const move::Move move =
+          quiet_tried_[static_cast<std::size_t>(ply)]
+                      [static_cast<std::size_t>(index)];
+      if (move == cutoff_move) {
+        continue;
+      }
+      int& value = history_[color_index(color)]
+                           [static_cast<unsigned>(move.from())]
+                           [static_cast<unsigned>(move.to())];
+      value = std::max(value - delta, -kHistoryLimit);
+      if (tuning_.continuation_history_weight != 0 &&
+          !continuation_history_.empty() && ply > 0) {
+        const move::Move previous =
+            move_stack_[static_cast<std::size_t>(ply - 1)];
+        const PieceType previous_piece =
+            piece_stack_[static_cast<std::size_t>(ply - 1)];
+        const PieceType current_piece =
+            piece_stack_[static_cast<std::size_t>(ply)];
+        if (!previous.is_null() && static_cast<int>(previous_piece) < 6 &&
+            static_cast<int>(current_piece) < 6) {
+          std::int16_t& continuation =
+              continuation_history_[continuation_index(
+                  color, previous_piece, previous.to(), current_piece,
+                  move.to())];
+          int updated = static_cast<int>(continuation) - delta;
+          if (updated < -kContinuationHistoryLimit) {
+            updated = -kContinuationHistoryLimit;
+          }
+          continuation = static_cast<std::int16_t>(updated);
+        }
       }
     }
   }
@@ -1065,6 +1190,25 @@ class Searcher {
     const Score score = eval_(position);
     eval_cache_keys_[slot] = key;
     eval_cache_scores_[slot] = score;
+    return score;
+  }
+
+  Score skeleton_cached(const position::Position& position) noexcept {
+    if (skeleton_eval_ == nullptr) {
+      return 0;
+    }
+    const types::Key key = position.key();
+    if (key == 0) {
+      return skeleton_eval_(position);
+    }
+    const std::size_t slot = static_cast<std::size_t>(key) &
+                             (kEvalCacheSize - 1);
+    if (skeleton_cache_keys_[slot] == key) {
+      return skeleton_cache_scores_[slot];
+    }
+    const Score score = skeleton_eval_(position);
+    skeleton_cache_keys_[slot] = key;
+    skeleton_cache_scores_[slot] = score;
     return score;
   }
 
@@ -1275,11 +1419,36 @@ class Searcher {
         eval_one_ply_ago != kUnknownEval &&
         static_eval + eval_one_ply_ago > 1;
 
-    if (!in_check && !pv_node && depth >= 3 && depth <= kRfpMaxDepth &&
-        beta < kMateBound && beta > -kMateBound) {
+    bool eval_gap_high = false;
+    bool eval_gap_low = false;
+    if (tuning_.eval_gap_threshold > 0 && !in_check && depth >= 2 &&
+        skeleton_eval_ != nullptr) {
+      const Score full_score = ensure_static_eval();
+      const Score gap =
+          std::abs(full_score - skeleton_cached(position));
+      if (gap >= tuning_.eval_gap_threshold) {
+        eval_gap_high = true;
+      } else {
+        eval_gap_low = true;
+      }
+    }
+    const int defend_permille =
+        (ply & 1) != 0 ? tuning_.defensive_prune_permille : 1000;
+    const auto defense_margin = [defend_permille](int margin) noexcept {
+      if (defend_permille == 1000) {
+        return margin;
+      }
+      const int scaled = margin * defend_permille / 1000;
+      return scaled < 0 ? 0 : scaled;
+    };
+
+    if (!in_check && !pv_node && depth >= 3 && depth <= tuning_.rfp_max_depth &&
+        beta < kMateBound && beta > -kMateBound &&
+        !(tuning_.eval_gap_prune != 0 && eval_gap_high)) {
       const Score eval_score = ensure_static_eval();
-      const int margin = (improving ? kRfpImprovingMargin : kRfpMargin) -
-                         (opponent_declining ? kRfpDecliningBonus : 0);
+      const int margin = defense_margin(
+          (improving ? tuning_.rfp_improving_margin : tuning_.rfp_margin) -
+          (opponent_declining ? tuning_.rfp_declining_bonus : 0));
       if (eval_score - static_cast<Score>(margin * depth) >= beta) {
         return eval_score;
       }
@@ -1289,10 +1458,13 @@ class Searcher {
         non_pawn_material(position, position.side_to_move()) >= 500) {
       const Score eval_score = ensure_static_eval();
       const Score null_threshold =
-          beta + (improving ? 0 : kNullMoveNonImprovingMargin);
+          beta + (improving ? 0 : tuning_.null_non_improving_margin);
       if (eval_score >= null_threshold) {
-        const Depth reduction = 2 + (depth >= 6 ? 1 : 0);
+        const Depth reduction =
+            tuning_.null_reduction_base +
+            (depth >= tuning_.null_extra_reduction_depth ? 1 : 0);
         move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
+        piece_stack_[static_cast<std::size_t>(ply)] = PieceType::None;
         position::Position null_position = position;
         null_position.set_side_to_move(types::opposite(position.side_to_move()));
         null_position.set_ep_square(Square::None);
@@ -1315,11 +1487,11 @@ class Searcher {
       return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
     }
 
-    if (!in_check && !pv_node && depth >= kProbCutDepth &&
+    if (!in_check && !pv_node && depth >= tuning_.probcut_depth &&
         beta > -kMateBound && beta < kMateBound) {
       order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
       const auto& ordered = scored_buffers_[ply];
-      const Score prob_beta = beta + kProbCutMargin;
+      const Score prob_beta = beta + tuning_.probcut_margin;
       const Score static_eval = ensure_static_eval();
       for (const ScoredMove& item : ordered) {
         const move::Move move = item.move;
@@ -1330,8 +1502,11 @@ class Searcher {
           continue;
         }
         position::Position next = position;
+        const PieceType probcut_piece =
+            types::type_of(position.piece_on(move.from()));
         next.apply_move(move);
         move_stack_[static_cast<std::size_t>(ply)] = move;
+        piece_stack_[static_cast<std::size_t>(ply)] = probcut_piece;
         Score score =
             -quiescence(next, -prob_beta, -prob_beta + 1, ply + 1);
         if (stopped_) {
@@ -1353,11 +1528,13 @@ class Searcher {
     }
 
     const bool futility_allowed =
-        !in_check && !pv_node && depth >= 3 && depth <= kFutilityMaxDepth;
+        !in_check && !pv_node && depth >= 3 &&
+        depth <= tuning_.futility_max_depth &&
+        !(tuning_.eval_gap_prune != 0 && eval_gap_high);
     const Score futility_eval =
         futility_allowed ? ensure_static_eval() : 0;
     const Score futility_margin =
-        static_cast<Score>(kFutilityMargin * depth);
+        static_cast<Score>(defense_margin(tuning_.futility_margin) * depth);
 
     const Score alpha_orig = alpha;
     Score best_score = -kInfinity;
@@ -1365,14 +1542,14 @@ class Searcher {
     const Depth extension = in_check ? 1 : 0;
 
     bool tt_move_singular = false;
-    if (!skip_singular_ && !in_check && depth >= kSingularDepth &&
+    if (!skip_singular_ && !in_check && depth >= tuning_.singular_depth &&
         entry.found && !tt_move.is_null() &&
         entry.depth >= depth - 3 && entry.bound != tt::Bound::Upper &&
         entry.score > -kMateBound && entry.score < kMateBound &&
         legal_contains(moves, tt_move)) {
       const Score tt_score = score_from_tt(entry.score, ply);
       const Score singular_beta =
-          tt_score - static_cast<Score>(kSingularMargin * depth);
+          tt_score - static_cast<Score>(tuning_.singular_margin * depth);
       const Depth singular_depth = (depth - 1) / 2;
       if (singular_depth >= 1) {
         bool singular = true;
@@ -1388,8 +1565,11 @@ class Searcher {
             continue;
           }
           position::Position next = position;
+          const PieceType singular_piece =
+              types::type_of(position.piece_on(candidate.from()));
           next.apply_move(candidate);
           move_stack_[static_cast<std::size_t>(ply)] = candidate;
+          piece_stack_[static_cast<std::size_t>(ply)] = singular_piece;
           const Score value =
               -negamax(next, singular_depth - 1, -singular_beta,
                        -singular_beta + 1, ply + 1, true);
@@ -1411,6 +1591,7 @@ class Searcher {
     }
 
     init_picker(position, moves, tt_move, ply);
+    quiet_tried_count_[static_cast<std::size_t>(ply)] = 0;
     for (int move_index = 0;; ++move_index) {
       move::Move move;
       int item_score = 0;
@@ -1425,15 +1606,31 @@ class Searcher {
           depth - 1 + extension +
           ((tt_move_singular && move == tt_move) ? 1 : 0);
 
-      const int lmp_base = 4 + depth * depth;
-      const int lmp_limit = improving ? (lmp_base * 3) / 2 : lmp_base;
+      const int lmp_base = tuning_.lmp_base + depth * depth;
+      int lmp_limit =
+          improving
+              ? (lmp_base * tuning_.lmp_improving_percent) / 100
+              : lmp_base;
+      if (defend_permille != 1000 && defend_permille < 1000 &&
+          defend_permille > 0) {
+        lmp_limit = lmp_limit * 1000 / defend_permille;
+      }
       const bool lmp_candidate =
-          !in_check && !pv_node && depth <= kLateMoveMaxDepth && quiet &&
-          move_index >= lmp_limit;
+          !in_check && !pv_node && depth <= tuning_.lmp_max_depth && quiet &&
+          move_index >= lmp_limit &&
+          !(tuning_.eval_gap_prune != 0 && eval_gap_high);
       // Late quiet moves are only pruned when static eval is already well
       // below alpha, and never when the move gives check.
 
+      if (tuning_.see_prune_depth > 0 && !in_check && !pv_node &&
+          depth <= tuning_.see_prune_depth && !quiet &&
+          !move.is_promotion() && item_score < kLosingCaptureLimit &&
+          item_score + kHistoryLimit < -tuning_.see_prune_margin * depth) {
+        continue;
+      }
       position::Position next = position;
+      const PieceType moving_piece =
+          types::type_of(position.piece_on(move.from()));
       next.apply_move(move);
       const bool futility_candidate =
           futility_allowed && quiet && move_index > 0 &&
@@ -1444,8 +1641,9 @@ class Searcher {
       }
       if (lmp_candidate && !gives_check) {
         const Score eval_score = ensure_static_eval();
-        if (eval_score + static_cast<Score>(kLateMoveMargin * depth) <=
-            alpha) {
+        const int late_margin =
+            defense_margin(tuning_.late_move_margin);
+        if (eval_score + static_cast<Score>(late_margin * depth) <= alpha) {
           continue;
         }
       }
@@ -1464,6 +1662,18 @@ class Searcher {
         if (!improving && reduction > 0) {
           ++reduction;
         }
+        if (ply & 1) {
+          if (tuning_.defensive_lmr_delta > 0) {
+            reduction = std::max(0, reduction - tuning_.defensive_lmr_delta);
+          }
+        }
+        if (tuning_.eval_gap_threshold > 0 && reduction > 0) {
+          if (eval_gap_high && tuning_.eval_gap_lmr_delta > 0) {
+            reduction = std::max(0, reduction - tuning_.eval_gap_lmr_delta);
+          } else if (eval_gap_low) {
+            reduction += tuning_.eval_gap_extra_reduction;
+          }
+        }
         const Depth max_reduction =
             base_child_depth > 1 ? base_child_depth - 1 : 0;
         if (reduction > max_reduction) {
@@ -1472,6 +1682,7 @@ class Searcher {
       }
       const Depth child_depth = base_child_depth - reduction;
       move_stack_[static_cast<std::size_t>(ply)] = move;
+      piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
       Score score = 0;
       if (move_index == 0) {
         score = -negamax(next, base_child_depth, -beta, -alpha, ply + 1, true);
@@ -1489,6 +1700,14 @@ class Searcher {
       if (stopped_) {
         return 0;
       }
+      if (quiet && tuning_.history_malus != 0) {
+        int& count = quiet_tried_count_[static_cast<std::size_t>(ply)];
+        if (count < kMoveBufferCapacity) {
+          quiet_tried_[static_cast<std::size_t>(ply)]
+                      [static_cast<std::size_t>(count)] = move;
+          ++count;
+        }
+      }
       if (score > best_score) {
         best_score = score;
         best_move = move;
@@ -1500,6 +1719,9 @@ class Searcher {
       if (alpha >= beta) {
         if (quiet) {
           update_quiet_stats(position.side_to_move(), move, depth, ply);
+          if (tuning_.history_malus != 0) {
+            apply_history_malus(position.side_to_move(), move, depth, ply);
+          }
         }
         break;
       }
@@ -1541,8 +1763,15 @@ class Searcher {
   std::array<std::array<std::array<int, 64>, 64>, 2> history_{};
   std::array<types::Key, kEvalCacheSize> eval_cache_keys_{};
   std::array<Score, kEvalCacheSize> eval_cache_scores_{};
+  std::array<types::Key, kEvalCacheSize> skeleton_cache_keys_{};
+  std::array<Score, kEvalCacheSize> skeleton_cache_scores_{};
   std::array<std::array<std::array<move::Move, 64>, 64>, 2> counter_moves_{};
   std::array<move::Move, static_cast<std::size_t>(kMaxPly)> move_stack_{};
+  std::array<PieceType, static_cast<std::size_t>(kMaxPly)> piece_stack_{};
+  std::array<std::array<move::Move, kMoveBufferCapacity>,
+             static_cast<std::size_t>(kMaxPly)>
+      quiet_tried_{};
+  std::array<int, static_cast<std::size_t>(kMaxPly)> quiet_tried_count_{};
   std::array<std::array<move::Move, static_cast<std::size_t>(kMaxPly)>,
              static_cast<std::size_t>(kMaxPly)>
       pv_{};
@@ -1562,6 +1791,11 @@ class Searcher {
   std::vector<move::Move> root_bonus_moves_;
   int root_ordering_bonus_;
   std::vector<move::Move> root_extended_moves_;
+  std::vector<ScoredMove> root_previous_scores_;
+  Tuning tuning_;
+  LmrTable lmr_table_;
+  EvalFunction skeleton_eval_ = nullptr;
+  std::vector<std::int16_t> continuation_history_;
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
 };
@@ -1575,7 +1809,8 @@ Result run_deepening(const position::Position& position, const Limits& limits,
                     limits.stop_flag, limits.ponderhit_flag,
                     limits.search_moves, limits.history_keys, shared_stop,
                     variant, shared_nodes, limits.root_bonus_moves,
-                    limits.root_ordering_bonus, limits.root_extended_moves);
+                    limits.root_ordering_bonus, limits.root_extended_moves,
+                    limits.tuning, limits.skeleton_eval);
   Result result;
   result.best_move = fallback_best;
   Score prev_score = 0;
@@ -1597,7 +1832,8 @@ Result run_deepening(const position::Position& position, const Limits& limits,
       completed = searcher.search_root(position, depth, -kInfinity, kInfinity,
                                        best, score);
     } else {
-      constexpr Score kInitialDelta = 50;
+      const Score kInitialDelta =
+          static_cast<Score>(std::max(limits.tuning.aspiration_initial_delta, 1));
       Score delta = kInitialDelta;
       Score alpha = std::max(-kInfinity, prev_score - delta);
       Score beta = std::min(kInfinity, prev_score + delta);
