@@ -24,7 +24,7 @@ Verification: `./build.sh --check test` and `./build.sh --sanitizers test` pass,
 
 ### Tried and not kept
 
-- A tuned linear profile fitted to Stockfish static evaluations raised fixed-depth self-play scores but lost about 24 Elo at 1+0.01 over 800 games, so it remains a Ratsbane selector rather than an Arsenic default.
+- A tuned linear profile fitted to Stockfish static evaluations raised fixed-depth self-play scores but did not hold at 1+0.01 in clock screens, so it remains a Ratsbane selector rather than an Arsenic default.
 - Overload penalties, exposure scaling, structure scaling, persistent history, history LMR, continued history, null-move reduction one, and LMR scale sweeps were neutral or negative at real clocks and stayed experimental or were removed.
 - The extra bad bishop, quadratic mobility, and near-shield evaluation terms implemented during screening were removed after they did not improve matches.
 
