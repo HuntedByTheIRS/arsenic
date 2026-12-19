@@ -22,6 +22,7 @@
 #include "trioxide/perft.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
+#include "trioxide/tablebase.hpp"
 #include "trioxide/time.hpp"
 #include "trioxide/types.hpp"
 #include "trioxide/util.hpp"
@@ -485,6 +486,10 @@ struct Options {
   bool show_wdl = false;
   bool own_book = false;
   std::string book_file;
+  bool use_tablebase = false;
+  std::string tablebase_url = std::string(tablebase::kDefaultEndpoints);
+  int tablebase_max_pieces = 7;
+  int tablebase_timeout_ms = 1200;
 };
 
 bool apply_setoption(const std::vector<std::string_view>& fields,
@@ -561,6 +566,34 @@ bool apply_setoption(const std::vector<std::string_view>& fields,
       options.book_file = value;
     }
   }
+  if (name == "usetablebase") {
+    const std::string lowered = to_lower(value);
+    if (lowered == "true" || lowered == "1") {
+      options.use_tablebase = true;
+    } else if (lowered == "false" || lowered == "0") {
+      options.use_tablebase = false;
+    }
+  }
+  if (name == "tablebaseurl") {
+    if (to_lower(value) == "<empty>") {
+      options.tablebase_url.clear();
+    } else {
+      options.tablebase_url = value;
+    }
+  }
+  if (name == "tablebasemaxpieces") {
+    std::uint32_t pieces = 0;
+    if (util::parse_unsigned(value, 2, pieces) && pieces <= 7) {
+      options.tablebase_max_pieces = static_cast<int>(pieces);
+    }
+  }
+  if (name == "tablebasetimeout") {
+    std::uint32_t milliseconds = 0;
+    if (util::parse_unsigned(value, 100, milliseconds) &&
+        milliseconds <= 10000) {
+      options.tablebase_timeout_ms = static_cast<int>(milliseconds);
+    }
+  }
   return false;
 }
 
@@ -635,6 +668,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
   std::string loaded_book_path;
   std::uint64_t book_seed = static_cast<std::uint64_t>(
       std::chrono::steady_clock::now().time_since_epoch().count());
+  std::string working_tablebase_endpoint;
   auto stop_search = [&worker, &stop_requested, &active_search_unbounded]() {
     stop_requested.store(true, std::memory_order_relaxed);
     if (worker.joinable()) {
@@ -674,6 +708,11 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       emit("option name UCI_ShowWDL type check default false");
       emit("option name OwnBook type check default false");
       emit("option name BookFile type string default <empty>");
+      emit("option name UseTablebase type check default false");
+      emit("option name TablebaseURL type string default " +
+           std::string(tablebase::kDefaultEndpoints));
+      emit("option name TablebaseMaxPieces type spin default 7 min 2 max 7");
+      emit("option name TablebaseTimeout type spin default 1200 min 100 max 10000");
       for (const SpinOption& option : info.spin_options) {
         emit("option name " + std::string(option.name) +
              " type spin default " + std::to_string(option.default_value) +
@@ -719,6 +758,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
         }
       }
       if (!extra_option_handled) {
+        working_tablebase_endpoint.clear();
         const bool hash_changed = apply_setoption(fields, options);
         if (hash_changed) {
           // Resizing swaps the shared table, so stop any active search first
@@ -769,6 +809,8 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       std::string go_line = line;
       const position::Position search_position = position;
       const std::vector<types::Key> search_history = position_history;
+      const GoLimits preview =
+          parse_go(fields, search_position.side_to_move());
       if (options.own_book && !options.book_file.empty()) {
         if (loaded_book_path != options.book_file) {
           loaded_book_path = options.book_file;
@@ -791,8 +833,75 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
           }
         }
       }
-      const GoLimits preview =
-          parse_go(fields, search_position.side_to_move());
+      if (options.use_tablebase && !options.tablebase_url.empty() &&
+          !preview.ponder && !preview.infinite &&
+          (preview.clock.remaining_ms == 0 ||
+           preview.clock.remaining_ms >= 150)) {
+        std::string endpoints = options.tablebase_url;
+        if (!working_tablebase_endpoint.empty()) {
+          endpoints = working_tablebase_endpoint + "," + options.tablebase_url;
+        }
+        int timeout_ms = options.tablebase_timeout_ms;
+        if (preview.clock.remaining_ms > 0) {
+          const int cap = static_cast<int>(preview.clock.remaining_ms / 2);
+          if (cap < timeout_ms) {
+            timeout_ms = cap;
+          }
+        }
+        if (timeout_ms >= 50) {
+          const auto probed = tablebase::probe(
+              search_position, endpoints, options.tablebase_max_pieces,
+              timeout_ms);
+          if (probed.has_value()) {
+            working_tablebase_endpoint = probed->source;
+            for (const std::string& text : probed->moves_uci) {
+              const auto parsed = parse_uci_move(search_position, text);
+              if (!parsed.has_value()) {
+                continue;
+              }
+              emit("info string tablebase move " + move_to_uci(*parsed) +
+                   " category " + probed->category + " dtz " +
+                   std::to_string(probed->dtz) + " dtm " +
+                   std::to_string(probed->dtm) + " source " +
+                   probed->source);
+              int score = 0;
+              if (probed->category == "win" ||
+                  probed->category == "syzygy-win" ||
+                  probed->category == "maybe-win") {
+                score = 20000 - std::min(probed->dtz, 1000);
+              } else if (probed->category == "loss" ||
+                         probed->category == "syzygy-loss" ||
+                         probed->category == "maybe-loss") {
+                score = -20000 + std::min(probed->dtz, 1000);
+              }
+              emit("info depth 0 score cp " + std::to_string(score) + " pv " +
+                   move_to_uci(*parsed));
+              std::string best = "bestmove " + move_to_uci(*parsed);
+              position::Position next = search_position;
+              next.apply_move(*parsed);
+              const auto replies = movegen::generate_legal(next);
+              if (!replies.empty()) {
+                best += " ponder " + move_to_uci(replies.front());
+              }
+              emit(best);
+              break;
+            }
+            if (!probed->moves_uci.empty()) {
+              // Only skip search if one of the returned moves was legal.
+              bool found = false;
+              for (const std::string& text : probed->moves_uci) {
+                if (parse_uci_move(search_position, text).has_value()) {
+                  found = true;
+                  break;
+                }
+              }
+              if (found) {
+                continue;
+              }
+            }
+          }
+        }
+      }
       active_search_unbounded = preview.infinite || preview.ponder;
       time::Values time_values = info.time_values;
       if (options.move_overhead_set) {
