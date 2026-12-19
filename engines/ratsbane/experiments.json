@@ -7,6 +7,7 @@
     {"name": "Hanging Piece Scale", "min": 0, "current": 150, "max": 300, "step": 25},
     {"name": "Tempo Bonus", "min": -50, "current": 14, "max": 100, "step": 10},
     {"name": "Overload Penalty", "min": 0, "current": 0, "max": 100, "step": 10},
+    {"name": "King Count Scale", "min": 0, "current": 50, "max": 300, "step": 25},
     {"name": "LMR Scale", "min": 0, "current": 30, "max": 100, "step": 10},
     {"name": "RFP Margin", "min": 0, "current": 100, "max": 300, "step": 25},
     {"name": "Futility Margin", "min": 0, "current": 100, "max": 300, "step": 25},

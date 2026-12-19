@@ -205,7 +205,7 @@ is the highest scoring point actually evaluated.
 ## Opening book
 
 `tools/arsenic_book.bin` is a compact Polyglot opening book for Arsenic. It
-holds 9387 entries in Polyglot format (150192 bytes). The moves
+holds 14657 entries in Polyglot format (234512 bytes). The moves
 come from a Stockfish analysis of a curated opening tree from the start
 position (1.e4, 1.d4, 1.Nf3, and 1.c4) and the 400 bench positions from
 `tools/openings_random.txt`, taking only the top scoring moves at each node.
@@ -234,9 +234,10 @@ tools/fastchess_ab.py --candidate build/arsenic/arsenic \
 `tools/gen_book.py` regenerates the binary. Generation needs Stockfish and the
 Python standard library; verification and probing only read the binary.
 `--depth` sets the Stockfish analysis depth (default 14), `--jobs` sets the
-analysis worker count, and `--openings` sets the coverage opening file, or
-`none` to skip the coverage tree. Matching Stockfish version and depth
-reproduces the same entries.
+analysis worker count, `--openings` sets the coverage opening file, or
+`none` to skip the coverage tree, and `--cover-depth`, `--curated-depth`,
+`--branch`, and `--margin` control the coverage tree. Matching Stockfish
+version and depth reproduces the same entries.
 
 ```bash
 tools/gen_book.py --stockfish /usr/local/bin/stockfish --jobs 16
@@ -335,4 +336,6 @@ README. The generated config enables the verified opening book at
 `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Set `LICHESS_BOOK`
 to another path, or to an empty string to disable the book. The config also
 enables Lichess endgame tablebase probing through `UseTablebase`; set
-`LICHESS_TABLEBASE=0` to turn it off.
+`LICHESS_TABLEBASE=0` to turn it off. It sets lichess-bot's `move_overhead` to
+200 ms; `LICHESS_MOVE_OVERHEAD` overrides that value. Pondering is enabled by
+default and `LICHESS_PONDER=0` disables it.

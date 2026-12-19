@@ -18,7 +18,7 @@ experiments.json    SPSA configuration for the experimental options
 
 Ratsbane searches with the same libtrioxide search as Arsenic: principal variation search, aspiration windows, a transposition table with static eval and age, null-move pruning, late move reductions and pruning, improving and declining pruning, ProbCut, singular extensions, staged move picking, check extensions, mate depth completion, static exchange ordering, and check and pin aware move generation. It supports Lazy SMP through `Threads` and optional Polyglot books through `OwnBook` and `BookFile`.
 
-The default evaluation starts from Arsenic's material, placement, mobility, pawn, king, and threat values. Six experimental scales are then applied and exposed as UCI spin options, so matches and SPSA runs can sweep them without rebuilding. The defaults are a bold candidate, not a settled profile. Setting every scale to 100 and `Tempo Bonus` to 12 recovers the Arsenic baseline.
+The default evaluation starts from Arsenic's material, placement, mobility, pawn, king, and threat values. Six experimental scales are then applied and exposed as UCI spin options, so matches and SPSA runs can sweep them without rebuilding. The defaults are a bold candidate, not a settled profile. Setting every scale to 100, `Tempo Bonus` to 12, and `King Count Scale` to 50 recovers the Arsenic baseline.
 
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |
@@ -36,6 +36,14 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 | `Plan Gain Only`           | 0       | 0-1     | Restrict plan moves to those that shorten the route |
 | `Eval Profile`             | 0       | 0-1     | Use the experimental tuned linear profile       |
 | `Overload Penalty`         | 0       | 0-100   | Penalty for one defender holding two attacked pieces |
+| `King Count Scale`         | 50      | 0-300   | Percent scaling of the attacker-count king penalty table |
+| `King Escape Scale`        | 0       | 0-300   | Percent scaling of open king escape squares     |
+| `Tapered PST`              | 0       | 0-1     | Use the endgame piece-square table views        |
+| `Time Default Moves`       | 50      | 5-200   | Remaining-clock horizon without a small increment |
+| `Time Increment Percent`   | 75      | 0-100   | Percent of the increment credited per move      |
+| `Time Increment Moves`     | 25      | 1-200   | Remaining-clock horizon with a small increment  |
+| `Time Safety Margin`       | 50      | 0-5000  | Milliseconds kept back from the clock cap       |
+| `Time Move Overhead`       | 30      | 0-2000  | Milliseconds reserved for communication latency |
 
 Setting an option stops any active search before updating the parameters. Invalid values are ignored.
 
@@ -92,9 +100,9 @@ The defaults are about 55 Elo below Arsenic at depth 5 on the 400-opening suite.
 
 ## Screening notes
 
-A scale sweep against an Arsenic-equivalent baseline (all six scales at 100 and `Tempo Bonus=12`) found no setting that held at both fixed depth and clock time. Lower king attack scales and lower passed-pawn, mobility, and hanging-piece scales were within noise or negative on the larger clock pool. Enabling the shared pawn threat, connected pawn, king open file, rook seventh, and king exposure terms was neutral or negative at depth 5. Search razoring, capture history, and an uncastled-king center penalty were also rejected at fixed depth or clock time.
+A scale sweep against an Arsenic-equivalent baseline (all six scales at 100, `Tempo Bonus=12`, and `King Count Scale=50`) found that the attacker-count table at scale 50 held up in a 800-game depth-5 self-play screen (+11.30 +/- 10.02 Elo) and in a 800-game 1+0.01 clock screen (+3.91 +/- 17.06 Elo), so Arsenic adopted it. Lower king attack scales and lower passed-pawn, mobility, and hanging-piece scales were within noise or negative on the larger clock pool. Enabling the shared pawn threat, connected pawn, king open file, rook seventh, and king exposure terms was neutral or negative at depth 5. Search razoring, capture history, and an uncastled-king center penalty were also rejected at fixed depth or clock time. The tuned linear profile and overload penalty stayed below baseline at 1+0.01 over 800 games despite fixed-depth gains.
 
-The opening book was positive on Ratsbane at 1+0.01: +19.13 +/- 22.27 Elo and +28.73 +/- 26.80 Elo over 400 games each on seeds 11 and 12, about +24 Elo over the 800-game pool. The Lichess setup for Arsenic now enables it by default.
+The opening book was positive on Ratsbane at 1+0.01: +19.13 +/- 22.27 Elo and +28.73 +/- 26.80 Elo over 400 games each on seeds 11 and 12, about +24 Elo over the 800-game pool. The deeper book then scored 54.12% (+28.73 +/- 26.80 Elo) on seed 11 and 50.38% (+2.61 +/- 26.37 Elo) on seed 23 against the previous book, about +15 +/- 19 Elo pooled over 800 games. The Lichess setup for Arsenic enables the book by default and now uses a 200 ms clock reserve with ponder enabled.
 
 ## Experiments
 

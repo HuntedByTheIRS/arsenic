@@ -2,6 +2,32 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.4.1
+
+Roadmap mini-goal 0.4.1: endgame knowledge, evaluation caching, opening book depth, and Lichess deployment fixes.
+
+Verification: `./build.sh --check test` and `./build.sh --sanitizers test` pass, release binaries build with `--release --native`, and a scratch parity program confirms Arsenic and Ratsbane static evaluation match on five sample positions after Ratsbane baseline options are set. King and pawn versus king tests cover winning, drawing, and color-mirrored positions. The regenerated opening book verifies at 14657 entries and 234512 bytes. In a 800-game paired depth-5 self-play screen, `King Count Scale=50` scored 51.62% (+11.30 +/- 10.02 Elo), and in an 800-game 1+0.01 clock screen it scored 50.56% (+3.91 +/- 17.06 Elo). The deeper opening book scored 54.12% (+28.73 +/- 26.80 Elo) on seed 11 and 50.38% (+2.61 +/- 26.37 Elo) on seed 23 over 400-game 1+0.01 clock matches against the previous book, about +15 +/- 19 Elo over the pooled 800 games.
+
+### Added
+
+- Exact king-and-pawn-versus-king lookup table in `libtrioxide` with lazily generated retrograde results and evaluation tests for winning, drawing, and mirrored positions (`3118175`).
+- Cached pawn-structure terms and per-phase tapered piece-square tables keyed by a parameter cache tag (`b9cf5ae`, `b0fc77a`).
+- `King Count Scale`, `King Escape Scale`, and `Tapered PST` options on Ratsbane, plus time-management knobs for default moves, increment percent, increment moves, safety margin, and move overhead (`b9cf5ae`, `556bf3f`, `b0fc77a`).
+- Coverage options on `tools/gen_book.py`: `--cover-depth`, `--curated-depth`, `--branch`, and `--margin` (`c37503d`).
+
+### Changed
+
+- Arsenic sets the attacker-count king danger table at 50 percent of the experimental scale, matching the Ratsbane baseline default (`b0fc77a`).
+- Ratsbane now exposes the runtime `search::Tuning` policy fields and time management knobs for matched screening without rebuilding (`4008b9d`, `556bf3f`, `98232ec`).
+- `tools/arsenic_book.bin` is regenerated with 14657 entries, covering five plies past the 400 opening positions instead of four (`a1f22c9`).
+- `tools/lichess.sh` sets lichess-bot's `move_overhead` to 200 ms instead of the template's 2000 ms, enables pondering by default through `LICHESS_PONDER`, and supports `LICHESS_MOVE_OVERHEAD` (`e39255c`).
+
+### Tried and not kept
+
+- A tuned linear profile fitted to Stockfish static evaluations raised fixed-depth self-play scores but lost about 24 Elo at 1+0.01 over 800 games, so it remains a Ratsbane selector rather than an Arsenic default.
+- Overload penalties, exposure scaling, structure scaling, persistent history, history LMR, continued history, null-move reduction one, and LMR scale sweeps were neutral or negative at real clocks and stayed experimental or were removed.
+- The extra bad bishop, quadratic mobility, and near-shield evaluation terms implemented during screening were removed after they did not improve matches.
+
 ## 0.4.0
 
 Roadmap mini-goal 0.4.0: endgame tablebases, faster evaluation, and safer clock allocation.

@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.4.0 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety.
+Current state: 0.4.0 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety. Work continues with 0.4.1 on endgame knowledge and deployment fixes.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -54,3 +54,4 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 ## 0.4 — Endgames, speed, and clock safety
 
 - 0.4.0 Endgame tablebases and search speed: add Lichess tablebase probing through `UseTablebase`, `TablebaseURL`, `TablebaseMaxPieces`, and `TablebaseTimeout`; share evaluation attack context and cache static evaluation; raise the default clock horizon to 50 moves on Arsenic and Ratsbane; enable tablebase probing in the Lichess bot setup.
+- 0.4.1 Endgame knowledge and deployment fixes: add an exact king-and-pawn-versus-king lookup table, cache pawn terms and tapered piece-square tables, promote the attacker-count king danger scale to Arsenic, expose runtime search and time knobs on Ratsbane, regenerate a deeper opening book, and fix the Lichess wrapper's clock reserve and pondering defaults.

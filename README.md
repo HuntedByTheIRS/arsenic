@@ -6,7 +6,7 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.4.0-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.1-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.4%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -29,7 +29,7 @@ Ratsbane is the lab engine. It mirrors Arsenic's current evaluation profile and 
 
 Against Stockfish 19 at fixed depth 5, Arsenic scored **69.4% (+142 Elo)** in 400 games against Stockfish depth 2, and **59.8% (+69 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **79.2% (+233 Elo)** over 200 games against Stockfish depth 2.
 
-Ratsbane single-threaded `bench 12` runs at 3.13M NPS on the development machine, up from 2.87M in 0.3.9 with identical node counts.
+Ratsbane single-threaded `bench 12` runs at 3.05M NPS on the development machine with the cached evaluation, up from 2.87M in 0.3.9.
 
 ```
 tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --openings tools/openings_random.txt
@@ -45,7 +45,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Staged move picking with hash move, MVV-LVA captures ranked by static exchange evaluation, promotions, killer moves, countermoves, and history heuristic.
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
-- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales.
+- Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
@@ -92,7 +92,7 @@ Options advertised by both engines:
 | `TablebaseMaxPieces` | spin | 7                         | Probe positions with at most this many pieces, 2 to 7        |
 | `TablebaseTimeout` | spin | 1200                      | Per-request timeout in milliseconds, 100 to 10000            |
 
-Ratsbane also advertises six experimental spin options: `King Attack Scale`, `King Attack Stack Scale`, `Mobility Scale`, `Passed Pawn Scale`, `Hanging Piece Scale`, and `Tempo Bonus`. They are documented in [engines/ratsbane/README.md](engines/ratsbane/README.md) and are intended for experiments and SPSA tuning, not for tournament defaults.
+Ratsbane also advertises the experimental spin options documented in [engines/ratsbane/README.md](engines/ratsbane/README.md). They cover the six evaluation scale knobs, plan guidance, the tuned profile selector, and the runtime search policy fields, and are intended for experiments and SPSA tuning, not for tournament defaults.
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 
@@ -141,7 +141,7 @@ See [tools/README.md](tools/README.md) for the full option list.
 
 ## Lichess bot
 
-`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine, and enables `tools/arsenic_book.bin` through `OwnBook` and `BookFile`; override the engine options with `LICHESS_HASH` and `LICHESS_THREADS`, and set `LICHESS_BOOK` to another path or empty to override or disable the book. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
+`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine, sets lichess-bot's clock reserve to 200 ms so bullet games keep their time, enables pondering on the opponent's clock, and enables `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Override the engine options with `LICHESS_HASH` and `LICHESS_THREADS`, set `LICHESS_MOVE_OVERHEAD` and `LICHESS_PONDER` to change the clock reserve or set `LICHESS_PONDER=0` to disable pondering, and set `LICHESS_BOOK` to another path or empty to override or disable the book. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
 
 ```bash
 export LICHESS_API_KEY=...
