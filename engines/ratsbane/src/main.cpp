@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr std::array<trioxide::uci::SpinOption, 44> kExperimentOptions{{
+constexpr std::array<trioxide::uci::SpinOption, 52> kExperimentOptions{{
     {"King Attack Scale", 150, 25, 300},
     {"King Attack Stack Scale", 200, 0, 400},
     {"Mobility Scale", 125, 0, 250},
@@ -56,6 +56,14 @@ constexpr std::array<trioxide::uci::SpinOption, 44> kExperimentOptions{{
     {"Eval Gap Extra Reduction", 0, 0, 2},
     {"Overload Penalty", 0, 0, 100},
     {"Eval Profile", 0, 0, 1},
+    {"King Count Scale", 0, 0, 300},
+    {"King Escape Scale", 0, 0, 300},
+    {"Tapered PST", 0, 0, 1},
+    {"Time Default Moves", 50, 5, 200},
+    {"Time Increment Percent", 75, 0, 100},
+    {"Time Increment Moves", 25, 1, 200},
+    {"Time Safety Margin", 50, 0, 5000},
+    {"Time Move Overhead", 30, 0, 2000},
 }};
 
 void set_ratsbane_option(std::string_view name, int value) {

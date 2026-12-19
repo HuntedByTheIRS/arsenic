@@ -20,6 +20,11 @@ struct Settings {
   int prophet_extra_percent = 0;
   int prophet_threshold = 150;
   bool plan_gain_only = false;
+  int time_default_moves = 50;
+  int time_increment_percent = 75;
+  int time_increment_moves = 25;
+  int time_safety_margin = 50;
+  int time_move_overhead = 30;
 };
 
 Settings settings;
@@ -78,6 +83,11 @@ void set_option(std::string_view name, int value) noexcept {
   static const std::string prophet_extra = "prophet extra percent";
   static const std::string prophet_threshold = "prophet threshold";
   static const std::string plan_gain_only = "plan gain only";
+  static const std::string time_default_moves = "time default moves";
+  static const std::string time_increment_percent = "time increment percent";
+  static const std::string time_increment_moves = "time increment moves";
+  static const std::string time_safety_margin = "time safety margin";
+  static const std::string time_move_overhead = "time move overhead";
   const std::string key = lower_copy(name);
   if (key == plan_bonus) {
     settings.plan_bonus = std::max(value, 0);
@@ -91,6 +101,16 @@ void set_option(std::string_view name, int value) noexcept {
     settings.prophet_threshold = std::clamp(value, 0, 1000);
   } else if (key == plan_gain_only) {
     settings.plan_gain_only = value != 0;
+  } else if (key == time_default_moves) {
+    settings.time_default_moves = std::clamp(value, 5, 200);
+  } else if (key == time_increment_percent) {
+    settings.time_increment_percent = std::clamp(value, 0, 100);
+  } else if (key == time_increment_moves) {
+    settings.time_increment_moves = std::clamp(value, 1, 200);
+  } else if (key == time_safety_margin) {
+    settings.time_safety_margin = std::clamp(value, 0, 5000);
+  } else if (key == time_move_overhead) {
+    settings.time_move_overhead = std::clamp(value, 0, 2000);
   }
 }
 
@@ -101,7 +121,20 @@ void reset() noexcept {
 void on_search_limits(trioxide::search::Limits& limits,
                       const trioxide::position::Position& position,
                       const trioxide::time::Clock& clock) {
-  (void)clock;
+  if (clock.remaining_ms > 0 && clock.move_time_ms == 0 &&
+      limits.max_time_ms > 0 && limits.ponderhit_flag == nullptr) {
+    trioxide::time::Values values;
+    values.default_moves = settings.time_default_moves;
+    values.increment_percent = settings.time_increment_percent;
+    values.increment_moves = settings.time_increment_moves;
+    values.safety_margin_ms = settings.time_safety_margin;
+    values.move_overhead_ms = settings.time_move_overhead;
+    const auto budget = trioxide::time::allocate_budget(clock, values);
+    limits.soft_time_ms =
+        budget.soft_ms > 0 ? static_cast<std::uint64_t>(budget.soft_ms) : 0;
+    limits.max_time_ms =
+        budget.hard_ms > 0 ? static_cast<std::uint64_t>(budget.hard_ms) : 0;
+  }
   if (settings.plan_bonus > 0 || settings.plan_extension != 0) {
     std::vector<trioxide::move::Move> plan_moves;
     add_plan_moves(position, plan_moves);
