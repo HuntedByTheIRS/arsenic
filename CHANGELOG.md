@@ -15,6 +15,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Trioxide Test commit builds run in an optional Docker container with no network, only the worktree mounted, and a sanitized environment so PR build scripts cannot read server secrets (`0205377`).
 - Trioxide Test replaced by a top-level `ttest/` Flask package with registration, scrypt passwords, CSRF-protected forms, account approval, per-user worker keys, worker approval, an admin panel for users, workers, tests, builds, and audits, browser build uploads, and the worker and CLI adapted to the new API (`038b166`).
 - Trioxide Test account page supports password changes, and disabling an account revokes its worker keys and disables its existing workers (`5c1e05a`).
+- Trioxide Test mobile layout contains wide tables and code blocks inside scrollable panels, and the header navigation fits at 390px without stretching the page (`9578821`).
 
 ## 0.4.1
 
