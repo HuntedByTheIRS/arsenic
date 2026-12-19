@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BOT_DIR="${LICHESS_BOT_DIR:-$ROOT/tools/lichess-bot}"
 CONFIG="${LICHESS_BOT_CONFIG:-$ROOT/tools/lichess-config.yml}"
+BOOK_PATH="${LICHESS_BOOK-$ROOT/tools/arsenic_book.bin}"
 ENGINE="arsenic"
 SETUP_ONLY=0
 SETUP_BOT=0
@@ -15,6 +16,7 @@ usage() {
   echo "chosen engine, and runs the bot. LICHESS_API_KEY must be set in the environment."
   echo "  --setup       prepare everything and write the config, but do not connect"
   echo "  --setup-bot   upgrade the Lichess account to a bot account, with confirmation"
+  echo "LICHESS_BOOK overrides the opening book path; set it to an empty string to disable the book."
 }
 
 select_bot() {
@@ -96,14 +98,14 @@ echo "writing lichess-bot config for $ENGINE"
 umask 077
 "$VENV/bin/python" - "$BOT_DIR/config.yml.default" "$CONFIG" \
   "$LICHESS_API_KEY" "$ROOT/build/$ENGINE" "$ENGINE" \
-  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" <<'PY'
+  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" "$BOOK_PATH" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-default_path, config_path, token, engine_dir, engine_name, hash_mb, threads = (
-    sys.argv[1:8]
+default_path, config_path, token, engine_dir, engine_name, hash_mb, threads, book_path = (
+    sys.argv[1:9]
 )
 text = Path(default_path).read_text()
 
@@ -121,9 +123,12 @@ def replace_once(pattern: str, replacement: str) -> None:
 replace_once(r"^token:.*$", f"token: {json.dumps(token)}")
 replace_once(r"^  dir:.*$", f"  dir: {json.dumps(engine_dir)}")
 replace_once(r"^  name:.*$", f"  name: {json.dumps(engine_name)}")
+book_options = ""
+if book_path:
+    book_options = f", OwnBook: true, BookFile: {json.dumps(book_path)}"
 replace_once(
     r"^  uci_options:[^\n]*\n(?:    [^\n]*\n)+",
-    f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}}}\n",
+    f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}{book_options}}}\n",
 )
 replace_once(r"^  ponder: true.*$", "  ponder: false")
 Path(config_path).write_text(text)

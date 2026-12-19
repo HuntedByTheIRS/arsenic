@@ -22,6 +22,7 @@ Verification: all tests pass in the debug and sanitizer builds, `tools/tactics.p
 - Arsenic enables trapped knight and bishop penalties; king exposure scales stay zero after real-clock screening rejected them.
 - Search applies the non-improving LMR extension in `libtrioxide/search/search.cpp` (`907e83a`).
 - Ratsbane README documents the planner, Search Prophet, and the first experiment results.
+- The Lichess bot setup enables the verified opening book by default and accepts `LICHESS_BOOK` to override or disable it.
 
 ### Tried and not kept
 
