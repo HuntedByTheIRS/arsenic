@@ -19,6 +19,8 @@ usage() {
   echo "  --setup-bot   upgrade the Lichess account to a bot account, with confirmation"
   echo "LICHESS_BOOK overrides the opening book path; set it to an empty string to disable the book."
   echo "LICHESS_TABLEBASE=0 disables Lichess endgame tablebase probing (enabled by default)."
+  echo "LICHESS_MOVE_OVERHEAD sets lichess-bot's clock reserve in milliseconds (default 200)."
+  echo "LICHESS_PONDER=0 disables pondering on the opponent's clock (enabled by default)."
 }
 
 select_bot() {
@@ -100,14 +102,15 @@ echo "writing lichess-bot config for $ENGINE"
 umask 077
 "$VENV/bin/python" - "$BOT_DIR/config.yml.default" "$CONFIG" \
   "$LICHESS_API_KEY" "$ROOT/build/$ENGINE" "$ENGINE" \
-  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" "$BOOK_PATH" "$TABLEBASE" <<'PY'
+  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" "$BOOK_PATH" "$TABLEBASE" \
+  "${LICHESS_MOVE_OVERHEAD:-200}" "${LICHESS_PONDER:-1}" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-default_path, config_path, token, engine_dir, engine_name, hash_mb, threads, book_path, tablebase = (
-    sys.argv[1:10]
+default_path, config_path, token, engine_dir, engine_name, hash_mb, threads, book_path, tablebase, move_overhead, ponder = (
+    sys.argv[1:12]
 )
 text = Path(default_path).read_text()
 
@@ -135,7 +138,9 @@ replace_once(
     r"^  uci_options:[^\n]*\n(?:    [^\n]*\n)+",
     f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}{book_options}{tablebase_options}}}\n",
 )
-replace_once(r"^  ponder: true.*$", "  ponder: false")
+replace_once(r"^  ponder:.*$",
+             "  ponder: " + ("true" if ponder != "0" else "false"))
+replace_once(r"^move_overhead:.*$", f"move_overhead: {move_overhead}")
 Path(config_path).write_text(text)
 PY
 chmod 600 "$CONFIG"
