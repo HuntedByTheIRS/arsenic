@@ -8,6 +8,7 @@ It links against [libtrioxide](../../libtrioxide/README.md) for board state, mov
 include/ratsbane/   engine headers, included as "ratsbane/...hpp"
 src/eval/           experimental evaluation profile and runtime scales
 src/planning/       option-space root guidance and Search Prophet time scaling
+src/tuning/         runtime search policy options
 src/main.cpp        entry point, experiment options, and time values
 tests/              engine tests
 experiments.json    SPSA configuration for the experimental options
@@ -33,8 +34,45 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 | `Prophet Extra Percent`    | 0       | 0-300   | Extra time on positions above the criticality threshold |
 | `Prophet Threshold`        | 150     | 0-1000  | Predicted score gap in centipawns that counts as critical |
 | `Plan Gain Only`           | 0       | 0-1     | Restrict plan moves to those that shorten the route |
+| `Eval Profile`             | 0       | 0-1     | Use the experimental tuned linear profile       |
+| `Overload Penalty`         | 0       | 0-100   | Penalty for one defender holding two attacked pieces |
 
 Setting an option stops any active search before updating the parameters. Invalid values are ignored.
+
+The search policy options mirror the `search::Tuning` fields in libtrioxide. Their defaults reproduce the shared search behavior, so an experiment can vary one knob without rebuilding.
+
+| Option                     | Default | Range   | Effect                                        |
+| -------------------------- | ------- | ------- | --------------------------------------------- |
+| `LMR Scale`                | 30      | 0-100   | Late move reduction table scale               |
+| `RFP Margin`               | 100     | 0-300   | Reverse futility base margin                  |
+| `RFP Improving Margin`     | 75      | 0-300   | Reverse futility margin when improving        |
+| `RFP Declining Bonus`      | 15      | 0-100   | Reverse futility bonus from opponent decline  |
+| `RFP Max Depth`            | 6       | 0-12    | Maximum depth for reverse futility            |
+| `Futility Margin`          | 100     | 0-300   | Futility pruning margin per depth              |
+| `Futility Max Depth`       | 4       | 0-10    | Maximum depth for futility pruning            |
+| `LMP Base`                 | 4       | 0-20    | Late move pruning base count                  |
+| `LMP Improving Percent`    | 150     | 50-300  | Late move pruning limit when improving        |
+| `LMP Max Depth`            | 4       | 0-12    | Maximum depth for late move pruning           |
+| `Late Move Margin`         | 50      | 0-300   | Static eval margin for late move pruning      |
+| `Null Reduction`           | 2       | 0-5     | Null move reduction base                      |
+| `Null Extra Depth`         | 6       | 2-16    | Depth where null move adds one reduction      |
+| `Null Non Improving Margin`| 50      | 0-300   | Null move margin when not improving           |
+| `ProbCut Depth`            | 5       | 2-12    | Minimum depth for ProbCut                     |
+| `ProbCut Margin`           | 185     | 50-400  | ProbCut score margin                          |
+| `Singular Depth`           | 5       | 2-12    | Minimum depth for singular extensions         |
+| `Singular Margin`          | 2       | 1-10    | Singular extension margin per depth           |
+| `Aspiration Delta`         | 50      | 10-500  | Initial aspiration window size                |
+| `Root Ordering`            | 0       | 0-1     | Order root moves by previous iteration scores |
+| `Continuation History`     | 0       | 0-128   | Continuation history weight for quiet moves   |
+| `See Prune Depth`          | 0       | 0-10    | Maximum depth for SEE capture pruning         |
+| `See Prune Margin`         | 0       | 0-500   | SEE pruning margin per depth                  |
+| `History Malus`            | 0       | 0-1     | Penalize quiets that failed to cause a cutoff |
+| `Defensive Pruning`        | 1000    | 300-1500| Pruning margin percent at opponent nodes      |
+| `Defensive LMR Delta`      | 0       | 0-3     | LMR reduction delta at opponent nodes         |
+| `Eval Gap Gate`            | 0       | 0-800   | Skeleton/full eval gap threshold in centipawns |
+| `Eval Gap LMR Delta`       | 1       | 0-3     | LMR reduction relief when the gap is high     |
+| `Eval Gap Prune`           | 1       | 0-1     | Disable RFP, futility, and LMP on a high gap  |
+| `Eval Gap Extra Reduction` | 0       | 0-2     | Extra LMR reduction when the gap is low       |
 
 ## Option-space planning and Search Prophet
 

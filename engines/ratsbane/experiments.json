@@ -5,7 +5,16 @@
     {"name": "Mobility Scale", "min": 0, "current": 125, "max": 250, "step": 25},
     {"name": "Passed Pawn Scale", "min": 0, "current": 150, "max": 300, "step": 25},
     {"name": "Hanging Piece Scale", "min": 0, "current": 150, "max": 300, "step": 25},
-    {"name": "Tempo Bonus", "min": -50, "current": 14, "max": 100, "step": 10}
+    {"name": "Tempo Bonus", "min": -50, "current": 14, "max": 100, "step": 10},
+    {"name": "Overload Penalty", "min": 0, "current": 0, "max": 100, "step": 10},
+    {"name": "LMR Scale", "min": 0, "current": 30, "max": 100, "step": 10},
+    {"name": "RFP Margin", "min": 0, "current": 100, "max": 300, "step": 25},
+    {"name": "Futility Margin", "min": 0, "current": 100, "max": 300, "step": 25},
+    {"name": "Null Reduction", "min": 0, "current": 2, "max": 5, "step": 1},
+    {"name": "Aspiration Delta", "min": 10, "current": 50, "max": 500, "step": 10},
+    {"name": "Continuation History", "min": 0, "current": 0, "max": 128, "step": 16},
+    {"name": "Eval Gap Gate", "min": 0, "current": 0, "max": 800, "step": 40},
+    {"name": "Defensive Pruning", "min": 300, "current": 1000, "max": 1500, "step": 100}
   ],
   "spsa": {
     "iterations": 20,
