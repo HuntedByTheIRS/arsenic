@@ -58,9 +58,6 @@
     <div class="form-actions">
       <a class="btn btn-sm" href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">Files server</a>
       <a class="btn btn-sm" href="{{ view.public_url }}/manifest.json" target="_blank" rel="noopener">manifest.json</a>
-      {% if manifest and manifest.version is not none %}
-      <a class="btn btn-sm" href="{{ view.public_url }}/arsenic-v{{ manifest.version }}.nnue" target="_blank" rel="noopener">v{{ manifest.version }} archive</a>
-      {% endif %}
     </div>
     {% if manifest %}
     <dl class="config-list" style="margin-top: 0.8rem">
