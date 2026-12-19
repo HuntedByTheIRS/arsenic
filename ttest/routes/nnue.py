@@ -113,7 +113,7 @@ def download_nnue_requirements():
 @bp.get("/worker/nnue_train.py")
 def download_trainer_library():
     require_distributed()
-    source = service().config.nnue_train_script.parent / "train.py"
+    source = service().config.nnue_train_script
     if not source.is_file():
         abort(404)
     return send_file(

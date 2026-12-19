@@ -1047,7 +1047,7 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"Trioxide Test NNUE trainer worker", response.data)
         response = self.client.get("/worker/nnue_train.py")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Compatibility entry point", response.data)
+        self.assertIn(b"train_distributed", response.data)
 
         # A completed round starts the next round automatically.
         state = self.db.get_nnue_state()
@@ -1287,7 +1287,8 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"def submit_network", tool.data)
         train = self.client.get("/worker/nnue_train.py")
         self.assertEqual(train.status_code, 200)
-        self.assertIn(b"Compatibility entry point", train.data)
+        self.assertIn(b"train_distributed", train.data)
+        self.assertIn(b"def selfplay_command", train.data)
 
     def test_nnue_metadata_normalization_and_promotion(self) -> None:
         admin = self.make_admin_client()
