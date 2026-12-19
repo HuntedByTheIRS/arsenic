@@ -17,6 +17,8 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Trioxide Test account page supports password changes, and disabling an account revokes its worker keys and disables its existing workers (`5c1e05a`).
 - Trioxide Test mobile layout contains wide tables and code blocks inside scrollable panels, and the header navigation fits at 390px without stretching the page (`9578821`).
 - Trioxide Test coordinates remote NNUE training: `/nnue` page, `/admin/nnue` dataset and run controls, trainer approval, shard tasks, weighted weight averaging, TROXNNUE export, and publication of `arsenic.nnue`, versioned networks, float weights, and a manifest under `files.spectoria.dev/arsenic-nnue`; `ttest/nnue_worker.py` trains with GPU and CPU shards and `tools/nnue/train.py` exposes checkpoint and shard training helpers (`d73e793`).
+- `tools/nnue/arsenic_nnue.py` is the single offline NNUE tool with `train`, `inspect`, and `submit` commands, JSON manifest sidecars, warm starts through `--init-net`, and GPU plus CPU training; `tools/nnue/train.py` remains a compatibility wrapper (`eb23325`).
+- Trioxide Test accepts offline NNUE network submissions at `POST /api/nnue/submit` with a worker key, stores them as pending candidates for download, accept, or reject review at `/admin/nnue`, and documents the offline tool workflow on `/nnue`; distributed shard training is paused (`eb23325`, `986b6d8`).
 
 ## 0.4.1
 
