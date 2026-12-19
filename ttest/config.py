@@ -85,6 +85,10 @@ class Config:
     nnue_result_limit: int = 16 * 1024 * 1024
     nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
     nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
+
+    @property
+    def nnue_potential_dir(self) -> Path:
+        return self.nnue_publish_dir / "potential"
     auto_approve_trainers: bool = False
     nnue_keep_versions: int = 10
     rate_limit_per_minute: int = 180

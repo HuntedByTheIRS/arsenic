@@ -13,6 +13,7 @@ import re
 import secrets
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1522,16 +1523,36 @@ class TTestService:
             raise ServiceError(400, "metadata is too large")
         notes = str(payload.get("notes", ""))[:2000]
         sha = hashlib.sha256(blob).hexdigest()
-        relative = Path("nnue") / "candidates" / f"candidate-{secrets.token_hex(12)}.nnue"
-        nnue.write_bytes_atomic(self.config.data_dir / relative, blob)
         now = now_ts()
-        candidate_id = self.db.create_nnue_candidate(
-            int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
-            hidden, relative.as_posix(), metadata_json, notes, now,
-        )
+        safe_user = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(owner["username"]))[:48] or "user"
+        timestamp = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stem = f"arsenic-{safe_user}-{timestamp}"
+        potential_dir = self.config.nnue_potential_dir
+        public_name = f"{stem}.nnue"
+        suffix = 2
+        while (potential_dir / public_name).exists():
+            public_name = f"{stem}-{suffix}.nnue"
+            suffix += 1
+        public_relative = Path("potential") / public_name
+        public_target = self.config.nnue_publish_dir / public_relative
+        relative = Path("nnue") / "candidates" / f"candidate-{secrets.token_hex(12)}.nnue"
+        internal_target = self.config.data_dir / relative
+        try:
+            nnue.write_bytes_atomic(public_target, blob)
+            nnue.write_bytes_atomic(internal_target, blob)
+            candidate_id = self.db.create_nnue_candidate(
+                int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
+                hidden, relative.as_posix(), public_relative.as_posix(),
+                metadata_json, notes, now,
+            )
+        except OSError as error:
+            public_target.unlink(missing_ok=True)
+            internal_target.unlink(missing_ok=True)
+            raise ServiceError(500, f"cannot store network submission: {error}") from error
         self.audit(
             str(owner["username"]), "nnue.submit",
-            f"candidate #{candidate_id} {filename} hidden={hidden} sha={sha[:16]}",
+            f"candidate #{candidate_id} {filename} hidden={hidden} sha={sha[:16]} "
+            f"potential={public_relative.as_posix()}",
             ip, int(owner["id"]), now,
         )
         row = self.db.nnue_candidate_by_id(candidate_id)
@@ -1568,6 +1589,17 @@ class TTestService:
         self.db.update_nnue_candidate_review(
             candidate_id, status, str(actor["username"]), note, now
         )
+        if row.get("public_path"):
+            public_target = self.config.nnue_publish_dir / row["public_path"]
+            try:
+                if status == "rejected":
+                    public_target.unlink(missing_ok=True)
+                elif not public_target.is_file():
+                    internal = self.config.data_dir / row["path"]
+                    if internal.is_file():
+                        nnue.write_bytes_atomic(public_target, internal.read_bytes())
+            except OSError as error:
+                self.note(f"NNUE potential file update failed: {error}")
         self.audit(
             str(actor["username"]), "nnue.review",
             f"candidate #{candidate_id} {row['filename']} -> {status}"

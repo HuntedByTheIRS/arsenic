@@ -1220,6 +1220,13 @@ class TTestCase(unittest.TestCase):
         candidate = self.db.nnue_candidate_by_id(candidate_id)
         self.assertEqual(candidate["username"], "trainer")
         self.assertEqual(candidate["notes"], "trained on local games")
+        public_path = self.config.nnue_publish_dir / candidate["public_path"]
+        self.assertRegex(
+            Path(candidate["public_path"]).name,
+            r"^arsenic-trainer-\d{8}T\d{6}Z\.nnue$",
+        )
+        self.assertTrue(public_path.is_file())
+        self.assertEqual(public_path.read_bytes(), blob)
         path = self.service.nnue_candidate_path(candidate_id)
         self.assertIsNotNone(path)
         self.assertEqual(path.read_bytes(), blob)
@@ -1243,11 +1250,18 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(accepted["status"], "accepted")
         self.assertEqual(accepted["reviewer"], "admin")
         self.assertEqual(accepted["review_note"], "tested at depth 8")
+        self.assertTrue(public_path.is_file())
         response = self.post_form(
             admin, f"/admin/nnue/candidates/{candidate_id}/reject", {"note": "no"}
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.db.nnue_candidate_by_id(candidate_id)["status"], "rejected")
+        self.assertFalse(public_path.exists())
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{candidate_id}/pending", {}
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(public_path.is_file())
 
         broken = bytearray(blob)
         broken[64] ^= 0xFF

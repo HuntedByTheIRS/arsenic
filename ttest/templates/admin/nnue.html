@@ -145,6 +145,9 @@
             <strong>{{ candidate.filename }}</strong>
             <div class="muted tiny mono">hidden {{ candidate.hidden }} · {{ candidate.size }} B</div>
             <div class="muted tiny mono" title="{{ candidate.sha256 }}">sha {{ candidate.sha256[:16] }}</div>
+            {% if candidate.public_path %}
+            <div class="muted tiny"><a href="{{ view.public_url }}/{{ candidate.public_path }}" target="_blank" rel="noopener">potential/{{ candidate.public_path.split('/')[-1] }}</a></div>
+            {% endif %}
             {% if candidate.notes %}<div class="muted small">{{ candidate.notes }}</div>{% endif %}
           </td>
           <td>

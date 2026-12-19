@@ -227,6 +227,7 @@ CREATE TABLE IF NOT EXISTS nnue_candidates (
   size INTEGER NOT NULL,
   hidden INTEGER NOT NULL,
   path TEXT NOT NULL,
+  public_path TEXT NOT NULL DEFAULT '',
   metadata_json TEXT NOT NULL DEFAULT '{}',
   notes TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending',

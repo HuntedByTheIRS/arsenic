@@ -30,6 +30,14 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(schema)
+            columns = {
+                row["name"]
+                for row in self.conn.execute("PRAGMA table_info(nnue_candidates)")
+            }
+            if columns and "public_path" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE nnue_candidates ADD COLUMN public_path TEXT NOT NULL DEFAULT ''"
+                )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -1289,17 +1297,18 @@ class Database:
     # ------------------------------------------------------------------
     def create_nnue_candidate(
         self, user_id: int, username: str, filename: str, sha256: str,
-        size: int, hidden: int, path: str, metadata_json: str, notes: str,
-        now: float,
+        size: int, hidden: int, path: str, public_path: str,
+        metadata_json: str, notes: str, now: float,
     ) -> int:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "INSERT INTO nnue_candidates(user_id, username, filename, "
-                "sha256, size, hidden, path, metadata_json, notes, status, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                "sha256, size, hidden, path, public_path, metadata_json, notes, "
+                "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "'pending', ?)",
                 (
                     user_id, username, filename, sha256, size, hidden, path,
-                    metadata_json, notes, now,
+                    public_path, metadata_json, notes, now,
                 ),
             )
             assert cursor.lastrowid is not None

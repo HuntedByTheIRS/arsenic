@@ -128,36 +128,4 @@
   </div>
 </section>
 
-<section class="panel">
-  <div class="panel-head">
-    <h2>Published history</h2>
-    <span class="muted small">newest first</span>
-  </div>
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead><tr><th>Version</th><th>Status</th><th>Submissions</th><th>Positions</th><th>Train loss</th><th>Completed</th><th>Weights</th></tr></thead>
-      <tbody>
-        {% for item in view.rounds %}
-        <tr>
-          <td class="mono">v{{ item.version }}</td>
-          <td>{{ status_badge(item.status) }}</td>
-          <td>{{ item.submissions }} / {{ item.target_submissions }}</td>
-          <td>{{ item.positions }}</td>
-          <td class="mono">{{ '%.6f'|format(item.train_loss) if item.train_loss is not none else '-' }}</td>
-          <td>{{ item.completed_at|dt if item.completed_at else '-' }}</td>
-          <td>
-            {% if item.status == 'completed' %}
-            <a href="{{ view.public_url }}/arsenic-v{{ item.version }}.nnue" target="_blank" rel="noopener">arsenic-v{{ item.version }}.nnue</a>
-            {% else %}
-            <span class="muted">-</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="7" class="empty-row">No published networks yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
 {% endblock %}
