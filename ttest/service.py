@@ -1308,25 +1308,10 @@ class TTestService:
         weights_path = self.config.data_dir / weights_relative
         weights_sha = nnue.save_weights(weights_path, averaged)
         nnue_bytes, saturation = nnue.serialize_nnue(averaged)
-        local_published = root / "published"
-        nnue.write_bytes_atomic(local_published / f"arsenic-v{version}.nnue", nnue_bytes)
-        nnue.write_bytes_atomic(local_published / "arsenic.nnue", nnue_bytes)
         weights_blob = weights_path.read_bytes()
-        nnue.write_bytes_atomic(local_published / f"weights-v{version}.npz", weights_blob)
         nnue_sha = hashlib.sha256(nnue_bytes).hexdigest()
         train_loss = weighted_loss / max(total_positions, 1)
         avg_seconds = weighted_seconds / len(submissions)
-        publish_error = ""
-        publish_dir = self.config.nnue_publish_dir
-        manifest_status = "published"
-        try:
-            publish_dir.mkdir(parents=True, exist_ok=True)
-            nnue.write_bytes_atomic(publish_dir / f"arsenic-v{version}.nnue", nnue_bytes)
-            nnue.write_bytes_atomic(publish_dir / "arsenic.nnue", nnue_bytes)
-            nnue.write_bytes_atomic(publish_dir / f"weights-v{version}.npz", weights_blob)
-        except OSError as error:
-            publish_error = f"cannot publish to {publish_dir}: {error}"
-            self.note(f"NNUE publish failed: {error}")
         manifest = nnue.build_manifest(
             version=version,
             hidden=int(state["hidden"]),
@@ -1342,23 +1327,13 @@ class TTestService:
             contributors=contributors,
             created_at=now,
             public_url=self.config.nnue_public_url,
-            status=manifest_status,
+            status="published",
         )
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-        nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
-        if not publish_error:
-            try:
-                nnue.write_text_atomic(publish_dir / "manifest.json", manifest_text)
-            except OSError as error:
-                publish_error = f"cannot publish manifest to {publish_dir}: {error}"
-                self.note(f"NNUE manifest publish failed: {error}")
-        self._prune_nnue_versions(local_published, self.config.nnue_keep_versions)
-        self._prune_nnue_versions(root, self.config.nnue_keep_versions)
-        if not publish_error:
-            try:
-                self._prune_nnue_versions(publish_dir, self.config.nnue_keep_versions)
-            except OSError:
-                pass
+        publish_error = self._write_nnue_artifacts(
+            version, nnue_bytes, weights_blob, manifest_text
+        )
+        local_published = root / "published"
         self.db.update_nnue_round(
             round_id,
             {
@@ -1409,6 +1384,37 @@ class TTestService:
             "", None, now,
         )
 
+    def _write_nnue_artifacts(
+        self, version: int, nnue_bytes: bytes, weights_blob: bytes,
+        manifest_text: str,
+    ) -> str:
+        root = self._nnue_root()
+        local_published = root / "published"
+        publish_dir = self.config.nnue_publish_dir
+        local_published.mkdir(parents=True, exist_ok=True)
+        nnue.write_bytes_atomic(local_published / f"arsenic-v{version}.nnue", nnue_bytes)
+        nnue.write_bytes_atomic(local_published / "arsenic.nnue", nnue_bytes)
+        nnue.write_bytes_atomic(local_published / f"weights-v{version}.npz", weights_blob)
+        nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
+        publish_error = ""
+        try:
+            publish_dir.mkdir(parents=True, exist_ok=True)
+            nnue.write_bytes_atomic(publish_dir / f"arsenic-v{version}.nnue", nnue_bytes)
+            nnue.write_bytes_atomic(publish_dir / "arsenic.nnue", nnue_bytes)
+            nnue.write_bytes_atomic(publish_dir / f"weights-v{version}.npz", weights_blob)
+            nnue.write_text_atomic(publish_dir / "manifest.json", manifest_text)
+        except OSError as error:
+            publish_error = f"cannot publish to {publish_dir}: {error}"
+            self.note(f"NNUE publish failed: {error}")
+        self._prune_nnue_versions(local_published, self.config.nnue_keep_versions)
+        self._prune_nnue_versions(root, self.config.nnue_keep_versions)
+        if not publish_error:
+            try:
+                self._prune_nnue_versions(publish_dir, self.config.nnue_keep_versions)
+            except OSError as error:
+                self.note(f"NNUE publish prune failed: {error}")
+        return publish_error
+
     def _prune_nnue_versions(self, directory: Path, keep: int) -> None:
         if keep <= 0 or not directory.is_dir():
             return
@@ -1458,7 +1464,12 @@ class TTestService:
         nnue_exists = bool(state.get("nnue_path")) and (
             self.config.data_dir / state["nnue_path"]
         ).is_file()
+        trainer_assets = (
+            self.config.nnue_train_script.is_file()
+            and self.config.nnue_requirements_path.is_file()
+        )
         return {
+            "trainer_available": trainer_assets,
             "state": state,
             "round": self._nnue_round_view(round_row),
             "rounds": [row for row in rounds if row],
@@ -1478,15 +1489,23 @@ class TTestService:
         path = self.config.data_dir / state["nnue_path"]
         return path if path.is_file() else None
 
-    def nnue_submitter_for_key(self, key: str) -> dict[str, Any] | None:
+    def nnue_submitter_for_key(self, key: str) -> dict[str, Any]:
         if not key:
-            return None
+            raise ServiceError(401, "provide an account worker key in Authorization: Bearer")
         token = self.db.worker_token_by_hash(token_hash(key.strip()))
-        if token is None or token["revoked_at"] is not None:
-            return None
+        if token is None:
+            raise ServiceError(401, "worker key is invalid")
+        if token["revoked_at"] is not None:
+            raise ServiceError(401, "worker key has been revoked")
         owner = self.db.user_by_id(int(token["user_id"]))
-        if owner is None or owner["status"] != "active":
-            return None
+        if owner is None:
+            raise ServiceError(401, "worker key owner was not found")
+        if owner["status"] == "pending":
+            raise ServiceError(
+                403, "account is pending administrator approval before submissions are allowed"
+            )
+        if owner["status"] != "active":
+            raise ServiceError(403, f"account is {owner['status']}; submissions are not allowed")
         self.db.touch_worker_token(int(token["id"]), now_ts())
         return owner
 
@@ -1536,11 +1555,9 @@ class TTestService:
             public_name = f"{stem}-{suffix}.nnue"
             suffix += 1
         public_relative = Path("potential") / public_name
-        public_target = self.config.nnue_publish_dir / public_relative
         relative = Path("nnue") / "candidates" / f"candidate-{secrets.token_hex(12)}.nnue"
         internal_target = self.config.data_dir / relative
         try:
-            nnue.write_bytes_atomic(public_target, blob)
             nnue.write_bytes_atomic(internal_target, blob)
             candidate_id = self.db.create_nnue_candidate(
                 int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
@@ -1548,21 +1565,23 @@ class TTestService:
                 metadata_json, notes, now,
             )
         except OSError as error:
-            public_target.unlink(missing_ok=True)
             internal_target.unlink(missing_ok=True)
             raise ServiceError(500, f"cannot store network submission: {error}") from error
         self.audit(
             str(owner["username"]), "nnue.submit",
             f"candidate #{candidate_id} {filename} hidden={hidden} sha={sha[:16]} "
-            f"potential={public_relative.as_posix()}",
+            "stored privately pending review",
             ip, int(owner["id"]), now,
         )
         row = self.db.nnue_candidate_by_id(candidate_id)
         assert row is not None
         return row
 
-    def list_nnue_candidates(self, limit: int = 100) -> list[dict[str, Any]]:
-        rows = self.db.list_nnue_candidates(limit)
+    def list_nnue_candidates(
+        self, limit: int = 100, status: str | None = None,
+        user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        rows = self.db.list_nnue_candidates(limit, status, user_id)
         for row in rows:
             try:
                 row["metadata"] = json.loads(row.get("metadata_json") or "{}")
@@ -1594,12 +1613,12 @@ class TTestService:
         if row.get("public_path"):
             public_target = self.config.nnue_publish_dir / row["public_path"]
             try:
-                if status == "rejected":
-                    public_target.unlink(missing_ok=True)
-                elif not public_target.is_file():
+                if status == "accepted":
                     internal = self.config.data_dir / row["path"]
                     if internal.is_file():
                         nnue.write_bytes_atomic(public_target, internal.read_bytes())
+                else:
+                    public_target.unlink(missing_ok=True)
             except OSError as error:
                 self.note(f"NNUE potential file update failed: {error}")
         self.audit(
@@ -1614,8 +1633,12 @@ class TTestService:
 
     def promote_nnue_candidate(
         self, candidate_id: int, actor: dict[str, Any],
-        note: str = "", ip: str = "",
+        note: str = "", ip: str = "", verified: bool = False,
     ) -> dict[str, Any]:
+        if not verified:
+            raise ServiceError(
+                400, "confirm that you tested this network in a match before promoting it"
+            )
         row = self.db.nnue_candidate_by_id(candidate_id)
         if row is None:
             raise ServiceError(404, "submission not found")
@@ -1648,53 +1671,44 @@ class TTestService:
         local_published = root / "published"
         local_published.mkdir(parents=True, exist_ok=True)
         weights_relative = Path("nnue") / f"weights-v{version}.npz"
-        weights_sha = nnue.save_weights(
-            self.config.data_dir / weights_relative, weights
-        )
-        nnue.write_bytes_atomic(local_published / "arsenic.nnue", blob)
-        nnue.write_bytes_atomic(
-            local_published / f"arsenic-v{version}.nnue", blob
-        )
-        base = self.config.nnue_public_url.rstrip("/")
+        weights_path = self.config.data_dir / weights_relative
+        weights_sha = nnue.save_weights(weights_path, weights)
+        weights_blob = weights_path.read_bytes()
         positions = int(metadata.get("positions") or 0) or int(
             state.get("dataset_positions") or 0
         )
-        validation_loss = metadata.get("validation_loss")
-        manifest = {
-            "format": "TROXNNUE",
-            "format_version": nnue.FORMAT_VERSION,
-            "version": version,
-            "hidden": hidden,
-            "dataset_positions": positions,
-            "submissions": 1,
-            "validation_loss": validation_loss,
-            "quantized_loss": metadata.get("quantized_loss"),
-            "train_loss": validation_loss,
-            "avg_seconds": metadata.get("train_seconds"),
-            "created_at": now,
-            "status": "official",
-            "contributors": [str(row["username"])],
-            "source_submission": int(row["id"]),
-            "promoted_by": str(actor["username"]),
-            "saturation": metadata.get("saturation", {}),
-            "files": {
-                "nnue": f"{base}/arsenic.nnue",
-                "nnue_versioned": f"{base}/arsenic-v{version}.nnue",
-                "manifest": f"{base}/manifest.json",
-            },
-            "sha256": {"nnue": sha},
-            "bytes": {"nnue": len(blob)},
-        }
+        manifest = nnue.build_manifest(
+            version=version,
+            hidden=hidden,
+            dataset_positions=positions,
+            submissions=1,
+            train_loss=None,
+            avg_seconds=metadata.get("train_seconds"),
+            nnue_sha256=sha,
+            nnue_size=len(blob),
+            weights_sha256=weights_sha,
+            weights_size=len(weights_blob),
+            saturation=metadata.get("saturation", {}),
+            contributors=[str(row["username"])],
+            created_at=now,
+            public_url=self.config.nnue_public_url,
+            status="official",
+            validation_loss=metadata.get("validation_loss"),
+            quantized_loss=metadata.get("quantized_loss"),
+            source_submission=int(row["id"]),
+            promoted_by=str(actor["username"]),
+        )
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-        nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
-        publish_dir = self.config.nnue_publish_dir
-        publish_dir.mkdir(parents=True, exist_ok=True)
-        nnue.write_bytes_atomic(publish_dir / "arsenic.nnue", blob)
-        nnue.write_bytes_atomic(publish_dir / f"arsenic-v{version}.nnue", blob)
-        nnue.write_text_atomic(publish_dir / "manifest.json", manifest_text)
+        publish_error = self._write_nnue_artifacts(
+            version, blob, weights_blob, manifest_text
+        )
+        if publish_error:
+            raise ServiceError(503, publish_error)
         if row.get("public_path"):
             try:
-                (publish_dir / row["public_path"]).unlink(missing_ok=True)
+                (self.config.nnue_publish_dir / row["public_path"]).unlink(
+                    missing_ok=True
+                )
             except OSError as error:
                 self.note(f"NNUE potential cleanup failed: {error}")
         self.db.update_nnue_candidate_review(
@@ -1787,12 +1801,20 @@ class TTestService:
             "batch_size": self._metadata_number(metadata.get("batch_size"), integer=True),
             "learning_rate": self._metadata_number(metadata.get("learning_rate")),
             "weight_decay": self._metadata_number(metadata.get("weight_decay")),
+            "val_fraction": self._metadata_number(metadata.get("val_fraction")),
+            "seed": self._metadata_number(metadata.get("seed"), integer=True),
             "device": str(metadata.get("device", ""))[:32],
+            "cpu_fraction": self._metadata_number(metadata.get("cpu_fraction")),
+            "threads": self._metadata_number(metadata.get("threads"), integer=True),
+            "float_quantized_correlation": self._metadata_number(
+                metadata.get("float_quantized_correlation")
+            ),
             "train_seconds": self._metadata_number(metadata.get("train_seconds")),
             "positions_per_s": self._metadata_number(metadata.get("positions_per_s")),
             "dataset": dataset,
             "init_net": init_net,
             "saturation": saturation,
+            "match_evidence": str(metadata.get("match_evidence", ""))[:2000],
             "tool": str(metadata.get("tool", ""))[:64],
             "created_at": str(metadata.get("created_at", ""))[:64],
             "notes": str(metadata.get("notes", ""))[:2000],

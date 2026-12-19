@@ -208,6 +208,16 @@ def audit():
 def nnue_page():
     svc = service()
     view = svc.nnue_state_view()
+    status = request.args.get("status") or None
+    if status not in ("pending", "accepted", "rejected", "promoted"):
+        status = None
+    candidates = svc.list_nnue_candidates(status=status)
+    all_candidates = candidates if status is None else svc.list_nnue_candidates(limit=1000)
+    candidate_counts = {
+        "total": len(all_candidates),
+        "pending": sum(1 for row in all_candidates if row["status"] == "pending"),
+        "accepted": sum(1 for row in all_candidates if row["status"] == "accepted"),
+    }
     return render_template(
         "admin/nnue.html",
         view=view,
@@ -216,7 +226,9 @@ def nnue_page():
         rounds=view["rounds"],
         trainers=view["trainers"],
         trainer_counts=view["trainer_counts"],
-        candidates=svc.list_nnue_candidates(),
+        candidates=candidates,
+        candidate_counts=candidate_counts,
+        candidate_status=status,
         distributed_enabled=svc.config.nnue_distributed_enabled,
     )
 
@@ -265,9 +277,12 @@ def nnue_candidate_review(candidate_id: int, action: str):
 def nnue_candidate_promote(candidate_id: int):
     svc = service()
     note = request.form.get("note", "")
+    verified = request.form.get("verified", "").strip().lower() in (
+        "1", "on", "true", "yes"
+    )
     try:
         manifest = svc.promote_nnue_candidate(
-            candidate_id, g.user, note, client_ip()
+            candidate_id, g.user, note, client_ip(), verified=verified
         )
     except ServiceError as error:
         flash(error.message, "error")

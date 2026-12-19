@@ -157,6 +157,36 @@
 {% endif %}
 
 <section class="panel">
+  <div class="panel-head">
+    <h2>My NNUE submissions</h2>
+    <span class="muted small">{{ candidates|length }} submitted · <a href="{{ url_for('nnue.page') }}">training page</a></span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>#</th><th>Network</th><th>Hidden</th><th>Status</th><th>Submitted</th><th>Review</th></tr></thead>
+      <tbody>
+        {% for candidate in candidates %}
+        <tr>
+          <td class="mono">#{{ candidate.id }}</td>
+          <td><strong>{{ candidate.filename }}</strong></td>
+          <td class="mono">{{ candidate.hidden }}</td>
+          <td>{{ status_badge(candidate.status) }}</td>
+          <td>{{ candidate.created_at|dt }}</td>
+          <td>
+            {% if candidate.reviewer %}<div class="muted tiny">{{ candidate.reviewer }}</div>{% endif %}
+            {% if candidate.review_note %}<div class="muted tiny">{{ candidate.review_note }}</div>{% endif %}
+            {% if not candidate.reviewer and not candidate.review_note %}<span class="muted">waiting for review</span>{% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">No networks submitted yet. Train one and submit it with <code>arsenic_nnue.py submit</code>.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
   <div class="panel-head"><h2>Your tests</h2></div>
   {{ test_table(tests, show_owner=false, empty_text='No tests created yet.') }}
 </section>

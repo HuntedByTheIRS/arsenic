@@ -1322,20 +1322,24 @@ class Database:
             return self._dict(row)
 
     def list_nnue_candidates(
-        self, limit: int = 100, status: str | None = None
+        self, limit: int = 100, status: str | None = None,
+        user_id: int | None = None,
     ) -> list[dict[str, Any]]:
         with self.lock:
+            conditions: list[str] = []
+            params: list[Any] = []
             if status:
-                rows = self.conn.execute(
-                    "SELECT * FROM nnue_candidates WHERE status = ? "
-                    "ORDER BY id DESC LIMIT ?",
-                    (status, limit),
-                ).fetchall()
-            else:
-                rows = self.conn.execute(
-                    "SELECT * FROM nnue_candidates ORDER BY id DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+                conditions.append("status = ?")
+                params.append(status)
+            if user_id is not None:
+                conditions.append("user_id = ?")
+                params.append(user_id)
+            where = " WHERE " + " AND ".join(conditions) if conditions else ""
+            params.append(limit)
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_candidates" + where + " ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
             return [dict(row) for row in rows]
 
     def update_nnue_candidate_review(

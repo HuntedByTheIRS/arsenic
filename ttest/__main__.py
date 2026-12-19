@@ -22,6 +22,16 @@ def main() -> int:
         file=sys.stderr,
         flush=True,
     )
+    if not (
+        config.nnue_train_script.is_file()
+        and config.nnue_requirements_path.is_file()
+    ):
+        print(
+            "[ttest] warning: NNUE trainer assets are missing under tools/nnue; "
+            "/worker/arsenic_nnue.py and /worker/nnue_requirements.txt will return 404",
+            file=sys.stderr,
+            flush=True,
+        )
     serve(
         app,
         host=config.host,

@@ -1229,8 +1229,7 @@ class TTestCase(unittest.TestCase):
             Path(candidate["public_path"]).name,
             r"^arsenic-trainer-\d{8}T\d{6}Z\.nnue$",
         )
-        self.assertTrue(public_path.is_file())
-        self.assertEqual(public_path.read_bytes(), blob)
+        self.assertFalse(public_path.exists())
         path = self.service.nnue_candidate_path(candidate_id)
         self.assertIsNotNone(path)
         self.assertEqual(path.read_bytes(), blob)
@@ -1255,6 +1254,7 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(accepted["reviewer"], "admin")
         self.assertEqual(accepted["review_note"], "tested at depth 8")
         self.assertTrue(public_path.is_file())
+        self.assertEqual(public_path.read_bytes(), blob)
         response = self.post_form(
             admin, f"/admin/nnue/candidates/{candidate_id}/reject", {"note": "no"}
         )
@@ -1265,7 +1265,26 @@ class TTestCase(unittest.TestCase):
             admin, f"/admin/nnue/candidates/{candidate_id}/pending", {}
         )
         self.assertEqual(response.status_code, 302)
-        self.assertTrue(public_path.is_file())
+        self.assertFalse(public_path.exists())
+
+        responses = self.app.test_client()
+        self.login(responses, "trainer")
+        account_page = responses.get("/account")
+        self.assertEqual(account_page.status_code, 200)
+        self.assertIn(b"My NNUE submissions", account_page.data)
+        self.assertIn(b"my-net.nnue", account_page.data)
+
+        pending_user = self.make_user("waiting", status="pending")
+        pending_key = "ttw_pending_submit_key"
+        self.db.create_worker_token(
+            pending_user["id"], "offline", token_hash(pending_key), 1.0
+        )
+        response = self.client.post(
+            "/api/nnue/submit", json=payload,
+            headers={"Authorization": f"Bearer {pending_key}"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("pending", response.get_json()["error"])
 
         broken = bytearray(blob)
         broken[64] ^= 0xFF
@@ -1310,7 +1329,12 @@ class TTestCase(unittest.TestCase):
                 "positions": 20,
                 "epochs": 2,
                 "learning_rate": 0.001,
+                "batch_size": 64,
+                "seed": 17,
+                "val_fraction": 0.1,
                 "device": "cuda",
+                "float_quantized_correlation": 0.987,
+                "match_evidence": "200 games vs embedded, 52.5%, +17 Elo",
                 "dataset": {"name": "selfplay.txt", "size": 20},
                 "init_net": {"name": "arsenic.nnue", "sha256": "abc"},
                 "ignored": "dropped",
@@ -1332,14 +1356,23 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(meta["validation_loss"], 0.111)
         self.assertEqual(meta["quantized_loss"], 0.222)
         self.assertEqual(meta["positions"], 20)
+        self.assertEqual(meta["seed"], 17)
+        self.assertEqual(meta["batch_size"], 64)
+        self.assertEqual(meta["learning_rate"], 0.001)
+        self.assertEqual(meta["val_fraction"], 0.1)
+        self.assertAlmostEqual(meta["float_quantized_correlation"], 0.987)
+        self.assertEqual(
+            meta["match_evidence"], "200 games vs embedded, 52.5%, +17 Elo"
+        )
         self.assertEqual(meta["dataset"], {"name": "selfplay.txt", "size": 20})
         self.assertEqual(meta["init_net"], {"name": "arsenic.nnue", "sha256": "abc"})
         self.assertNotIn("ignored", meta)
 
         public_path = self.config.nnue_publish_dir / candidate["public_path"]
-        self.assertTrue(public_path.is_file())
+        self.assertFalse(public_path.is_file())
         response = self.post_form(
-            admin, f"/admin/nnue/candidates/{candidate_id}/promote", {"note": "too early"}
+            admin, f"/admin/nnue/candidates/{candidate_id}/promote",
+            {"note": "too early", "verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         dropped = self.db.nnue_candidate_by_id(candidate_id)
@@ -1351,10 +1384,21 @@ class TTestCase(unittest.TestCase):
             admin, f"/admin/nnue/candidates/{candidate_id}/accept", {"note": "tested"}
         )
         self.assertEqual(response.status_code, 302)
+        self.assertTrue(public_path.is_file())
         response = self.post_form(
             admin,
             f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "stronger at depth 10"},
+            {"note": "forgot the checkbox", "verified": ""},
+        )
+        self.assertEqual(response.status_code, 302)
+        unverified = self.db.nnue_candidate_by_id(candidate_id)
+        assert unverified is not None
+        self.assertEqual(unverified["status"], "accepted")
+        self.assertFalse((self.config.nnue_publish_dir / "arsenic.nnue").exists())
+        response = self.post_form(
+            admin,
+            f"/admin/nnue/candidates/{candidate_id}/promote",
+            {"note": "stronger at depth 10", "verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         promoted = self.db.nnue_candidate_by_id(candidate_id)
@@ -1375,11 +1419,22 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["promoted_by"], "admin")
         self.assertEqual(manifest["sha256"]["nnue"], sha)
         self.assertIn("nnue_versioned", manifest["files"])
+        self.assertIn("weights", manifest["files"])
+        self.assertTrue((published / "weights-v1.npz").is_file())
+        self.assertEqual(
+            manifest["sha256"]["weights"],
+            hashlib.sha256((published / "weights-v1.npz").read_bytes()).hexdigest(),
+        )
+        self.assertIsNone(manifest["train_loss"])
         state = self.db.get_nnue_state()
         self.assertEqual(state["version"], 1)
         self.assertEqual(state["hidden"], 10)
         self.assertEqual(state["weights_path"], "nnue/weights-v1.npz")
         self.assertTrue((self.data_dir / state["weights_path"]).is_file())
+        self.assertTrue(
+            (self.data_dir / "nnue" / "published" / "manifest.json").is_file()
+        )
+        self.assertTrue((self.data_dir / "nnue" / "published" / "weights-v1.npz").is_file())
         page = self.client.get("/nnue")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Validation loss", page.data)

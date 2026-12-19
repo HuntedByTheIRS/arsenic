@@ -4,8 +4,8 @@
 {% block content %}
 {% set manifest = view.manifest %}
 {% set validation_loss = manifest.validation_loss if manifest and manifest.validation_loss is defined and manifest.validation_loss is not none else (manifest.train_loss if manifest and manifest.train_loss is defined and manifest.train_loss is not none else none) %}
-{% set pending = candidates|selectattr('status', 'equalto', 'pending')|list|length %}
-{% set accepted = candidates|selectattr('status', 'equalto', 'accepted')|list|length %}
+{% set pending = candidate_counts.pending %}
+{% set accepted = candidate_counts.accepted %}
 <div class="page-head">
   <div>
     <p class="eyebrow">Administration</p>
@@ -56,7 +56,7 @@
   </div>
   <div class="stat-card">
     <div class="stat-label">Offline submissions</div>
-    <div class="stat-value">{{ candidates|length }}</div>
+    <div class="stat-value">{{ candidate_counts.total }}</div>
     <div class="stat-note">{{ pending }} pending · {{ accepted }} accepted</div>
   </div>
   {% endif %}
@@ -171,9 +171,16 @@
 <section class="panel">
   <div class="panel-head">
     <h2>Offline submissions</h2>
-    <span class="muted small">{{ candidates|length }} received · {{ pending }} pending · {{ accepted }} accepted</span>
+    <span class="muted small">{{ candidate_counts.total }} received · {{ pending }} pending · {{ accepted }} accepted</span>
   </div>
-  <p class="muted">Networks trained with <code>arsenic_nnue.py</code> and uploaded through <code>/api/nnue/submit</code> land here for review. Accept or reject a submission with an optional note; promote an accepted network to replace the official release. Download a network to test it locally before deciding.</p>
+  <p class="muted">Networks trained with <code>arsenic_nnue.py</code> and uploaded through <code>/api/nnue/submit</code> land here for review. Pending submissions stay private until accepted. Validation loss depends on each dataset and split, so compare candidates with a match, not raw loss. Accept or reject a submission with a note, then promote an accepted network after confirming the match test.</p>
+  <div class="form-actions" style="margin-bottom: 0.8rem">
+    <a class="btn btn-sm{{ ' btn-primary' if not candidate_status else '' }}" href="{{ url_for('admin.nnue_page') }}">All</a>
+    <a class="btn btn-sm{{ ' btn-primary' if candidate_status == 'pending' else '' }}" href="{{ url_for('admin.nnue_page', status='pending') }}">Pending</a>
+    <a class="btn btn-sm{{ ' btn-primary' if candidate_status == 'accepted' else '' }}" href="{{ url_for('admin.nnue_page', status='accepted') }}">Accepted</a>
+    <a class="btn btn-sm{{ ' btn-primary' if candidate_status == 'rejected' else '' }}" href="{{ url_for('admin.nnue_page', status='rejected') }}">Rejected</a>
+    <a class="btn btn-sm{{ ' btn-primary' if candidate_status == 'promoted' else '' }}" href="{{ url_for('admin.nnue_page', status='promoted') }}">Promoted</a>
+  </div>
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Submission</th><th>Owner</th><th>Network</th><th>Metrics</th><th>Status</th><th>Actions</th></tr></thead>
@@ -187,7 +194,7 @@
             <strong>{{ candidate.filename }}</strong>
             <div class="muted tiny mono">hidden {{ candidate.hidden }} · {{ candidate.size }} B</div>
             <div class="muted tiny mono" title="{{ candidate.sha256 }}">sha {{ candidate.sha256[:16] }}</div>
-            {% if candidate.public_path %}
+            {% if candidate.public_path and candidate.status == 'accepted' %}
             <div class="muted tiny"><a href="{{ view.public_url }}/{{ candidate.public_path }}" target="_blank" rel="noopener">potential/{{ candidate.public_path.split('/')[-1] }}</a></div>
             {% endif %}
             {% if candidate.notes %}<div class="muted small">{{ candidate.notes }}</div>{% endif %}
@@ -205,6 +212,21 @@
             {% if meta.epochs is defined and meta.epochs %}
             <div class="muted tiny">{{ meta.epochs }} epochs</div>
             {% endif %}
+            {% if meta.learning_rate is defined and meta.learning_rate is not none %}
+            <div class="muted tiny">lr {{ meta.learning_rate }}</div>
+            {% endif %}
+            {% if meta.batch_size is defined and meta.batch_size %}
+            <div class="muted tiny">batch {{ meta.batch_size }}</div>
+            {% endif %}
+            {% if meta.seed is defined and meta.seed is not none %}
+            <div class="muted tiny">seed {{ meta.seed }}</div>
+            {% endif %}
+            {% if meta.val_fraction is defined and meta.val_fraction is not none %}
+            <div class="muted tiny">val frac {{ meta.val_fraction }}</div>
+            {% endif %}
+            {% if meta.float_quantized_correlation is defined and meta.float_quantized_correlation is not none %}
+            <div class="muted tiny">corr {{ '%.4f'|format(meta.float_quantized_correlation) }}</div>
+            {% endif %}
             {% if meta.dataset is defined and meta.dataset.name is defined and meta.dataset.name %}
             <div class="muted tiny">data {{ meta.dataset.name }}</div>
             {% endif %}
@@ -213,6 +235,9 @@
             {% endif %}
             {% if meta.device is defined and meta.device %}
             <div class="muted tiny">device {{ meta.device }}</div>
+            {% endif %}
+            {% if meta.match_evidence is defined and meta.match_evidence %}
+            <div class="muted tiny">match {{ meta.match_evidence }}</div>
             {% endif %}
           </td>
           <td>
@@ -239,6 +264,10 @@
             {% if candidate.status == 'accepted' %}
             <form method="post" action="{{ url_for('admin.nnue_candidate_promote', candidate_id=candidate.id) }}" class="inline-form" data-confirm="Promote submission #{{ candidate.id }} to the official network?">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label class="muted tiny" style="display: flex; align-items: center; gap: 0.35rem; margin: 0.25rem 0;">
+                <input type="checkbox" name="verified" value="1" required>
+                tested in a match
+              </label>
               <input type="text" name="note" placeholder="promotion note (optional)" class="input-note" maxlength="1000">
               <button type="submit" class="btn btn-primary btn-sm">Promote</button>
             </form>

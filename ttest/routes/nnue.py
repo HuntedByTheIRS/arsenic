@@ -259,9 +259,10 @@ def task_data(task_id: int) -> Any:
 @nnue_api_bp.post("/submit")
 def submit_offline_network() -> Any:
     svc = service()
-    owner = svc.nnue_submitter_for_key(bearer_token())
-    if owner is None:
-        return jsonify({"error": "a valid account worker key is required"}), 401
+    try:
+        owner = svc.nnue_submitter_for_key(bearer_token())
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
     rate_limit("nnue_submit", svc.config.rate_limit_per_minute, 60.0)
     try:
         payload = json_body()

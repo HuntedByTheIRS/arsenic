@@ -416,9 +416,13 @@ def build_manifest(
     created_at: float,
     public_url: str,
     status: str,
+    validation_loss: float | None = None,
+    quantized_loss: float | None = None,
+    source_submission: int | None = None,
+    promoted_by: str | None = None,
 ) -> dict[str, Any]:
     base = public_url.rstrip("/")
-    return {
+    manifest: dict[str, Any] = {
         "format": "TROXNNUE",
         "format_version": FORMAT_VERSION,
         "version": int(version),
@@ -446,3 +450,12 @@ def build_manifest(
             "weights": int(weights_size),
         },
     }
+    if validation_loss is not None:
+        manifest["validation_loss"] = validation_loss
+    if quantized_loss is not None:
+        manifest["quantized_loss"] = quantized_loss
+    if source_submission is not None:
+        manifest["source_submission"] = int(source_submission)
+    if promoted_by is not None:
+        manifest["promoted_by"] = promoted_by
+    return manifest

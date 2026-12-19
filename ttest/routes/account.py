@@ -31,11 +31,15 @@ def account():
         else []
     )
     tests = svc.list_tests_view(limit=30, user_id=int(g.user["id"]))
+    candidates = svc.list_nnue_candidates(
+        limit=50, user_id=int(g.user["id"])
+    )
     return render_template(
         "account.html",
         tokens=tokens,
         workers=workers,
         trainers=trainers,
+        candidates=candidates,
         tests=tests,
         new_token=new_token,
         new_token_label=new_token_label,
