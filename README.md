@@ -131,7 +131,7 @@ See [tools/README.md](tools/README.md) for the full option list.
 
 ## Lichess bot
 
-`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine; override them with `LICHESS_HASH` and `LICHESS_THREADS`. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
+`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine, and enables `tools/arsenic_book.bin` through `OwnBook` and `BookFile`; override the engine options with `LICHESS_HASH` and `LICHESS_THREADS`, and set `LICHESS_BOOK` to another path or empty to override or disable the book. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
 
 ```bash
 export LICHESS_API_KEY=...
