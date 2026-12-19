@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Train a quantized NNUE network on GPU and CPU at the same time.
+"""Generate self-play games, train, and submit quantized NNUE networks.
 
-Input is one position per line: a FEN, a separator (``|`` or a tab, or just
-whitespace), and the game result from White's point of view (``1-0``, ``0-1``,
-``1/2-1/2``, or a number in [0, 1]). Positions are encoded from the
-side-to-move perspective, matching ``trioxide::nnue`` in libtrioxide.
+The ``selfplay`` command runs Arsenic against itself and writes one FEN per
+line with a result token. The ``train`` command trains a network on those
+positions using the GPU and CPU at the same time when CUDA is available.
+The ``submit`` command uploads a finished network to Trioxide Test.
+
+Input to ``train`` is one position per line: a FEN, a separator (``|`` or a
+tab, or just whitespace), and the game result from White's point of view
+(``1-0``, ``0-1``, ``1/2-1/2``, or a number in [0, 1]). Positions are encoded
+from the side-to-move perspective, matching ``trioxide::nnue`` in
+libtrioxide.
 
 When CUDA is available and ``--cpu-fraction`` is 0, the GPU trains weights
 while a CPU thread prepares the next sparse feature batch, so batch prep
@@ -25,13 +31,18 @@ import hashlib
 import json
 import math
 import os
+import queue
+import re
 import struct
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -780,6 +791,326 @@ def manifest_path_for(net_path: Path) -> Path:
     return net_path.parent / f"{net_path.name}.json"
 
 
+def is_in_check(fen: str) -> bool:
+    """Return whether the side to move is in check in a FEN."""
+    fields = fen.split()
+    if len(fields) < 2 or fields[1] not in ("w", "b"):
+        return False
+    board: dict[tuple[int, int], str] = {}
+    ranks = fields[0].split("/")
+    if len(ranks) != 8:
+        return False
+    for rank_index, row in enumerate(ranks):
+        rank = 8 - rank_index
+        file = 0
+        for ch in row:
+            if ch.isdigit():
+                file += int(ch)
+            else:
+                if file < 8:
+                    board[(file, rank)] = ch
+                file += 1
+    side = fields[1]
+    king = "K" if side == "w" else "k"
+    king_square = next((sq for sq, piece in board.items() if piece == king), None)
+    if king_square is None:
+        return False
+    kf, kr = king_square
+    enemy_pawn = "p" if side == "w" else "P"
+    enemy_knight = "n" if side == "w" else "N"
+    enemy_bishop = "b" if side == "w" else "B"
+    enemy_rook = "r" if side == "w" else "R"
+    enemy_queen = "q" if side == "w" else "Q"
+    enemy_king = "k" if side == "w" else "K"
+    pawn_rank = kr + 1 if side == "w" else kr - 1
+    for df in (-1, 1):
+        if board.get((kf + df, pawn_rank)) == enemy_pawn:
+            return True
+    for df, dr in ((1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)):
+        if board.get((kf + df, kr + dr)) == enemy_knight:
+            return True
+    for df in (-1, 0, 1):
+        for dr in (-1, 0, 1):
+            if (df or dr) and board.get((kf + df, kr + dr)) == enemy_king:
+                return True
+    for df, dr, pieces in (
+        (1, 0, (enemy_rook, enemy_queen)),
+        (-1, 0, (enemy_rook, enemy_queen)),
+        (0, 1, (enemy_rook, enemy_queen)),
+        (0, -1, (enemy_rook, enemy_queen)),
+        (1, 1, (enemy_bishop, enemy_queen)),
+        (1, -1, (enemy_bishop, enemy_queen)),
+        (-1, 1, (enemy_bishop, enemy_queen)),
+        (-1, -1, (enemy_bishop, enemy_queen)),
+    ):
+        f, r = kf + df, kr + dr
+        while 0 <= f < 8 and 1 <= r <= 8:
+            piece = board.get((f, r))
+            if piece is not None:
+                if piece in pieces:
+                    return True
+                break
+            f += df
+            r += dr
+    return False
+
+
+class SelfPlayError(RuntimeError):
+    pass
+
+
+class SelfPlayEngine:
+    def __init__(self, path: str, options: list[tuple[str, str]], timeout: float) -> None:
+        engine_path = Path(path)
+        if not engine_path.is_file():
+            raise SelfPlayError(
+                f"engine binary not found: {path}; build it with ./build.sh or pass --engine"
+            )
+        try:
+            self.process = subprocess.Popen(
+                [str(engine_path)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as error:
+            raise SelfPlayError(f"cannot start engine {path}: {error}") from error
+        self.timeout = timeout
+        self.lines: queue.Queue[str | None] = queue.Queue()
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+        self.send("uci")
+        self._read_until(lambda line: line == "uciok")
+        for name, value in options:
+            self.send(f"setoption name {name} value {value}")
+        self.send("isready")
+        self._read_until(lambda line: line == "readyok")
+
+    def _read_loop(self) -> None:
+        assert self.process.stdout is not None
+        try:
+            for line in self.process.stdout:
+                self.lines.put(line.rstrip("\r\n"))
+        finally:
+            self.lines.put(None)
+
+    def send(self, command: str) -> None:
+        if self.process.stdin is None:
+            raise SelfPlayError("engine stdin is closed")
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+
+    def _read_until(self, predicate, timeout: float | None = None) -> list[str]:
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        collected: list[str] = []
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SelfPlayError("engine timed out")
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty as error:
+                raise SelfPlayError("engine timed out") from error
+            if line is None:
+                raise SelfPlayError("engine exited unexpectedly")
+            collected.append(line)
+            if predicate(line):
+                return collected
+
+    def close(self) -> None:
+        try:
+            if self.process.poll() is None:
+                self.send("quit")
+                self.process.wait(timeout=3)
+        except Exception:
+            pass
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=3)
+
+    def position(self, moves: list[str], start_fen: str | None) -> None:
+        if start_fen:
+            command = f"position fen {start_fen}"
+        else:
+            command = "position startpos"
+        if moves:
+            command += " moves " + " ".join(moves)
+        self.send(command)
+
+    def fen(self) -> str:
+        self.send("d")
+        lines = self._read_until(lambda line: line.startswith("info string fen "))
+        line = next(line for line in lines if line.startswith("info string fen "))
+        return line[len("info string fen ") :].strip()
+
+    def legal_moves(self) -> list[str]:
+        self.send("go perft 1")
+        lines = self._read_until(lambda line: line.startswith("nodes "))
+        moves: list[str] = []
+        pattern = re.compile(r"^([a-h][1-8][a-h][1-8][qrbn]?):\s+\d+$")
+        for line in lines:
+            match = pattern.match(line)
+            if match:
+                moves.append(match.group(1))
+        return moves
+
+    def search(self, depth: int) -> tuple[str, int | None]:
+        self.send(f"go depth {depth}")
+        lines = self._read_until(lambda line: line.startswith("bestmove "))
+        best = ""
+        score: int | None = None
+        for line in lines:
+            if line.startswith("bestmove "):
+                parts = line.split()
+                if len(parts) >= 2:
+                    best = parts[1]
+            elif line.startswith("info ") and " score " in line:
+                fields = line.split()
+                for index, token in enumerate(fields):
+                    if token == "score" and index + 2 < len(fields):
+                        kind = fields[index + 1]
+                        try:
+                            value = int(fields[index + 2])
+                        except ValueError:
+                            continue
+                        if kind == "cp":
+                            score = value
+                        elif kind == "mate":
+                            score = 100000 if value > 0 else -100000
+        if not best:
+            raise SelfPlayError("engine returned no bestmove")
+        return best, score
+
+
+def build_selfplay_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="arsenic_nnue.py selfplay",
+        description="Generate FEN and result training lines from engine self-play.",
+    )
+    parser.add_argument("--engine", default="build/arsenic/arsenic")
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--games", type=int, default=20)
+    parser.add_argument("--depth", type=int, default=4)
+    parser.add_argument("--max-plies", type=int, default=160)
+    parser.add_argument("--skip-plies", type=int, default=8)
+    parser.add_argument("--random-plies", type=int, default=8)
+    parser.add_argument("--positions-per-game", type=int, default=32)
+    parser.add_argument("--resign-score", type=int, default=0,
+                        help="adjudicate a loss after this many plies losing by cp; 0 disables")
+    parser.add_argument("--resign-plies", type=int, default=3)
+    parser.add_argument("--start-fen", default=None)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--hash", type=int, default=64)
+    parser.add_argument("--option", action="append", default=[],
+                        metavar="NAME=VALUE", help="extra UCI option")
+    parser.add_argument("--seed", type=int, default=20261219)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    return parser
+
+
+def selfplay_command(args: argparse.Namespace) -> int:
+    if args.games < 1:
+        raise SystemExit("--games must be positive")
+    if args.depth < 1:
+        raise SystemExit("--depth must be positive")
+    if args.max_plies < 1:
+        raise SystemExit("--max-plies must be positive")
+    if not 0 <= args.skip_plies <= args.max_plies:
+        raise SystemExit("--skip-plies must be in [0, max-plies]")
+    if args.random_plies < 0:
+        raise SystemExit("--random-plies must be non-negative")
+    options = [("Hash", str(args.hash)), ("Threads", str(args.threads))]
+    for text in args.option:
+        if "=" not in text:
+            raise SystemExit(f"--option must be NAME=VALUE, got {text!r}")
+        name, value = text.split("=", 1)
+        options.append((name.strip(), value.strip()))
+    rng = __import__("random").Random(args.seed)
+    engine = SelfPlayEngine(args.engine, options, args.timeout)
+    outcomes: dict[str, dict[str, Any]] = {}
+    total_games = 0
+    total_positions = 0
+    try:
+        for game_index in range(args.games):
+            engine.send("ucinewgame")
+            moves: list[str] = []
+            game_fens: list[str] = []
+            result_token = "1/2-1/2"
+            losing_streak = 0
+            for ply in range(args.max_plies):
+                engine.position(moves, args.start_fen)
+                fen = engine.fen()
+                side = fen.split()[1]
+                if len(moves) < args.random_plies:
+                    legal = engine.legal_moves()
+                    if not legal:
+                        if is_in_check(fen):
+                            result_token = "0-1" if side == "w" else "1-0"
+                        break
+                    move = rng.choice(legal)
+                    score = None
+                else:
+                    move, score = engine.search(args.depth)
+                    if move in ("0000", "(none)"):
+                        if is_in_check(fen):
+                            result_token = "0-1" if side == "w" else "1-0"
+                        break
+                if args.resign_score > 0 and score is not None:
+                    if score <= -args.resign_score:
+                        losing_streak += 1
+                        if losing_streak >= args.resign_plies:
+                            result_token = "0-1" if side == "w" else "1-0"
+                            break
+                    else:
+                        losing_streak = 0
+                if ply >= args.skip_plies:
+                    game_fens.append(fen)
+                moves.append(move)
+            if args.positions_per_game > 0 and len(game_fens) > args.positions_per_game:
+                chosen = sorted(rng.sample(range(len(game_fens)), args.positions_per_game))
+                game_fens = [game_fens[index] for index in chosen]
+            value = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[result_token]
+            for fen in game_fens:
+                key = " ".join(fen.split()[:4])
+                entry = outcomes.setdefault(key, {"fen": fen, "sum": 0.0, "count": 0})
+                entry["sum"] = float(entry["sum"]) + value
+                entry["count"] = int(entry["count"]) + 1
+                total_positions += 1
+            total_games += 1
+            if args.games >= 10 and ((game_index + 1) % max(1, args.games // 10) == 0 or game_index + 1 == args.games):
+                print(
+                    f"selfplay {game_index + 1}/{args.games} games, "
+                    f"{len(outcomes)} unique positions",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    finally:
+        engine.close()
+    lines: list[str] = []
+    for entry in sorted(outcomes.values(), key=lambda item: str(item["fen"])):
+        mean = float(entry["sum"]) / max(int(entry["count"]), 1)
+        if mean <= 0.001:
+            token = "0-1"
+        elif mean >= 0.999:
+            token = "1-0"
+        elif abs(mean - 0.5) <= 0.001:
+            token = "1/2-1/2"
+        else:
+            token = f"{mean:.4f}"
+        lines.append(f"{entry['fen']} | {token}")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    temporary = args.out.with_suffix(args.out.suffix + ".tmp")
+    temporary.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    temporary.replace(args.out)
+    print(
+        f"wrote {args.out} with {len(lines)} unique positions "
+        f"from {total_games} self-play games ({total_positions} sampled)"
+    )
+    return 0
+
+
 def build_train_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="arsenic_nnue.py train", description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
@@ -1139,6 +1470,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Offline NNUE trainer for Arsenic networks.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("selfplay", help="generate self-play training positions")
     sub.add_parser("train", help="train an offline network")
     sub.add_parser("submit", help="submit a trained network to Trioxide Test")
     sub.add_parser("inspect", help="inspect a TROXNNUE network file")
@@ -1150,9 +1482,11 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         build_parser().print_help()
         return 0
-    if argv[0] not in ("train", "submit", "inspect"):
+    if argv[0] not in ("selfplay", "train", "submit", "inspect"):
         argv.insert(0, "train")
     command, rest = argv[0], argv[1:]
+    if command == "selfplay":
+        return selfplay_command(build_selfplay_parser().parse_args(rest))
     if command == "train":
         return train_command(build_train_parser().parse_args(rest))
     if command == "submit":
