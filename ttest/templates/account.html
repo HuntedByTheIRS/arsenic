@@ -103,6 +103,31 @@
   </section>
 </div>
 
+<section class="panel form-panel">
+  <div class="panel-head">
+    <h2>Change password</h2>
+    <span class="muted small">At least 10 characters</span>
+  </div>
+  <form method="post" action="{{ url_for('account.change_password') }}" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field">
+      <label for="current_password">Current password</label>
+      <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="new_password">New password</label>
+      <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="10" required>
+    </div>
+    <div class="field">
+      <label for="new_password_confirm">Confirm new password</label>
+      <input id="new_password_confirm" name="new_password_confirm" type="password" autocomplete="new-password" minlength="10" required>
+    </div>
+    <div class="form-actions field-wide">
+      <button type="submit" class="btn">Update password</button>
+    </div>
+  </form>
+</section>
+
 <section class="panel">
   <div class="panel-head"><h2>Your tests</h2></div>
   {{ test_table(tests, show_owner=false, empty_text='No tests created yet.') }}

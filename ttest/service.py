@@ -119,6 +119,7 @@ class TTestService:
         self.db.set_user_status(user_id, status, actor["username"], now_ts())
         if status == "disabled":
             self.db.revoke_worker_tokens_for_user(user_id, now_ts())
+            self.db.disable_user_workers(user_id)
         action = {"active": "user.approve", "disabled": "user.disable", "pending": "user.pending"}[status]
         self.audit(
             actor["username"], action, f"user #{user_id} {user['username']} -> {status}",

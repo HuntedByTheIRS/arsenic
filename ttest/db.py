@@ -205,6 +205,14 @@ class Database:
                 (now, user_id),
             )
 
+    def disable_user_workers(self, user_id: int) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE workers SET status = 'disabled' "
+                "WHERE user_id = ? AND status != 'disabled'",
+                (user_id,),
+            )
+
     # ------------------------------------------------------------------
     # Workers
     # ------------------------------------------------------------------

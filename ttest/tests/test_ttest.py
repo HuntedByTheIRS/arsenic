@@ -774,6 +774,58 @@ class TTestCase(unittest.TestCase):
         with self.assertRaises(Exception):
             parse_summary("nothing useful")
 
+    def test_password_change(self) -> None:
+        self.make_user("changer", "oldpassword1")
+        client = self.app.test_client()
+        self.login(client, "changer", "oldpassword1")
+        client.get("/account")
+        response = self.post_form(
+            client,
+            "/account/password",
+            {
+                "current_password": "wrongpass12",
+                "new_password": "newpassword1",
+                "new_password_confirm": "newpassword1",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        # Old password still works because current password was rejected.
+        fresh = self.app.test_client()
+        self.assertEqual(
+            self.login(fresh, "changer", "oldpassword1").status_code, 302
+        )
+        response = self.post_form(
+            client,
+            "/account/password",
+            {
+                "current_password": "oldpassword1",
+                "new_password": "newpassword1",
+                "new_password_confirm": "newpassword1",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        fresh = self.app.test_client()
+        response = self.login(fresh, "changer", "oldpassword1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Invalid username or password", response.data)
+        fresh = self.app.test_client()
+        self.assertEqual(
+            self.login(fresh, "changer", "newpassword1").status_code, 302
+        )
+
+    def test_disabling_user_disables_workers(self) -> None:
+        worker, headers, admin = self.make_worker_ready("frank")
+        response = self.client.post("/api/worker/heartbeat", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        owner = self.db.user_by_username("frank")
+        assert owner is not None
+        response = self.post_form(admin, f"/admin/users/{owner['id']}/disable", {})
+        self.assertEqual(response.status_code, 302)
+        updated = self.db.worker_by_id(worker["worker_id"])
+        self.assertEqual(updated["status"], "disabled")
+        response = self.client.post("/api/worker/heartbeat", headers=headers)
+        self.assertEqual(response.status_code, 403)
+
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):

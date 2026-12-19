@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from flask import Blueprint, current_app, flash, g, redirect, render_template, request, session, url_for
 
-from ..auth import login_required, new_secret, token_hash
+from ..auth import (
+    hash_password, login_required, new_secret, token_hash, verify_password,
+)
 from ..utils import now_ts
-from ..validation import ValidationError, validate_label
+from ..validation import ValidationError, validate_label, validate_password
 
 bp = Blueprint("account", __name__, url_prefix="/account")
 
@@ -56,6 +58,33 @@ def create_key():
     session["new_worker_token"] = token
     session["new_worker_token_label"] = label
     flash("Worker key created. Copy it now; it is only shown once.", "success")
+    return redirect(url_for("account.account"))
+
+
+@bp.post("/password")
+@login_required
+def change_password():
+    svc = service()
+    current = request.form.get("current_password", "")
+    new = request.form.get("new_password", "")
+    confirm = request.form.get("new_password_confirm", "")
+    if not verify_password(g.user["password_hash"], current):
+        flash("Current password is incorrect.", "error")
+        return redirect(url_for("account.account"))
+    try:
+        validate_password(new)
+        if new != confirm:
+            raise ValidationError("new passwords do not match")
+    except ValidationError as error:
+        flash(str(error), "error")
+        return redirect(url_for("account.account"))
+    svc.db.set_user_password(int(g.user["id"]), hash_password(new))
+    svc.audit(
+        g.user["username"], "user.password", "",
+        request.headers.get("CF-Connecting-IP") or request.remote_addr or "",
+        int(g.user["id"]),
+    )
+    flash("Password changed.", "success")
     return redirect(url_for("account.account"))
 
 

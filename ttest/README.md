@@ -23,7 +23,7 @@ ttest/
 
 ## Accounts and registration
 
-Registration is open by default and creates a pending account. An administrator approves, disables, or promotes accounts from `/admin/users`. Passwords are hashed with scrypt, sessions use signed HttpOnly cookies with SameSite=Lax and Secure when the public URL is HTTPS, and every form POST requires a session CSRF token.
+Registration is open by default and creates a pending account. An administrator approves, disables, or promotes accounts from `/admin/users`. Disabling an account revokes its worker keys and disables its workers. Passwords are hashed with scrypt, sessions use signed HttpOnly cookies with SameSite=Lax and Secure when the public URL is HTTPS, and every form POST requires a session CSRF token. Signed-in users can change their password from `/account`.
 
 Signed-in users create worker keys in `/account`. A worker key is shown once; the server stores only its SHA-256 hash. Users can revoke keys at any time. Newly registered workers start in `pending` state and keep sending heartbeats while they wait for an administrator to approve them in `/admin/workers`.
 
