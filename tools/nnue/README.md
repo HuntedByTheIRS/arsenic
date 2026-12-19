@@ -46,7 +46,7 @@ Create an account and a worker key on Trioxide Test, then submit the trained net
   --key YOUR_WORKER_KEY
 ```
 
-`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and the manifest metadata. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, and mark it accepted or rejected. Distributed shard training through TTest is paused; `ttest/nnue_worker.py` and the round coordinator remain in the repository for later use.
+`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and the manifest metadata. Pending networks are published at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, and mark it accepted or rejected. Rejected networks are removed from `potential/`. Distributed shard training through TTest is paused; `ttest/nnue_worker.py` and the round coordinator remain in the repository for later use.
 
 ## File format
 

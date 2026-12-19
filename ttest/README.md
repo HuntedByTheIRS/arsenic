@@ -107,7 +107,7 @@ python3 arsenic_nnue.py inspect --net my-net.nnue
 
 Training writes `my-net.nnue` and `my-net.nnue.json`. The tool supports `--init-net` to start from the current published network and `--device cpu` for machines without CUDA. See `tools/nnue/README.md` for the dataset format, metrics, and manifest fields.
 
-Contributors create a worker key in `/account` and submit the network. The server validates the TROXNNUE header and checksum, stores the file under the data directory, and records a pending submission:
+Contributors create a worker key in `/account` and submit the network. The server validates the TROXNNUE header and checksum, stores the file under the data directory, and records a pending submission. Pending networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases.
 
 ```bash
 python3 arsenic_nnue.py submit \
@@ -115,9 +115,9 @@ python3 arsenic_nnue.py submit \
   --key YOUR_WORKER_KEY
 ```
 
-The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`. Administrators review submissions at `/admin/nnue`: they can download the file for testing and mark it accepted or rejected with a note. Each decision is written to the audit log.
+The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`. Administrators review submissions at `/admin/nnue`: they can download the file for testing, open the potential copy, and mark it accepted or rejected with a note. Rejected submissions are removed from `potential/`; moving an accepted network to the official root remains a manual release step. Each decision is written to the audit log.
 
-The server still serves downloads for the published network (`arsenic.nnue`, `manifest.json`, and `/nnue/weights/arsenic.nnue`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). Distributed rounds, trainer approval, and the legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` downloads remain available for when that workflow resumes; `TTEST_NNUE_KEEP_VERSIONS` limits retained versioned files to 10 by default.
+The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and `potential/` holds networks under review. Distributed rounds, trainer approval, and the legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` downloads remain available for when that workflow resumes; `TTEST_NNUE_KEEP_VERSIONS` limits retained versioned files to 10 by default.
 
 ## CLI
 

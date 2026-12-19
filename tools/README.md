@@ -289,7 +289,7 @@ The input format, warm starts with `--init-net`, quantization constants, file la
 
 ## NNUE submissions through Trioxide Test
 
-Distributed shard training is paused. Contributors train offline with `tools/nnue/arsenic_nnue.py` and submit finished networks to `POST /api/nnue/submit` with an account worker key. Administrators review pending networks at `/admin/nnue`, download them for testing, and mark them accepted or rejected. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
+Distributed shard training is paused. Contributors train offline with `tools/nnue/arsenic_nnue.py` and submit finished networks to `POST /api/nnue/submit` with an account worker key. Pending networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Administrators review pending networks at `/admin/nnue`, download them for testing, and mark them accepted or rejected. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
 
 ## Smoke tests
 
