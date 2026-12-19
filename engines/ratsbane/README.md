@@ -52,6 +52,12 @@ In a 200-game exhibition against Stockfish 19 at depth 2 with Ratsbane at depth 
 
 The defaults are about 55 Elo below Arsenic at depth 5 on the 400-opening suite. Treat that as the cost of the unproven candidate, not as a target. Use it as a starting point for experiments and compare every candidate against Arsenic at the same clock and thread count.
 
+## Screening notes
+
+A scale sweep against an Arsenic-equivalent baseline (all six scales at 100 and `Tempo Bonus=12`) found no setting that held at both fixed depth and clock time. Lower king attack scales and lower passed-pawn, mobility, and hanging-piece scales were within noise or negative on the larger clock pool. Enabling the shared pawn threat, connected pawn, king open file, rook seventh, and king exposure terms was neutral or negative at depth 5. Search razoring, capture history, and an uncastled-king center penalty were also rejected at fixed depth or clock time.
+
+The opening book was positive on Ratsbane at 1+0.01: +19.13 +/- 22.27 Elo and +28.73 +/- 26.80 Elo over 400 games each on seeds 11 and 12, about +24 Elo over the 800-game pool. The Lichess setup for Arsenic now enables it by default.
+
 ## Experiments
 
 Run a quick SPSA sweep against Arsenic with the bundled config:
