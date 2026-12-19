@@ -333,4 +333,6 @@ both engines. Extra arguments are passed through to `tools/match.py`, so
 `tools/lichess.sh` runs the Lichess bot setup documented in the top-level
 README. The generated config enables the verified opening book at
 `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Set `LICHESS_BOOK`
-to another path, or to an empty string to disable the book.
+to another path, or to an empty string to disable the book. The config also
+enables Lichess endgame tablebase probing through `UseTablebase`; set
+`LICHESS_TABLEBASE=0` to turn it off.

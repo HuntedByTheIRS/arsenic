@@ -6,10 +6,10 @@
 
 **A two-engine chess project built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.3.9-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
-[![Milestone](https://img.shields.io/badge/milestone-0.3%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
+[![Milestone](https://img.shields.io/badge/milestone-0.4%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
 [![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
 </div>
@@ -28,6 +28,8 @@ Ratsbane is the lab engine. It mirrors Arsenic's current evaluation profile and 
 ## Strength
 
 Against Stockfish 19 at fixed depth 5, Arsenic scored **69.4% (+142 Elo)** in 400 games against Stockfish depth 2, and **59.8% (+69 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **79.2% (+233 Elo)** over 200 games against Stockfish depth 2.
+
+Ratsbane single-threaded `bench 12` runs at 3.13M NPS on the development machine, up from 2.87M in 0.3.9 with identical node counts.
 
 ```
 tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --openings tools/openings_random.txt
@@ -48,6 +50,8 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
 - Optional Polyglot opening book support through `OwnBook` and `BookFile`, disabled by default, with legal-move fallback to search on misses.
+- Optional Lichess endgame tablebase probing through `UseTablebase`, `TablebaseURL`, `TablebaseMaxPieces`, and `TablebaseTimeout`, with mirror fallback and a low-clock guard.
+- Shared evaluation context and static-evaluation cache, plus a staged move picker that picks the next scored move without sorting the whole bucket.
 - Full FEN parsing and writing and a UCI loop that answers `isready` during search.
 - AddressSanitizer and UndefinedBehaviorSanitizer builds with one flag, plus a GitHub Actions CI workflow.
 - Lichess bot launcher and a matching, benchmark, tactics, and tuning toolset in `tools/`.
@@ -81,12 +85,18 @@ Options advertised by both engines:
 | `Move Overhead` | spin  | 30                          | Milliseconds reserved for communication and process latency |
 | `Ponder`        | check | false                       | Pondering support                                           |
 | `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
-| `OwnBook`       | check | false                       | Probe a Polyglot opening book before searching               |
-| `BookFile`      | string | empty                      | Path to a Polyglot `.bin` opening book                      |
+| `OwnBook`        | check  | false                       | Probe a Polyglot opening book before searching               |
+| `BookFile`       | string | empty                      | Path to a Polyglot `.bin` opening book                      |
+| `UseTablebase`   | check  | false                       | Probe Lichess endgame tablebases before searching             |
+| `TablebaseURL`   | string | `https://tablebase.lichess.ovh,https://tablebase.lichess.org` | Comma-separated tablebase endpoints |
+| `TablebaseMaxPieces` | spin | 7                         | Probe positions with at most this many pieces, 2 to 7        |
+| `TablebaseTimeout` | spin | 1200                      | Per-request timeout in milliseconds, 100 to 10000            |
 
 Ratsbane also advertises six experimental spin options: `King Attack Scale`, `King Attack Stack Scale`, `Mobility Scale`, `Passed Pawn Scale`, `Hanging Piece Scale`, and `Tempo Bonus`. They are documented in [engines/ratsbane/README.md](engines/ratsbane/README.md) and are intended for experiments and SPSA tuning, not for tournament defaults.
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
+
+To use endgame tablebases, set `UseTablebase` to true. Probes run before search for positions with at most `TablebaseMaxPieces` pieces, try each endpoint in `TablebaseURL` in order, and fall back to search on an error or timeout. A probe result prints `info string tablebase move <uci>` with category, dtz, dtm, and source.
 
 Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `position startpos|fen ... [moves ...]`, `stop`, `ponderhit`, `quit`, and `d` (prints the current FEN as `info string`).
 
@@ -151,6 +161,7 @@ libtrioxide/             shared core library
   attack/ book/          attack tables, Polyglot opening book
   evaluation/            tapered evaluation
   fen/ movegen/ perft/   FEN, move generation, perft verification
+  tablebase/             Lichess endgame tablebase probing
   position/ search/ tt/  board state, search, transposition table
   time/ uci/ util/       clock allocation, UCI protocol, helpers
   zobrist/ tests/        hashing and unit tests
@@ -166,7 +177,7 @@ ROADMAP.md               milestones and current progress
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
-- [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 target and the current 0.3 work.
+- [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 and 0.3 targets and the current 0.4 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
 - [tools/README.md](tools/README.md): match harness, benchmarks, tactics, and Lichess bot usage.

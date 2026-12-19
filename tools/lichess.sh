@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BOT_DIR="${LICHESS_BOT_DIR:-$ROOT/tools/lichess-bot}"
 CONFIG="${LICHESS_BOT_CONFIG:-$ROOT/tools/lichess-config.yml}"
 BOOK_PATH="${LICHESS_BOOK-$ROOT/tools/arsenic_book.bin}"
+TABLEBASE="${LICHESS_TABLEBASE-1}"
 ENGINE="arsenic"
 SETUP_ONLY=0
 SETUP_BOT=0
@@ -17,6 +18,7 @@ usage() {
   echo "  --setup       prepare everything and write the config, but do not connect"
   echo "  --setup-bot   upgrade the Lichess account to a bot account, with confirmation"
   echo "LICHESS_BOOK overrides the opening book path; set it to an empty string to disable the book."
+  echo "LICHESS_TABLEBASE=0 disables Lichess endgame tablebase probing (enabled by default)."
 }
 
 select_bot() {
@@ -98,14 +100,14 @@ echo "writing lichess-bot config for $ENGINE"
 umask 077
 "$VENV/bin/python" - "$BOT_DIR/config.yml.default" "$CONFIG" \
   "$LICHESS_API_KEY" "$ROOT/build/$ENGINE" "$ENGINE" \
-  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" "$BOOK_PATH" <<'PY'
+  "${LICHESS_HASH:-256}" "${LICHESS_THREADS:-8}" "$BOOK_PATH" "$TABLEBASE" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-default_path, config_path, token, engine_dir, engine_name, hash_mb, threads, book_path = (
-    sys.argv[1:9]
+default_path, config_path, token, engine_dir, engine_name, hash_mb, threads, book_path, tablebase = (
+    sys.argv[1:10]
 )
 text = Path(default_path).read_text()
 
@@ -126,9 +128,12 @@ replace_once(r"^  name:.*$", f"  name: {json.dumps(engine_name)}")
 book_options = ""
 if book_path:
     book_options = f", OwnBook: true, BookFile: {json.dumps(book_path)}"
+tablebase_options = ""
+if tablebase != "0":
+    tablebase_options = ", UseTablebase: true"
 replace_once(
     r"^  uci_options:[^\n]*\n(?:    [^\n]*\n)+",
-    f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}{book_options}}}\n",
+    f"  uci_options: {{Hash: {hash_mb}, Threads: {threads}{book_options}{tablebase_options}}}\n",
 )
 replace_once(r"^  ponder: true.*$", "  ponder: false")
 Path(config_path).write_text(text)

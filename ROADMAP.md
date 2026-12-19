@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.3.9 complete. Milestone 0.3 continues with research work in Ratsbane.
+Current state: 0.4.0 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -50,3 +50,7 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 - 0.3.7 Time management and speed: soft and hard time budgets with stability factors, `UCI_ShowWDL` output, aggregated SMP node counts, inline Zobrist access, count-only legal move generation for perft, a `--pgo` build option, and an NNUE feasibility spike that kept the handcrafted evaluation as default.
 - 0.3.8 Bullet feedback and release polish: mate depth completion, short-increment time allocation, optional Polyglot opening book support through `OwnBook` and `BookFile`, and screening of candidate search and evaluation changes at real clocks. The quiet-check search experiments and stronger king-danger evaluation gained at fixed depth but did not hold up at time controls, so they were left out.
 - 0.3.9 Research lab and screening: deepen LMR by one ply on non-improving nodes, add trapped piece penalties with shared zero-default parameters, add the compact Polyglot book generator, and start the Ratsbane option-space planner and Search Prophet experiments. Under real clocks the LMR and trapped-piece changes held up; the plan ordering, plan extension, and Search Prophet time modes did not yet show a reliable clock gain.
+
+## 0.4 — Endgames, speed, and clock safety
+
+- 0.4.0 Endgame tablebases and search speed: add Lichess tablebase probing through `UseTablebase`, `TablebaseURL`, `TablebaseMaxPieces`, and `TablebaseTimeout`; share evaluation attack context and cache static evaluation; raise the default clock horizon to 50 moves on Arsenic and Ratsbane; enable tablebase probing in the Lichess bot setup.

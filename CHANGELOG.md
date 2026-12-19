@@ -2,6 +2,29 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
+## 0.4.0
+
+Roadmap mini-goal 0.4.0: endgame tablebases, faster evaluation, and safer clock allocation.
+
+Verification: `./build.sh --check test` and `./build.sh --sanitizers test` pass, release binaries build with `--release --native`, and `tools/tactics.py` passes 19/19 for both engines. Ratsbane single-threaded `bench 12` ran at 3.13M NPS against 2.87M for the 0.3.9 binary, about 9% faster with identical node counts (16,181,374). A live UCI probe with `UseTablebase=true` returned `f2e1` for `8/8/8/8/8/8/5K2/7k w - - 0 1` from `tablebase.lichess.ovh` and fell back to `tablebase.lichess.org` when the first endpoint was invalid. Ratsbane real-clock screening against 0.3.9 scored 54.17% (22 wins, 21 draws, 17 losses; +29.02 +/- 69.67 Elo) over 60 games at 10+0.1 and 58.6% (9 wins, 16 draws, 4 losses) over 29 games at 10+1. The Lichess setup now enables tablebase probing by default and accepts `LICHESS_TABLEBASE=0` to disable it.
+
+### Added
+
+- Lichess endgame tablebase module in `libtrioxide`: FEN encoding, report parsing, comma-separated endpoint fallback, and a bounded `curl` probe with unit tests (`edc6857`).
+- UCI options `UseTablebase`, `TablebaseURL`, `TablebaseMaxPieces`, and `TablebaseTimeout` on both engines, with a low-clock guard and `info string tablebase move` output (`edc6857`).
+- Shared evaluation attack context and a per-search static-evaluation cache (`b1c1776`).
+
+### Changed
+
+- Evaluation computes attack maps and pawn attack masks once per position and shares them across mobility, pawn threat, and hanging piece terms (`b1c1776`).
+- The staged move picker selects the next scored move in place without sorting the full bucket (`b1c1776`).
+- Arsenic and Ratsbane use a 50-move horizon for the default clock path instead of 30 (`799fe04`, `52e1a8c`).
+- The Lichess bot config enables `UseTablebase` alongside the opening book, and `tools/lichess.sh` documents `LICHESS_TABLEBASE`.
+
+### Tried and not kept
+
+- Explicit SIMD was not added. The remaining hot paths are sparse bitboard loops and table lookups that do not reduce to dense vector operations, and `--native` already enables BMI2 PEXT and AVX2 code generation where the compiler can use it; NNUE remains the better SIMD target.
+
 ## 0.3.9
 
 Roadmap mini-goal 0.3.9: search and evaluation screening, opening book tooling, and the first Ratsbane research experiments.
