@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Admin and status CLI for Trioxide Test."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+USER_AGENT = "TrioxideTestCLI/1.0"
+
+
+class CliError(RuntimeError):
+    pass
+
+
+class Client:
+    def __init__(self, server: str, admin_token: str, timeout: float = 60.0) -> None:
+        self.server = server.rstrip("/")
+        self.admin_token = admin_token
+        self.timeout = timeout
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        admin: bool = False,
+        raw: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        url = self.server + path
+        data = raw if raw is not None else (
+            json.dumps(payload).encode("utf-8") if payload is not None else None
+        )
+        request = urllib.request.Request(url, data=data, method=method)
+        request.add_header("User-Agent", USER_AGENT)
+        if raw is None and data is not None:
+            request.add_header("Content-Type", "application/json")
+        if admin:
+            if not self.admin_token:
+                raise CliError(
+                    "admin token is required; set TTEST_ADMIN_TOKEN or pass --admin-token"
+                )
+            request.add_header("Authorization", f"Bearer {self.admin_token}")
+        if headers:
+            for name, value in headers.items():
+                request.add_header(name, value)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = response.read()
+                return json.loads(body.decode("utf-8")) if body else {}
+        except urllib.error.HTTPError as error:
+            detail = error.read(4000).decode("utf-8", "replace") if error.fp else ""
+            message = detail or str(error)
+            try:
+                parsed = json.loads(detail)
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    message = str(parsed["error"])
+            except ValueError:
+                pass
+            raise CliError(f"HTTP {error.code}: {message}") from error
+        except urllib.error.URLError as error:
+            raise CliError(f"cannot reach server: {error.reason}") from error
+
+
+def print_test_line(test: dict[str, Any], show_builds: bool = False) -> None:
+    config = test.get("config", {})
+    state = test.get("sprt_state", {})
+    games = test.get("games", 0)
+    max_games = config.get("max_games", "?")
+    wdl = f"{test.get('wins', 0)}/{test.get('draws', 0)}/{test.get('losses', 0)}"
+    print(
+        f"#{test.get('id')} [{test.get('status')}] {test.get('name')} "
+        f"games {games}/{max_games} W/D/L {wdl} LLR {state.get('llr', 0):+.2f}"
+    )
+    print(
+        f"   base {str(test.get('base_sha', ''))[:12]} "
+        f"candidate {str(test.get('candidate_sha', ''))[:12]} "
+        f"control {json.dumps(config.get('control', {}))}"
+    )
+    if test.get("url"):
+        print(f"   {test['url']}")
+    if show_builds and test.get("builds"):
+        for build in test["builds"]:
+            print(
+                f"   build {build.get('target')} {build.get('commit_sha', '')[:12]} "
+                f"{build.get('status')} {build.get('sha256', '')[:16]} "
+                f"{build.get('error', '')}"
+            )
+
+
+def print_test_table(tests: list[dict[str, Any]]) -> None:
+    if not tests:
+        print("No tests.")
+        return
+    for test in tests:
+        print_test_line(test)
+
+
+def cmd_invite(client: Client, args: argparse.Namespace) -> int:
+    payload = {
+        "max_uses": args.uses,
+        "expires_hours": args.hours,
+        "note": args.note,
+    }
+    result = client.request("POST", "/api/admin/invites", payload, admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        expires = time.strftime(
+            "%Y-%m-%d %H:%M UTC", time.gmtime(result["expires_at"])
+        )
+        print(
+            f"invite: {result['invite']}\n"
+            f"uses: {result['max_uses']}  expires: {expires}  note: {result['note']}"
+        )
+    return 0
+
+
+def cmd_create(client: Client, args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "base_ref": args.base,
+        "candidate_ref": args.candidate,
+    }
+    if args.name:
+        payload["name"] = args.name
+    if args.time_control:
+        payload["time_control"] = args.time_control
+    if args.max_games is not None:
+        payload["max_games"] = args.max_games
+    if args.chunk_games is not None:
+        payload["chunk_games"] = args.chunk_games
+    if args.elo0 is not None:
+        payload["elo0"] = args.elo0
+    if args.elo1 is not None:
+        payload["elo1"] = args.elo1
+    if args.alpha is not None:
+        payload["alpha"] = args.alpha
+    if args.beta is not None:
+        payload["beta"] = args.beta
+    if args.pull_request is not None:
+        payload["pull_request"] = args.pull_request
+    if args.pr_url:
+        payload["pr_url"] = args.pr_url
+    options: dict[str, str] = {}
+    a_options: dict[str, str] = {}
+    b_options: dict[str, str] = {}
+    for item in args.option:
+        options.update(parse_option(item, "--option"))
+    for item in args.a_option:
+        a_options.update(parse_option(item, "--a-option"))
+    for item in args.b_option:
+        b_options.update(parse_option(item, "--b-option"))
+    if options:
+        payload["options"] = options
+    if a_options:
+        payload["a_options"] = a_options
+    if b_options:
+        payload["b_options"] = b_options
+    result = client.request("POST", "/api/admin/tests", payload, admin=True)
+    test = result["test"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(f"created test #{test['id']}")
+        print_test_line(test, show_builds=True)
+    return 0
+
+
+def parse_option(text: str, label: str) -> dict[str, str]:
+    if "=" not in text:
+        raise CliError(f"{label} must be NAME=VALUE")
+    name, value = text.split("=", 1)
+    name = name.strip()
+    if not name:
+        raise CliError(f"{label} has an empty option name")
+    return {name: value.strip()}
+
+
+def cmd_status(client: Client, args: argparse.Namespace) -> int:
+    if args.id is not None:
+        result = client.request("GET", f"/api/tests/{args.id}")
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print_test_line(result["test"], show_builds=True)
+            chunks = result["test"].get("chunks", [])
+            for chunk in chunks:
+                print(
+                    f"   chunk {int(chunk['idx']) + 1}: {chunk['status']} "
+                    f"games={chunk['games']} "
+                    f"W/D/L={chunk['candidate_wins']}/{chunk['draws']}/{chunk['baseline_wins']} "
+                    f"worker={chunk.get('worker_name') or ''} "
+                    f"error={chunk.get('error') or ''}"
+                )
+        return 0
+    result = client.request("GET", "/api/status")
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    counts = result["counts"]
+    server = result["server"]
+    print(
+        f"Trioxide Test at {server['public_url']} "
+        f"({server['host_target']}, builds {', '.join(server['auto_targets'])})"
+    )
+    print(
+        f"tests {counts['tests']} active {counts['active_tests']} "
+        f"workers {counts['workers']} games {counts['games']}"
+    )
+    print("\nActive tests:")
+    print_test_table(result.get("active_tests", []))
+    print("\nRecent tests:")
+    print_test_table(result.get("recent_tests", [])[:10])
+    print("\nWorkers:")
+    workers = result.get("workers", [])
+    if not workers:
+        print("  none")
+    for worker in workers:
+        state = "online" if worker.get("online") else "offline"
+        print(
+            f"  #{worker['id']} {worker['name']} [{state}] {worker['target']} "
+            f"cpm/conc {worker['cpu_count']}/{worker['concurrency']} "
+            f"chunks {worker['chunks_done']} games {worker['games_done']}"
+        )
+    return 0
+
+
+def cmd_wait(client: Client, args: argparse.Namespace) -> int:
+    deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
+    last_line = ""
+    terminal = {"passed", "failed", "inconclusive", "cancelled", "error"}
+    while True:
+        result = client.request("GET", f"/api/tests/{args.id}")
+        test = result["test"]
+        state = test["sprt_state"]
+        line = (
+            f"#{test['id']} {test['status']} games {test['games']}/"
+            f"{test['config']['max_games']} W/D/L "
+            f"{test['wins']}/{test['draws']}/{test['losses']} "
+            f"LLR {state['llr']:+.2f}"
+        )
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        if test["status"] in terminal:
+            if args.json:
+                print(json.dumps(result, indent=2, sort_keys=True))
+            else:
+                print_test_line(test, show_builds=True)
+            if test["status"] == "passed":
+                return 0
+            if test["status"] in ("failed", "inconclusive"):
+                return 1
+            return 2
+        if deadline is not None and time.monotonic() > deadline:
+            raise CliError("timed out waiting for test")
+        time.sleep(max(0.5, args.interval))
+
+
+def cmd_cancel(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "POST", f"/api/admin/tests/{args.id}/cancel",
+        {"reason": args.reason}, admin=True,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        test = result["test"]
+        print(f"#{test['id']} is now {test['status']}")
+    return 0
+
+
+def cmd_upload_build(client: Client, args: argparse.Namespace) -> int:
+    path = Path(args.file).expanduser()
+    if not path.is_file():
+        raise CliError(f"file not found: {path}")
+    data = path.read_bytes()
+    if len(data) > 64 * 1024 * 1024:
+        raise CliError("artifact is larger than the 64 MB upload limit")
+    commit = args.commit.strip().lower()
+    target = args.target.strip().lower()
+    headers = {}
+    if args.filename:
+        headers["X-Filename"] = args.filename
+    encoded_commit = urllib.parse.quote(commit, safe="")
+    encoded_target = urllib.parse.quote(target, safe="")
+    result = client.request(
+        "PUT",
+        f"/api/admin/builds/{encoded_commit}/{encoded_target}",
+        admin=True,
+        raw=data,
+        headers=headers,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"uploaded build #{result['id']} {result['commit_sha'][:12]} "
+            f"{result['target']} {result['filename']} "
+            f"sha256 {result['sha256']} size {result['size']}"
+        )
+    return 0
+
+
+def cmd_builds(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/builds")
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    builds = result.get("builds", [])
+    if not builds:
+        print("No builds.")
+        return 0
+    for build in builds:
+        print(
+            f"#{build['id']} {build['status']} {build['commit_sha'][:12]} "
+            f"{build['target']} {build['filename']} {build['size']} "
+            f"{build['sha256'][:16]} {build['error']}"
+        )
+    return 0
+
+
+def cmd_workers(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/workers")
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for worker in result.get("workers", []):
+        state = "online" if worker.get("online") else "offline"
+        print(
+            f"#{worker['id']} {worker['name']} [{state}] {worker['target']} "
+            f"cpu/conc {worker['cpu_count']}/{worker['concurrency']} "
+            f"chunks {worker['chunks_done']} games {worker['games_done']}"
+        )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--server",
+        default=os.environ.get("TTEST_SERVER_URL", "http://127.0.0.1:8180"),
+        help="server base URL",
+    )
+    common.add_argument(
+        "--admin-token",
+        default=os.environ.get("TTEST_ADMIN_TOKEN", ""),
+        help="admin token (prefer TTEST_ADMIN_TOKEN)",
+    )
+    common.add_argument("--json", action="store_true", help="print raw JSON")
+    parser = argparse.ArgumentParser(description="Trioxide Test admin CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("invite", parents=[common], help="create a worker invite")
+    p.add_argument("--uses", type=int, default=1)
+    p.add_argument("--hours", type=float, default=24.0)
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_invite)
+
+    p = sub.add_parser("create", parents=[common], help="create a test")
+    p.add_argument("--base", default="main")
+    p.add_argument("--candidate", required=True)
+    p.add_argument("--name", default="")
+    p.add_argument("--time-control", default="")
+    p.add_argument("--max-games", type=int, default=None)
+    p.add_argument("--chunk-games", type=int, default=None)
+    p.add_argument("--elo0", type=float, default=None)
+    p.add_argument("--elo1", type=float, default=None)
+    p.add_argument("--alpha", type=float, default=None)
+    p.add_argument("--beta", type=float, default=None)
+    p.add_argument("--option", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--a-option", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--b-option", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--pull-request", type=int, default=None)
+    p.add_argument("--pr-url", default="")
+    p.set_defaults(func=cmd_create)
+
+    p = sub.add_parser("status", parents=[common], help="show server or test status")
+    p.add_argument("id", nargs="?", type=int, default=None)
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("wait", parents=[common], help="wait for a test to finish")
+    p.add_argument("id", type=int)
+    p.add_argument("--interval", type=float, default=5.0)
+    p.add_argument("--timeout", type=float, default=0.0)
+    p.set_defaults(func=cmd_wait)
+
+    p = sub.add_parser("cancel", parents=[common], help="cancel a test")
+    p.add_argument("id", type=int)
+    p.add_argument("--reason", default="cancelled by admin")
+    p.set_defaults(func=cmd_cancel)
+
+    p = sub.add_parser("upload-build", parents=[common], help="upload a platform artifact")
+    p.add_argument("--commit", required=True)
+    p.add_argument("--target", required=True)
+    p.add_argument("--file", required=True)
+    p.add_argument("--filename", default="")
+    p.set_defaults(func=cmd_upload_build)
+
+    p = sub.add_parser("builds", parents=[common], help="list builds")
+    p.set_defaults(func=cmd_builds)
+
+    p = sub.add_parser("workers", parents=[common], help="list workers")
+    p.set_defaults(func=cmd_workers)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    client = Client(args.server, args.admin_token)
+    try:
+        return int(args.func(client, args))
+    except CliError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
