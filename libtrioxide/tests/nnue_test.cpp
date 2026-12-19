@@ -1,0 +1,210 @@
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "trioxide/fen.hpp"
+#include "trioxide/nnue.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/types.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool cond, std::string_view what) {
+  if (!cond) {
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+  }
+}
+
+trioxide::nnue::Network make_network(int hidden) {
+  trioxide::nnue::Network network;
+  network.hidden = hidden;
+  network.feature_weights.assign(
+      static_cast<std::size_t>(trioxide::nnue::kInputs) *
+          static_cast<std::size_t>(hidden),
+      0);
+  network.feature_bias.assign(static_cast<std::size_t>(hidden), 0);
+  network.output_weights.assign(static_cast<std::size_t>(hidden), 0);
+  return network;
+}
+
+void set_feature_weight(trioxide::nnue::Network& network, int feature,
+                        int hidden_index, std::int16_t value) {
+  network.feature_weights[static_cast<std::size_t>(feature) *
+                               static_cast<std::size_t>(network.hidden) +
+                           static_cast<std::size_t>(hidden_index)] = value;
+}
+
+std::string make_temp_path(std::string_view tag) {
+  const auto stamp = static_cast<unsigned long long>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  return (std::filesystem::temp_directory_path() /
+          ("trioxide_nnue_" + std::string(tag) + "_" +
+           std::to_string(stamp) + ".nnue"))
+      .string();
+}
+
+}  // namespace
+
+int main() {
+  using namespace trioxide;
+  using namespace trioxide::nnue;
+  using types::Color;
+  using types::Piece;
+  using types::Square;
+
+  check(feature_index(Piece::WhitePawn, Square::E4, Color::White) == 28,
+        "white pawn e4 from white");
+  check(feature_index(Piece::WhitePawn, Square::E4, Color::Black) == 36,
+        "white pawn e4 is mirrored from black");
+  check(feature_index(Piece::BlackPawn, Square::E7, Color::Black) == 396,
+        "black pawn e7 from black");
+  check(feature_index(Piece::None, Square::E4, Color::White) == -1,
+        "empty piece has no feature");
+  check(feature_index(Piece::WhiteKing, Square::None, Color::White) == -1,
+        "missing square has no feature");
+
+  const auto white_pawn =
+      fen::parse_fen("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1");
+  const auto black_to_move =
+      fen::parse_fen("4k3/8/8/8/4P3/8/8/4K3 b - - 0 1");
+  check(white_pawn.has_value() && black_to_move.has_value(),
+        "parse single pawn positions");
+  if (white_pawn.has_value() && black_to_move.has_value()) {
+    Network network = make_network(1);
+    set_feature_weight(network, feature_index(Piece::WhitePawn, Square::E4,
+                                              Color::White),
+                       0, 1024);
+    network.output_weights[0] = 1024;
+    check(evaluate(network, *white_pawn) == 1,
+          "one feature and one hidden unit yields one centipawn");
+    check(evaluate(network, *black_to_move) == 0,
+          "black perspective uses mirrored feature");
+    set_feature_weight(network, feature_index(Piece::WhitePawn, Square::E4,
+                                              Color::Black),
+                       0, 1024);
+    check(evaluate(network, *black_to_move) == 1,
+          "mirrored feature weight restores side symmetry");
+
+    set_feature_weight(network, feature_index(Piece::WhitePawn, Square::E4,
+                                              Color::White),
+                       0, 32767);
+    check(evaluate(network, *white_pawn) == 3,
+          "hidden activation clamps at 127");
+    set_feature_weight(network, feature_index(Piece::WhitePawn, Square::E4,
+                                              Color::White),
+                       0, -1024);
+    check(evaluate(network, *white_pawn) == 0,
+          "negative hidden activation clamps to zero");
+  }
+
+  // Accumulator updates must match a from-scratch evaluation and survive a
+  // remove and re-add of the same piece.
+  const auto kiwipete = fen::parse_fen(
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+  check(kiwipete.has_value(), "parse kiwipete");
+  if (kiwipete.has_value()) {
+    Network network = make_network(4);
+    for (std::size_t index = 0; index < network.feature_weights.size();
+         ++index) {
+      network.feature_weights[index] =
+          static_cast<std::int16_t>(static_cast<int>(index % 17) - 8);
+    }
+    network.feature_bias = {12, -34, 56, -78};
+    network.output_weights = {1024, -512, 768, 256};
+    network.output_bias = 4096;
+
+    Accumulator accumulator;
+    reset_accumulator(accumulator, network);
+    const Color perspective = kiwipete->side_to_move();
+    for (int index = 0; index < 64; ++index) {
+      const Square square = static_cast<Square>(index);
+      const Piece piece = kiwipete->piece_on(square);
+      if (piece != Piece::None) {
+        add_piece(accumulator, network, piece, square, perspective);
+      }
+    }
+    check(evaluate(network, accumulator) == evaluate(network, *kiwipete),
+          "accumulator score matches position score");
+
+    const Piece pawn = kiwipete->piece_on(Square::E4);
+    check(pawn == Piece::WhitePawn, "kiwipete e4 pawn");
+    const std::int32_t before_remove = accumulator.values[0];
+    const int pawn_feature =
+        feature_index(pawn, Square::E4, perspective);
+    remove_piece(accumulator, network, pawn, Square::E4, perspective);
+    check(accumulator.values[0] ==
+              before_remove -
+                  network.feature_weights[static_cast<std::size_t>(
+                      pawn_feature) *
+                      static_cast<std::size_t>(network.hidden)],
+          "remove subtracts the feature row");
+    add_piece(accumulator, network, pawn, Square::E4, perspective);
+    check(accumulator.values[0] == before_remove,
+          "add restores the removed feature row");
+    check(evaluate(network, accumulator) == evaluate(network, *kiwipete),
+          "remove and re-add restores accumulator");
+    remove_piece(accumulator, network, Piece::None, Square::E4, perspective);
+    check(evaluate(network, accumulator) == evaluate(network, *kiwipete),
+          "removing an empty piece is ignored");
+  }
+
+  // Serialization round trip, file IO, and corruption handling.
+  Network network = make_network(3);
+  for (std::size_t index = 0; index < network.feature_weights.size();
+       ++index) {
+    network.feature_weights[index] =
+        static_cast<std::int16_t>((static_cast<int>(index) * 37) % 4001 -
+                                  2000);
+  }
+  network.feature_bias = {111, -222, 333};
+  network.output_weights = {-1000, 2000, -3000};
+  network.output_bias = -12345;
+  const std::vector<std::uint8_t> bytes = serialize(network);
+  check(!bytes.empty(), "serialize valid network");
+  const auto parsed = deserialize(bytes);
+  check(parsed.has_value(), "deserialize valid network");
+  if (parsed.has_value()) {
+    check(parsed->hidden == network.hidden, "hidden size round trip");
+    check(parsed->feature_weights == network.feature_weights,
+          "feature weights round trip");
+    check(parsed->feature_bias == network.feature_bias,
+          "feature bias round trip");
+    check(parsed->output_weights == network.output_weights,
+          "output weights round trip");
+    check(parsed->output_bias == network.output_bias,
+          "output bias round trip");
+  }
+
+  check(serialize(Network{}).empty(), "reject serializing empty network");
+  std::vector<std::uint8_t> corrupted = bytes;
+  corrupted[kMagicSize + 12] ^= 0xFFU;
+  check(!deserialize(corrupted).has_value(),
+        "checksum rejects corrupted weights");
+  std::vector<std::uint8_t> bad_magic = bytes;
+  bad_magic[0] ^= 0xFFU;
+  check(!deserialize(bad_magic).has_value(), "magic check rejects bad file");
+  std::vector<std::uint8_t> truncated = bytes;
+  truncated.pop_back();
+  check(!deserialize(truncated).has_value(),
+        "size check rejects truncated file");
+
+  const std::string path = make_temp_path("roundtrip");
+  check(save(network, path), "save network file");
+  const auto loaded = load(path);
+  check(loaded.has_value() && loaded->feature_weights == network.feature_weights,
+        "load network file");
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+  check(!load(path).has_value(), "missing file fails to load");
+
+  std::cout << "nnue_test passed\n";
+  return failures == 0 ? 0 : 1;
+}
