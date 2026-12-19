@@ -273,17 +273,23 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 
 ## NNUE trainer
 
-`tools/nnue/train.py` trains a quantized 768-input network from FEN and result lines and exports a `.nnue` file for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient shards instead. Validation prints float and quantized loss plus int16 saturation counts.
+`tools/nnue/arsenic_nnue.py` is the single offline tool to train, inspect, and submit quantized 768-input networks from FEN and result lines. It exports a `.nnue` file and JSON manifest for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient shards instead. Validation prints float and quantized loss plus int16 saturation counts.
 
 ```bash
-~/.venvs/nnue/bin/python tools/nnue/train.py --input positions.txt --out build/nnue/arsenic.nnue
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
+  --input positions.txt --out build/nnue/arsenic.nnue \
+  --hidden 256 --epochs 20 --cpu-fraction 0.05
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/arsenic.nnue
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
+  --net build/nnue/arsenic.nnue --server https://ttest.spectoria.dev \
+  --key YOUR_WORKER_KEY
 ```
 
-The input format, quantization constants, file layout, measured speeds, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
-## Remote training through Trioxide Test
+## NNUE submissions through Trioxide Test
 
-`ttest/` includes a distributed training coordinator and volunteer trainer. The server stores the dataset, hands out shard tasks to approved trainers, averages returned float weights weighted by positions, exports TROXNNUE v1, and publishes `arsenic.nnue`, versioned networks, `weights-vN.npz`, and `manifest.json` under `files.spectoria.dev/arsenic-nnue` by default. Volunteers run `ttest/nnue_worker.py` with `tools/nnue/train.py` downloaded alongside; the trainer uses GPU and CPU together when CUDA is available. See `ttest/README.md` for the page, admin controls, and worker commands.
+Distributed shard training is paused. Contributors train offline with `tools/nnue/arsenic_nnue.py` and submit finished networks to `POST /api/nnue/submit` with an account worker key. Administrators review pending networks at `/admin/nnue`, download them for testing, and mark them accepted or rejected. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
 
 ## Smoke tests
 

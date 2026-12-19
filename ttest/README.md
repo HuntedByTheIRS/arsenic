@@ -91,42 +91,33 @@ python3 worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --n
 
 The user-facing guide is at `/worker`. Workers register once, save credentials in `~/.ttest-worker/worker.json`, download builds with SHA-256 verification, run `tools/match.py`, and submit results and PGNs. A pending worker logs that it is waiting and retries until an administrator approves it.
 
-## Remote NNUE training
+## NNUE training and submissions
 
-TTest also coordinates distributed NNUE training. The server keeps the dataset and a global float checkpoint, splits the dataset into one task per round submission, assigns tasks to approved trainers, averages the weights they return weighted by positions, exports a TROXNNUE v1 network, and publishes it to the files server directory configured by `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`, public URL `https://files.spectoria.dev/arsenic-nnue`). Each completed round publishes `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json`, then starts the next round while training is running.
+Distributed shard training is paused. The current workflow is offline training with one tool and submission of finished networks for review. The public page `/nnue` shows the published network and the offline commands; `/admin/nnue` shows offline submissions for review and retains the paused distributed controls for later.
 
-The public page `/nnue` shows training state, the current round, published weights, round history, and approved trainers. Administrators configure the dataset, hidden size, submissions per round, learning rate, weight decay, batch size, epochs, and seed at `/admin/nnue`; they can pause, resume, start a fresh run, and approve or disable trainers. The form also accepts an optional TROXNNUE v1 file as the starting network: it becomes version 0, is published immediately, and its hidden size overrides the hidden field. Trainers reuse the worker keys created in `/account` and register through `/api/nnue/register`; new trainers start pending and are approved at `/admin/nnue`. Completed rounds keep the newest `TTEST_NNUE_KEEP_VERSIONS` (default 10) versioned files and remove older versioned networks, weight snapshots, and submission files.
-
-Volunteers download `nnue_train.py` (from `tools/nnue/train.py`) and `nnue_worker.py` from `/worker/`:
+Contributors download `arsenic_nnue.py` from `/worker/arsenic_nnue.py` and train locally with GPU and CPU together:
 
 ```bash
-mkdir -p ~/ttest-nnue && cd ~/ttest-nnue
-curl -O https://ttest.spectoria.dev/worker/nnue_train.py
-curl -O https://ttest.spectoria.dev/worker/nnue_worker.py
-python3 nnue_worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --name my-machine
+curl -O https://ttest.spectoria.dev/worker/arsenic_nnue.py
+python3 arsenic_nnue.py train \
+  --input positions.txt --out my-net.nnue \
+  --hidden 256 --epochs 20 --cpu-fraction 0.05
+python3 arsenic_nnue.py inspect --net my-net.nnue
 ```
 
-The trainer requires NumPy and PyTorch. On CUDA machines it trains on the GPU while a CPU thread prepares the next sparse feature batch; `--cpu-fraction 0.05` trains concurrent GPU and CPU gradient shards, and `--device cpu` trains CPU-only. A trainer claims a shard, downloads the base weights and shard lines with checksums, trains locally, and uploads updated weights plus loss and timing metrics. `--once` runs one task and exits. The TTest server itself needs NumPy only to average weights and export the quantized network; it does not need PyTorch or a GPU.
+Training writes `my-net.nnue` and `my-net.nnue.json`. The tool supports `--init-net` to start from the current published network and `--device cpu` for machines without CUDA. See `tools/nnue/README.md` for the dataset format, metrics, and manifest fields.
 
-To keep training running on a CPU-only host, run one or more trainer workers as services with the same approved worker key:
+Contributors create a worker key in `/account` and submit the network. The server validates the TROXNNUE header and checksum, stores the file under the data directory, and records a pending submission:
 
-```ini
-[Service]
-ExecStart=/opt/ttest/nnue-venv/bin/python /opt/ttest/app/ttest/nnue_worker.py \
-  --server http://100.96.107.18:8180 --name thinkpad-1 \
-  --work-dir /opt/ttest/nnue-trainer/1 --device cpu --threads 4 --poll-interval 5
-Restart=always
+```bash
+python3 arsenic_nnue.py submit \
+  --net my-net.nnue --server https://ttest.spectoria.dev \
+  --key YOUR_WORKER_KEY
 ```
 
-Each worker loops, claims the next available shard, trains it, and waits for the next round. Use separate work directories and names for multiple workers with the same key.
+The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`. Administrators review submissions at `/admin/nnue`: they can download the file for testing and mark it accepted or rejected with a note. Each decision is written to the audit log.
 
-Relevant configuration:
-
-- `TTEST_NNUE_PUBLISH_DIR`: filesystem directory where completed weights are published.
-- `TTEST_NNUE_PUBLIC_URL`: public base URL written into `manifest.json` links.
-- `TTEST_NNUE_KEEP_VERSIONS`: number of versioned networks and weight snapshots to keep (default 10).
-- `TTEST_AUTO_APPROVE_TRAINERS`: set to 1 to skip trainer approval.
-- `nnue_upload_limit` (64 MB) and `nnue_result_limit` (16 MB) bound dataset uploads and base64 weight uploads.
+The server still serves downloads for the published network (`arsenic.nnue`, `manifest.json`, and `/nnue/weights/arsenic.nnue`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). Distributed rounds, trainer approval, and the legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` downloads remain available for when that workflow resumes; `TTEST_NNUE_KEEP_VERSIONS` limits retained versioned files to 10 by default.
 
 ## CLI
 
