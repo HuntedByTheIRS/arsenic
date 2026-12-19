@@ -91,6 +91,30 @@ python3 worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --n
 
 The user-facing guide is at `/worker`. Workers register once, save credentials in `~/.ttest-worker/worker.json`, download builds with SHA-256 verification, run `tools/match.py`, and submit results and PGNs. A pending worker logs that it is waiting and retries until an administrator approves it.
 
+## Remote NNUE training
+
+TTest also coordinates distributed NNUE training. The server keeps the dataset and a global float checkpoint, splits the dataset into one task per round submission, assigns tasks to approved trainers, averages the weights they return weighted by positions, exports a TROXNNUE v1 network, and publishes it to the files server directory configured by `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`, public URL `https://files.spectoria.dev/arsenic-nnue`). Each completed round publishes `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json`, then starts the next round while training is running.
+
+The public page `/nnue` shows training state, the current round, published weights, round history, and approved trainers. Administrators configure the dataset, hidden size, submissions per round, learning rate, weight decay, batch size, epochs, and seed at `/admin/nnue`; they can pause, resume, start a fresh run, and approve or disable trainers. Trainers reuse the worker keys created in `/account` and register through `/api/nnue/register`; new trainers start pending and are approved at `/admin/nnue`.
+
+Volunteers download `nnue_train.py` (from `tools/nnue/train.py`) and `nnue_worker.py` from `/worker/`:
+
+```bash
+mkdir -p ~/ttest-nnue && cd ~/ttest-nnue
+curl -O https://ttest.spectoria.dev/worker/nnue_train.py
+curl -O https://ttest.spectoria.dev/worker/nnue_worker.py
+python3 nnue_worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --name my-machine
+```
+
+The trainer requires NumPy and PyTorch. On CUDA machines it trains on the GPU while a CPU thread prepares the next sparse feature batch; `--cpu-fraction 0.05` trains concurrent GPU and CPU gradient shards, and `--device cpu` trains CPU-only. A trainer claims a shard, downloads the base weights and shard lines with checksums, trains locally, and uploads updated weights plus loss and timing metrics. `--once` runs one task and exits. The TTest server itself needs NumPy only to average weights and export the quantized network; it does not need PyTorch or a GPU.
+
+Relevant configuration:
+
+- `TTEST_NNUE_PUBLISH_DIR`: filesystem directory where completed weights are published.
+- `TTEST_NNUE_PUBLIC_URL`: public base URL written into `manifest.json` links.
+- `TTEST_AUTO_APPROVE_TRAINERS`: set to 1 to skip trainer approval.
+- `nnue_upload_limit` (64 MB) and `nnue_result_limit` (16 MB) bound dataset uploads and base64 weight uploads.
+
 ## CLI
 
 ```bash

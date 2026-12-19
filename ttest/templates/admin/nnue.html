@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin · NNUE{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>NNUE training</h1>
+    <p class="muted">Configure the distributed trainer and publish weights to the files server.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="{{ url_for('nnue.page') }}">Public page</a>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+{% if state.last_error %}
+<div class="alert alert-error">{{ state.last_error }}</div>
+{% endif %}
+
+<section class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">State</div>
+    <div class="stat-value status-text">{{ status_badge(state.status) }}</div>
+    <div class="stat-note">version {{ state.version }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Dataset</div>
+    <div class="stat-value">{{ '{:,}'.format(state.dataset_positions) }}</div>
+    <div class="stat-note">hidden {{ state.hidden }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Trainers</div>
+    <div class="stat-value">{{ trainer_counts.approved }}</div>
+    <div class="stat-note">{{ trainer_counts.pending }} pending · {{ trainer_counts.disabled }} disabled</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Publish directory</div>
+    <div class="stat-value publish-path"><code>{{ view.publish_dir }}</code></div>
+    <div class="stat-note"><a href="{{ view.public_url }}" target="_blank" rel="noopener">{{ view.public_url }}</a></div>
+  </div>
+</section>
+
+{% if state.status != 'disabled' %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Run controls</h2>
+    <span class="muted small">Version {{ state.version }}{% if view.round %} · round {{ view.round.id }} collecting {{ view.round.submissions }}/{{ view.round.target_submissions }}{% endif %}</span>
+  </div>
+  <div class="form-actions">
+    {% if state.status == 'running' %}
+    <form method="post" action="{{ url_for('admin.nnue_control', action='pause') }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn">Pause training</button>
+    </form>
+    {% else %}
+    <form method="post" action="{{ url_for('admin.nnue_control', action='resume') }}" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="btn btn-primary">Resume training</button>
+    </form>
+    {% endif %}
+    {% if view.nnue_exists %}
+    <a class="btn btn-sm" href="{{ url_for('nnue.download_nnue') }}">Download current .nnue</a>
+    <a class="btn btn-sm" href="{{ url_for('nnue.download_manifest') }}">manifest.json</a>
+    {% endif %}
+  </div>
+  {% if view.manifest %}
+  <dl class="config-list" style="margin-top: 0.9rem">
+    <dt>Published version</dt><dd>{{ view.manifest.version }}</dd>
+    <dt>Train loss</dt><dd class="mono">{{ '%.6f'|format(view.manifest.train_loss) if view.manifest.train_loss is not none else '-' }}</dd>
+    <dt>Contributors</dt><dd>{{ view.manifest.contributors|join(', ') if view.manifest.contributors else '-' }}</dd>
+    <dt>Files server</dt><dd><a href="{{ view.public_url }}/arsenic.nnue" target="_blank" rel="noopener">{{ view.public_url }}/arsenic.nnue</a></dd>
+  </dl>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="panel form-panel">
+  <div class="panel-head">
+    <h2>Start a fresh NNUE run</h2>
+    <p class="muted">Upload a UTF-8 dataset with one FEN and result per line. Starting fresh resets the version to 0 and cancels any active round.</p>
+  </div>
+  <form method="post" action="{{ url_for('admin.nnue_configure') }}" enctype="multipart/form-data" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="field field-wide">
+      <label for="dataset">Dataset file</label>
+      <input id="dataset" name="dataset" type="file" accept=".txt,.fen,text/plain" required>
+      <p class="hint">FEN followed by |, tab, or whitespace, then 1-0, 0-1, 1/2-1/2, or a number in [0, 1]. Blank lines and # comments are ignored.</p>
+    </div>
+    <div class="field">
+      <label for="hidden">Hidden size</label>
+      <input id="hidden" name="hidden" type="number" min="1" max="512" value="{{ state.hidden or 256 }}" required>
+    </div>
+    <div class="field">
+      <label for="target_submissions">Submissions per round</label>
+      <input id="target_submissions" name="target_submissions" type="number" min="1" max="64" value="{{ state.target_submissions or 2 }}" required>
+      <p class="hint">Dataset positions are split into this many tasks.</p>
+    </div>
+    <div class="field">
+      <label for="learning_rate">Learning rate</label>
+      <input id="learning_rate" name="learning_rate" type="number" step="0.0001" min="0.00001" max="1" value="{{ state.learning_rate or 0.001 }}" required>
+    </div>
+    <div class="field">
+      <label for="weight_decay">Weight decay</label>
+      <input id="weight_decay" name="weight_decay" type="number" step="0.00001" min="0" max="1" value="{{ state.weight_decay if state.status != 'disabled' else 0.0001 }}" required>
+    </div>
+    <div class="field">
+      <label for="batch_size">Batch size</label>
+      <input id="batch_size" name="batch_size" type="number" min="2" max="65536" value="{{ state.batch_size or 1024 }}" required>
+    </div>
+    <div class="field">
+      <label for="epochs">Epochs per shard</label>
+      <input id="epochs" name="epochs" type="number" min="1" max="100" value="{{ state.epochs or 1 }}" required>
+    </div>
+    <div class="field">
+      <label for="seed">Seed</label>
+      <input id="seed" name="seed" type="number" value="{{ state.seed or 20261219 }}" required>
+    </div>
+    <div class="form-actions field-wide">
+      <button type="submit" class="btn btn-primary" data-confirm="Start a fresh run and cancel any active round?">Start fresh run</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Trainers</h2>
+    <span class="muted small">{{ trainers|length }} registered</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Trainer</th><th>Owner</th><th>Device</th><th>Status</th><th>Online</th><th>Tasks</th><th>Positions</th><th>Last seen</th><th>Actions</th></tr></thead>
+      <tbody>
+        {% for trainer in trainers %}
+        <tr>
+          <td><strong>{{ trainer.name }}</strong><div class="muted tiny">#{{ trainer.id }} · v{{ trainer.version or '?' }}</div></td>
+          <td><a href="{{ url_for('main.user_profile', username=trainer.owner) }}">{{ trainer.owner }}</a></td>
+          <td class="mono">{{ trainer.device }}{% if trainer.gpu_name %} · {{ trainer.gpu_name }}{% endif %}</td>
+          <td>{{ status_badge(trainer.status) }}</td>
+          <td>{% if trainer.online %}<span class="online-dot"></span>online{% else %}<span class="offline-dot"></span><span class="muted">offline</span>{% endif %}</td>
+          <td>{{ trainer.tasks_done }}</td>
+          <td>{{ trainer.positions_done }}</td>
+          <td>{{ trainer.last_seen|age }}</td>
+          <td class="actions-cell">
+            {% if trainer.status == 'pending' %}
+            <form method="post" action="{{ url_for('admin.nnue_trainer_action', trainer_id=trainer.id, action='approve') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve</button>
+            </form>
+            {% endif %}
+            {% if trainer.status != 'disabled' %}
+            <form method="post" action="{{ url_for('admin.nnue_trainer_action', trainer_id=trainer.id, action='disable') }}" class="inline-form" data-confirm="Disable trainer {{ trainer.name }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-danger btn-sm">Disable</button>
+            </form>
+            {% else %}
+            <form method="post" action="{{ url_for('admin.nnue_trainer_action', trainer_id=trainer.id, action='enable') }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Enable</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9" class="empty-row">No NNUE trainers registered yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="two-col">
+  <section class="panel">
+    <div class="panel-head"><h2>Active tasks</h2><span class="muted small">{{ tasks|length }} tasks</span></div>
+    <div class="table-wrap">
+      <table class="data-table compact">
+        <thead><tr><th>#</th><th>Round</th><th>Status</th><th>Positions</th><th>Trainer</th><th>Attempts</th></tr></thead>
+        <tbody>
+          {% for task in tasks %}
+          <tr>
+            <td class="mono">{{ task.id }}</td>
+            <td class="mono">v{{ task.base_version }} → v{{ task.round_version }}</td>
+            <td>{{ status_badge(task.status) }}</td>
+            <td>{{ task.positions }}</td>
+            <td>{{ task.trainer_name or '-' }}</td>
+            <td>{{ task.attempts }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty-row">No active tasks.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Recent rounds</h2><span class="muted small">Newest first</span></div>
+    <div class="table-wrap">
+      <table class="data-table compact">
+        <thead><tr><th>Version</th><th>Status</th><th>Subs</th><th>Positions</th><th>Loss</th><th>Completed</th></tr></thead>
+        <tbody>
+          {% for item in rounds %}
+          <tr>
+            <td class="mono">v{{ item.version }}</td>
+            <td>{{ status_badge(item.status) }}</td>
+            <td>{{ item.submissions }}/{{ item.target_submissions }}</td>
+            <td>{{ item.positions }}</td>
+            <td class="mono">{{ '%.6f'|format(item.train_loss) if item.train_loss is not none else '-' }}</td>
+            <td>{{ item.completed_at|dt if item.completed_at else '-' }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty-row">No rounds yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

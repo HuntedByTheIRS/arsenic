@@ -81,6 +81,11 @@ class Config:
     request_body_limit: int = 1_000_000
     result_body_limit: int = 6_000_000
     build_upload_limit: int = 64 * 1024 * 1024
+    nnue_upload_limit: int = 64 * 1024 * 1024
+    nnue_result_limit: int = 16 * 1024 * 1024
+    nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
+    nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
+    auto_approve_trainers: bool = False
     rate_limit_per_minute: int = 180
     registration_limit_per_hour: int = 12
     login_limit_per_minute: int = 20
@@ -98,6 +103,13 @@ class Config:
         if self.auto_build_targets:
             return tuple(validate_target(item) for item in self.auto_build_targets)
         return (host_target(),)
+
+    @property
+    def nnue_train_script(self) -> Path:
+        candidate = self.match_script.parent / "nnue" / "train.py"
+        if candidate.is_file():
+            return candidate.resolve()
+        return (SOURCE_ROOT / "tools" / "nnue" / "train.py").resolve()
 
 
 def _bool_env(value: str | None, default: bool) -> bool:
@@ -147,6 +159,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=env.get("TTEST_MATCH_SCRIPT", ""),
     )
     parser.add_argument(
+        "--nnue-publish-dir",
+        type=Path,
+        default=Path(
+            env.get("TTEST_NNUE_PUBLISH_DIR", "/mnt/storage/files/arsenic-nnue")
+        ),
+    )
+    parser.add_argument(
+        "--nnue-public-url",
+        default=env.get(
+            "TTEST_NNUE_PUBLIC_URL",
+            "https://files.spectoria.dev/arsenic-nnue",
+        ),
+    )
+    parser.add_argument(
         "--lease-seconds", type=int,
         default=int(env.get("TTEST_LEASE_SECONDS", "3600")),
     )
@@ -175,6 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-secure-cookies", action="store_true")
     parser.add_argument("--auto-approve-users", action="store_true")
     parser.add_argument("--auto-approve-workers", action="store_true")
+    parser.add_argument("--auto-approve-trainers", action="store_true")
     parser.add_argument("--no-build-thread", action="store_true")
     return parser
 
@@ -223,6 +250,12 @@ def config_from_env(argv: list[str] | None = None) -> Config:
             args.auto_approve_workers
             or _bool_env(env.get("TTEST_AUTO_APPROVE_WORKERS"), False)
         ),
+        auto_approve_trainers=(
+            args.auto_approve_trainers
+            or _bool_env(env.get("TTEST_AUTO_APPROVE_TRAINERS"), False)
+        ),
+        nnue_publish_dir=args.nnue_publish_dir,
+        nnue_public_url=args.nnue_public_url.rstrip("/"),
         secure_cookies=(
             not args.no_secure_cookies
             and _bool_env(env.get("TTEST_SECURE_COOKIES"), secure_default)

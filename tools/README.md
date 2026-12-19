@@ -281,6 +281,10 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 
 The input format, quantization constants, file layout, measured speeds, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
+## Remote training through Trioxide Test
+
+`ttest/` includes a distributed training coordinator and volunteer trainer. The server stores the dataset, hands out shard tasks to approved trainers, averages returned float weights weighted by positions, exports TROXNNUE v1, and publishes `arsenic.nnue`, versioned networks, `weights-vN.npz`, and `manifest.json` under `files.spectoria.dev/arsenic-nnue` by default. Volunteers run `ttest/nnue_worker.py` with `tools/nnue/train.py` downloaded alongside; the trainer uses GPU and CPU together when CUDA is available. See `ttest/README.md` for the page, admin controls, and worker commands.
+
 ## Smoke tests
 
 `tools/test_tools.py` runs standard-library tests for the opening generator,

@@ -18,6 +18,7 @@
     <nav class="site-nav" aria-label="Primary">
       <a href="{{ url_for('main.index') }}" class="{% if request.endpoint == 'main.index' %}active{% endif %}">Tests</a>
       <a href="{{ url_for('main.workers') }}" class="{% if request.endpoint == 'main.workers' %}active{% endif %}">Workers</a>
+      <a href="{{ url_for('nnue.page') }}" class="{% if request.endpoint and request.endpoint.startswith('nnue.') %}active{% endif %}">NNUE</a>
       <a href="{{ url_for('main.worker_guide') }}" class="{% if request.endpoint == 'main.worker_guide' %}active{% endif %}">Run a worker</a>
       {% if current_user %}
       <a href="{{ url_for('main.new_test') }}" class="{% if request.endpoint in ('main.new_test', 'main.new_test_submit') %}active{% endif %}">New test</a>

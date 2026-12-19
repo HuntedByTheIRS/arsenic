@@ -7,9 +7,11 @@ import hmac
 import importlib.util
 import json
 import re
+import struct
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ttest import nnue  # noqa: E402
 from ttest.app import create_app  # noqa: E402
 from ttest.builds import BuildManager  # noqa: E402
 from ttest.config import Config, host_target  # noqa: E402
@@ -109,6 +112,10 @@ class TTestCase(unittest.TestCase):
             request_body_limit=1_000_000,
             result_body_limit=6_000_000,
             build_upload_limit=1024 * 1024,
+            nnue_upload_limit=1024 * 1024,
+            nnue_result_limit=1024 * 1024,
+            nnue_publish_dir=self.data_dir / "published-nnue",
+            nnue_public_url="https://files.example/arsenic-nnue",
         )
         self.repo = FakeRepo()
         self.github = FakeGitHub()
@@ -155,7 +162,8 @@ class TTestCase(unittest.TestCase):
         return response
 
     def make_admin_client(self) -> Any:
-        self.make_user("admin", "adminpass123", "admin")
+        if self.db.user_by_username("admin") is None:
+            self.make_user("admin", "adminpass123", "admin")
         client = self.app.test_client()
         response = self.login(client, "admin", "adminpass123")
         self.assertEqual(response.status_code, 302)
@@ -825,6 +833,334 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(updated["status"], "disabled")
         response = self.client.post("/api/worker/heartbeat", headers=headers)
         self.assertEqual(response.status_code, 403)
+
+    def test_nnue_trainer_registration_and_approval(self) -> None:
+        response = self.client.post("/api/nnue/heartbeat")
+        self.assertEqual(response.status_code, 401)
+        user = self.make_user("trainer1")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_nnue_trainer1_key"
+        self.db.create_worker_token(user["id"], "nnue", token_hash(raw_key), 1.0)
+        response = self.client.post(
+            "/api/nnue/register",
+            json={
+                "name": "gpu-box",
+                "device": "cpu",
+                "gpu_name": "Test GPU",
+                "version": "2.0",
+                "key": raw_key,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        registered = response.get_json()
+        self.assertEqual(registered["status"], "pending")
+        trainer_id = registered["trainer_id"]
+        headers = {"Authorization": f"Bearer {registered['secret']}"}
+        response = self.client.post("/api/nnue/heartbeat", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["trainer_status"], "pending")
+        response = self.client.post("/api/nnue/claim", headers=headers)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json()["status"], "pending")
+        admin = self.make_admin_client()
+        response = admin.get("/admin/nnue")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"gpu-box", response.data)
+        response = self.post_form(admin, f"/admin/nnue/trainers/{trainer_id}/approve", {})
+        self.assertEqual(response.status_code, 302)
+        response = self.client.post("/api/nnue/heartbeat", headers=headers)
+        self.assertEqual(response.get_json()["trainer_status"], "approved")
+        response = self.client.post("/api/nnue/claim", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        claim = response.get_json()
+        self.assertIsNone(claim["task"])
+        self.assertEqual(claim["state_status"], "disabled")
+        response = self.post_form(admin, f"/admin/nnue/trainers/{trainer_id}/disable", {})
+        self.assertEqual(response.status_code, 302)
+        response = self.client.post("/api/nnue/heartbeat", headers=headers)
+        self.assertEqual(response.status_code, 403)
+
+    def test_nnue_round_aggregation_publish_and_controls(self) -> None:
+        admin = self.make_admin_client()
+        dataset = "\n".join(
+            [
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0.5",
+                "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2 | 1-0",
+                "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2 | 0-1",
+            ]
+        ) + "\n"
+        response = self.post_form(
+            admin,
+            "/admin/nnue/configure",
+            {
+                "hidden": "8",
+                "target_submissions": "2",
+                "learning_rate": "0.01",
+                "weight_decay": "0",
+                "batch_size": "2",
+                "epochs": "1",
+                "seed": "7",
+                "dataset": (BytesIO(dataset.encode("utf-8")), "positions.txt"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 302)
+        state = self.db.get_nnue_state()
+        self.assertEqual(state["status"], "running")
+        self.assertEqual(state["version"], 0)
+        self.assertEqual(state["hidden"], 8)
+        self.assertEqual(state["dataset_positions"], 4)
+        self.assertEqual(state["target_submissions"], 2)
+        round_id = state["round_id"]
+        self.assertIsNotNone(round_id)
+        round_row = self.db.get_nnue_round(int(round_id))
+        self.assertEqual(round_row["version"], 1)
+        self.assertEqual(round_row["base_version"], 0)
+        self.assertEqual(round_row["target_submissions"], 2)
+        tasks = self.db.list_nnue_tasks(round_id=int(round_id))
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual([task["positions"] for task in tasks], [2, 2])
+
+        trainer1 = self._make_nnue_trainer(admin, "nn1", "trainer-one")
+        trainer2 = self._make_nnue_trainer(admin, "nn2", "trainer-two")
+        response = self.client.post("/api/nnue/claim", headers=trainer1["headers"])
+        self.assertEqual(response.status_code, 200)
+        claim1 = response.get_json()
+        self.assertEqual(claim1["task"]["positions"], 2)
+        self.assertEqual(claim1["config"]["hidden"], 8)
+        self.assertEqual(claim1["weights"]["path"], "/api/nnue/weights/0")
+        self.assertEqual(claim1["dataset"]["path"], f"/api/nnue/tasks/{claim1['task']['id']}/data")
+        weights_response = self.client.get(
+            claim1["weights"]["path"], headers=trainer1["headers"]
+        )
+        self.assertEqual(weights_response.status_code, 200)
+        self.assertEqual(
+            hashlib.sha256(weights_response.data).hexdigest(),
+            claim1["weights"]["sha256"],
+        )
+        base_weights = nnue.load_weights_bytes(weights_response.data)
+        data_response = self.client.get(
+            claim1["dataset"]["path"], headers=trainer1["headers"]
+        )
+        self.assertEqual(data_response.status_code, 200)
+        self.assertEqual(data_response.headers["X-Positions"], "2")
+        self.assertEqual(len(data_response.data.decode().strip().splitlines()), 2)
+
+        changed1 = {key: value.copy() for key, value in base_weights.items()}
+        changed1["feature_bias"][0] += 1.0
+        result1 = self.client.post(
+            f"/api/nnue/tasks/{claim1['task']['id']}/result",
+            headers=trainer1["headers"],
+            json={
+                "positions": 2,
+                "train_loss": 0.25,
+                "seconds": 1.0,
+                "device": "cpu",
+                "gpu_name": "",
+                "weights_npz_b64": self._weights_b64(changed1),
+            },
+        )
+        self.assertEqual(result1.status_code, 200, result1.get_data(as_text=True))
+        body1 = result1.get_json()
+        self.assertTrue(body1["accepted"])
+        self.assertFalse(body1["round_completed"])
+        self.assertEqual(body1["version"], 0)
+
+        response = self.client.post("/api/nnue/claim", headers=trainer2["headers"])
+        self.assertEqual(response.status_code, 200)
+        claim2 = response.get_json()
+        self.assertIsNotNone(claim2["task"])
+        weights2 = self.client.get(
+            claim2["weights"]["path"], headers=trainer2["headers"]
+        )
+        self.assertEqual(weights2.status_code, 200)
+        changed2 = {
+            key: value.copy()
+            for key, value in nnue.load_weights_bytes(weights2.data).items()
+        }
+        changed2["feature_bias"][0] += 2.0
+        result2 = self.client.post(
+            f"/api/nnue/tasks/{claim2['task']['id']}/result",
+            headers=trainer2["headers"],
+            json={
+                "positions": 2,
+                "train_loss": 0.5,
+                "seconds": 2.0,
+                "device": "cpu",
+                "gpu_name": "",
+                "weights_npz_b64": self._weights_b64(changed2),
+            },
+        )
+        self.assertEqual(result2.status_code, 200, result2.get_data(as_text=True))
+        body2 = result2.get_json()
+        self.assertTrue(body2["accepted"])
+        self.assertTrue(body2["round_completed"])
+        self.assertEqual(body2["version"], 1)
+
+        state = self.db.get_nnue_state()
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["status"], "running")
+        completed = self.db.get_nnue_round(int(round_id))
+        self.assertEqual(completed["status"], "completed")
+        self.assertAlmostEqual(completed["train_loss"], 0.375)
+        self.assertAlmostEqual(completed["avg_seconds"], 1.5)
+        self.assertEqual(completed["submissions"], 2)
+        published = self.config.nnue_publish_dir
+        for name in ("arsenic.nnue", "arsenic-v1.nnue", "weights-v1.npz", "manifest.json"):
+            self.assertTrue((published / name).is_file(), name)
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(manifest["hidden"], 8)
+        self.assertEqual(manifest["submissions"], 2)
+        self.assertAlmostEqual(manifest["train_loss"], 0.375)
+        self.assertEqual(len(manifest["contributors"]), 2)
+        published_weights = nnue.load_weights(published / "weights-v1.npz")
+        self.assertAlmostEqual(float(published_weights["feature_bias"][0]), float(base_weights["feature_bias"][0] + 1.5), places=5)
+        blob = (published / "arsenic.nnue").read_bytes()
+        self.assertEqual(blob[:8], b"TROXNNUE")
+        version, inputs, hidden = struct.unpack("<III", blob[8:20])
+        self.assertEqual((version, inputs, hidden), (1, 768, 8))
+        self.assertEqual(struct.unpack("<I", blob[-4:])[0], nnue.fnv1a32(blob[:-4]))
+        self.assertEqual(manifest["sha256"]["nnue"], hashlib.sha256(blob).hexdigest())
+
+        response = self.client.post(
+            f"/api/nnue/tasks/{claim1['task']['id']}/result",
+            headers=trainer1["headers"],
+            json={"positions": 2, "train_loss": 0.1, "seconds": 1.0, "weights_npz_b64": "x"},
+        )
+        self.assertEqual(response.status_code, 409)
+
+        response = self.client.get("/nnue")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"https://files.example/arsenic-nnue/arsenic.nnue", response.data)
+        response = self.client.get("/nnue/manifest.json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["version"], 1)
+        response = self.client.get("/nnue/weights/arsenic.nnue")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, blob)
+        response = self.client.get("/worker/nnue_worker.py")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Trioxide Test NNUE trainer worker", response.data)
+        response = self.client.get("/worker/nnue_train.py")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"train_distributed", response.data)
+
+        # A completed round starts the next round automatically.
+        state = self.db.get_nnue_state()
+        next_round = self.db.get_nnue_round(int(state["round_id"]))
+        self.assertEqual(next_round["version"], 2)
+        self.assertEqual(next_round["base_version"], 1)
+        self.assertEqual(next_round["status"], "collecting")
+        response = self.client.post("/api/nnue/claim", headers=trainer1["headers"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["task"]["base_version"], 1)
+
+        response = self.post_form(admin, "/admin/nnue/pause", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.get_nnue_state()["status"], "paused")
+        response = self.post_form(admin, "/admin/nnue/resume", {})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.get_nnue_state()["status"], "running")
+        self.assertEqual(self.db.get_nnue_state()["round_id"], state["round_id"])
+
+        bad_dataset = "not a FEN | 1-0\n"
+        response = self.post_form(
+            admin,
+            "/admin/nnue/configure",
+            {
+                "hidden": "8",
+                "target_submissions": "2",
+                "dataset": (BytesIO(bad_dataset.encode()), "bad.txt"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.db.get_nnue_state()["version"], 1)
+
+        # Wrong hidden size is rejected.
+        claim = self.client.post("/api/nnue/claim", headers=trainer2["headers"]).get_json()
+        bad_weights = nnue.init_weights(4, 1)
+        response = self.client.post(
+            f"/api/nnue/tasks/{claim['task']['id']}/result",
+            headers=trainer2["headers"],
+            json={
+                "positions": 2,
+                "train_loss": 0.2,
+                "seconds": 1.0,
+                "weights_npz_b64": self._weights_b64(bad_weights),
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+        account_client = self.app.test_client()
+        self.login(account_client, "nn1", "password123")
+        account_page = account_client.get("/account")
+        self.assertIn(b"trainer-one", account_page.data)
+
+    def _make_nnue_trainer(
+        self, admin: Any, username: str, name: str
+    ) -> dict[str, Any]:
+        user = self.make_user(username)
+        from ttest.auth import token_hash
+
+        raw_key = f"ttw_{username}_key"
+        self.db.create_worker_token(user["id"], "nnue", token_hash(raw_key), 1.0)
+        response = self.client.post(
+            "/api/nnue/register",
+            json={
+                "name": name,
+                "device": "cpu",
+                "gpu_name": "",
+                "version": "2.0",
+                "key": raw_key,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        data = response.get_json()
+        response = self.post_form(
+            admin, f"/admin/nnue/trainers/{data['trainer_id']}/approve", {}
+        )
+        self.assertEqual(response.status_code, 302)
+        return {
+            "trainer_id": data["trainer_id"],
+            "secret": data["secret"],
+            "headers": {"Authorization": f"Bearer {data['secret']}"},
+        }
+
+    def _weights_b64(self, weights: dict[str, Any]) -> str:
+        import base64
+
+        path = self.data_dir / "helper-weights.npz"
+        nnue.save_weights(path, weights)
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        path.unlink(missing_ok=True)
+        return encoded
+
+    def test_nnue_quantize_helpers_and_dataset_validation(self) -> None:
+        weights = nnue.init_weights(6, 42)
+        self.assertEqual(weights["feature_weights"].shape, (768, 6))
+        blob, saturation = nnue.serialize_nnue(weights)
+        self.assertEqual(blob[:8], b"TROXNNUE")
+        self.assertEqual(struct.unpack("<III", blob[8:20]), (1, 768, 6))
+        self.assertEqual(struct.unpack("<I", blob[-4:])[0], nnue.fnv1a32(blob[:-4]))
+        self.assertEqual(set(saturation), set(nnue.WEIGHT_KEYS))
+        averaged = nnue.average_weights([(weights, 1.0), (weights, 3.0)])
+        for key in nnue.WEIGHT_KEYS:
+            self.assertTrue((averaged[key] == weights[key]).all())
+        with self.assertRaises(nnue.NnueError):
+            nnue.validate_dataset_line("bad line")
+        with self.assertRaises(nnue.NnueError):
+            nnue.clean_dataset("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 9-9")
+        self.assertEqual(
+            len(nnue.clean_dataset("# comment\n\n" + "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0.5\n")),
+            1,
+        )
+        bad = nnue.init_weights(4, 1)
+        with self.assertRaises(nnue.NnueError):
+            nnue.load_weights_bytes(b"not an npz")
 
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")

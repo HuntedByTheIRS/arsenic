@@ -129,6 +129,32 @@
 </section>
 
 <section class="panel">
+  <div class="panel-head">
+    <h2>NNUE trainers</h2>
+    <span class="muted small">{{ trainers|length }} trainer{{ '' if trainers|length == 1 else 's' }} · <a href="{{ url_for('nnue.page') }}">training page</a></span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Device</th><th>Status</th><th>Tasks</th><th>Positions</th><th>Last seen</th></tr></thead>
+      <tbody>
+        {% for trainer in trainers %}
+        <tr>
+          <td><strong>{{ trainer.name }}</strong></td>
+          <td class="mono">{{ trainer.device }}{% if trainer.gpu_name %} · {{ trainer.gpu_name }}{% endif %}</td>
+          <td>{{ status_badge(trainer.status) }}</td>
+          <td>{{ trainer.tasks_done }}</td>
+          <td>{{ trainer.positions_done }}</td>
+          <td>{{ trainer.last_seen|age }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-row">No NNUE trainers yet. Run <code>nnue_worker.py</code> with a worker key to join training.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
   <div class="panel-head"><h2>Your tests</h2></div>
   {{ test_table(tests, show_owner=false, empty_text='No tests created yet.') }}
 </section>

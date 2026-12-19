@@ -25,11 +25,13 @@ def account():
     new_token_label = session.pop("new_worker_token_label", "")
     tokens = svc.db.list_worker_tokens(int(g.user["id"]))
     workers = svc.db.user_workers(int(g.user["id"]))
+    trainers = svc.db.user_nnue_trainers(int(g.user["id"]))
     tests = svc.list_tests_view(limit=30, user_id=int(g.user["id"]))
     return render_template(
         "account.html",
         tokens=tokens,
         workers=workers,
+        trainers=trainers,
         tests=tests,
         new_token=new_token,
         new_token_label=new_token_label,

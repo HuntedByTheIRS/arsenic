@@ -481,6 +481,241 @@ def train_hybrid(
     return training_seconds
 
 
+WEIGHT_KEYS = (
+    "feature_weights",
+    "feature_bias",
+    "output_weights",
+    "output_bias",
+)
+
+
+def load_weights_npz(path: Path) -> dict[str, np.ndarray]:
+    with np.load(path, allow_pickle=False) as data:
+        arrays = {key: data[key] for key in data.files}
+    return normalize_weights(arrays)
+
+
+def normalize_weights(arrays: dict) -> dict[str, np.ndarray]:
+    for key in WEIGHT_KEYS:
+        if key not in arrays:
+            raise ValueError(f"weights are missing {key}")
+    feature_weights = np.asarray(arrays["feature_weights"], dtype=np.float32)
+    if feature_weights.ndim != 2 or feature_weights.shape[0] != INPUTS:
+        raise ValueError("feature_weights must have shape [768, hidden]")
+    hidden = int(feature_weights.shape[1])
+    if not 1 <= hidden <= MAX_HIDDEN:
+        raise ValueError(f"hidden must be between 1 and {MAX_HIDDEN}")
+    feature_bias = np.asarray(arrays["feature_bias"], dtype=np.float32).reshape(-1)
+    output_weights = np.asarray(arrays["output_weights"], dtype=np.float32).reshape(-1)
+    output_bias = np.asarray(arrays["output_bias"], dtype=np.float32).reshape(-1)
+    if feature_bias.shape != (hidden,) or output_weights.shape != (hidden,):
+        raise ValueError("bias or output weight shape does not match hidden")
+    if output_bias.shape != (1,):
+        raise ValueError("output_bias must have shape [1]")
+    return {
+        "feature_weights": feature_weights,
+        "feature_bias": feature_bias,
+        "output_weights": output_weights,
+        "output_bias": output_bias,
+    }
+
+
+def model_from_weights(weights: dict[str, np.ndarray]) -> NnueNet:
+    normalized = normalize_weights(weights)
+    hidden = int(normalized["feature_weights"].shape[1])
+    model = NnueNet(hidden)
+    model.load_state_dict(
+        {
+            "features.weight": torch.from_numpy(normalized["feature_weights"].copy()),
+            "feature_bias": torch.from_numpy(normalized["feature_bias"].copy()),
+            "output.weight": torch.from_numpy(
+                normalized["output_weights"].reshape(1, hidden).copy()
+            ),
+            "output.bias": torch.from_numpy(normalized["output_bias"].copy()),
+        }
+    )
+    return model
+
+
+def weights_from_model(model: NnueNet) -> dict[str, np.ndarray]:
+    return {
+        "feature_weights": model.features.weight.detach().cpu().numpy().astype(np.float32),
+        "feature_bias": model.feature_bias.detach().cpu().numpy().astype(np.float32),
+        "output_weights": model.output.weight.detach().cpu().numpy().reshape(-1).astype(np.float32),
+        "output_bias": model.output.bias.detach().cpu().numpy().astype(np.float32),
+    }
+
+
+def train_distributed(
+    model: NnueNet,
+    features: np.ndarray,
+    targets: np.ndarray,
+    *,
+    epochs: int,
+    batch_size: int,
+    lr: float,
+    weight_decay: float,
+    seed: int,
+    device: str = "auto",
+    cpu_fraction: float = 0.0,
+    threads: int = 0,
+    cancel_event: object | None = None,
+) -> dict:
+    """Train a model on a local shard and return metrics.
+
+    Uses the GPU with a CPU prefetch thread when CUDA is available and
+    cpu_fraction is zero. With a positive cpu_fraction, GPU and CPU model
+    copies train separate batch shards concurrently and sum gradients on the
+    CPU master. CPU-only machines train on the CPU.
+    """
+    if not 0.0 <= cpu_fraction < 1.0:
+        raise ValueError("cpu_fraction must be in [0, 1)")
+    if threads > 0:
+        torch.set_num_threads(threads)
+    else:
+        torch.set_num_threads(min(4, os.cpu_count() or 1))
+    if device == "cpu":
+        use_cuda = False
+    elif device == "cuda":
+        use_cuda = torch.cuda.is_available()
+        if not use_cuda:
+            raise ValueError("CUDA was requested but is not available")
+    elif device == "auto":
+        use_cuda = torch.cuda.is_available()
+    else:
+        raise ValueError("device must be auto, cuda, or cpu")
+    torch.manual_seed(int(seed) & 0xFFFFFFFF)
+    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
+    position_ids = np.arange(len(targets), dtype=np.int64)
+
+    def cancelled() -> bool:
+        return cancel_event is not None and bool(cancel_event.is_set())  # type: ignore[attr-defined]
+
+    started = time.perf_counter()
+    seen = 0
+    loss_sum = 0.0
+    if use_cuda and 0.0 < cpu_fraction < 1.0:
+        gpu_device = torch.device("cuda")
+        master = model
+        gpu_model = copy.deepcopy(master).to(gpu_device)
+        optimizer = torch.optim.Adam(
+            master.parameters(), lr=lr, weight_decay=weight_decay
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            for _epoch in range(epochs):
+                master.train()
+                gpu_model.train()
+                order = rng.permutation(position_ids)
+                for start in range(0, len(order), batch_size):
+                    if cancelled():
+                        raise InterruptedError("training cancelled")
+                    batch = order[start : start + batch_size]
+                    if len(batch) < 2:
+                        continue
+                    total = len(batch)
+                    cpu_ids, gpu_ids = split_batch(batch, cpu_fraction)
+                    gpu_model.load_state_dict(master.state_dict())
+                    optimizer.zero_grad(set_to_none=True)
+                    gpu_model.zero_grad(set_to_none=True)
+
+                    def run_cpu_shard() -> float:
+                        indices_cpu, offsets_cpu, y_cpu = make_batch(
+                            features, targets, cpu_ids, torch.device("cpu")
+                        )
+                        prediction = master(indices_cpu, offsets_cpu)
+                        loss = loss_fn(prediction, y_cpu) * (len(cpu_ids) / total)
+                        loss.backward()
+                        return float(loss.item())
+
+                    future = executor.submit(run_cpu_shard)
+                    indices_gpu, offsets_gpu, y_gpu = make_batch(
+                        features, targets, gpu_ids, gpu_device
+                    )
+                    prediction_gpu = gpu_model(indices_gpu, offsets_gpu)
+                    loss_gpu = loss_fn(prediction_gpu, y_gpu) * (len(gpu_ids) / total)
+                    loss_gpu.backward()
+                    gpu_loss_value = float(loss_gpu.item())
+                    cpu_loss_value = future.result()
+                    for master_parameter, gpu_parameter in zip(
+                        master.parameters(), gpu_model.parameters()
+                    ):
+                        gpu_grad = gpu_parameter.grad
+                        if gpu_grad is None:
+                            continue
+                        gpu_grad_cpu = gpu_grad.detach().to("cpu", copy=True)
+                        if master_parameter.grad is None:
+                            master_parameter.grad = gpu_grad_cpu
+                        else:
+                            master_parameter.grad.add_(gpu_grad_cpu)
+                    optimizer.step()
+                    loss_sum += (cpu_loss_value + gpu_loss_value) * total
+                    seen += total
+        train_device = "cuda+cpu"
+        gpu_name = torch.cuda.get_device_name(0)
+    else:
+        train_device_obj = torch.device("cuda") if use_cuda else torch.device("cpu")
+        model.to(train_device_obj)
+        optimizer = torch.optim.Adam(
+            model.parameters(), lr=lr, weight_decay=weight_decay
+        )
+        for _epoch in range(epochs):
+            order = rng.permutation(position_ids)
+            batches = [
+                order[start : start + batch_size]
+                for start in range(0, len(order), batch_size)
+            ]
+            if use_cuda and batches:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    def prepare(batch_ids: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                        return make_batch(
+                            features, targets, batch_ids, torch.device("cpu")
+                        )
+
+                    future = executor.submit(prepare, batches[0])
+                    for index, batch in enumerate(batches):
+                        if cancelled():
+                            raise InterruptedError("training cancelled")
+                        cpu_indices, cpu_offsets, cpu_y = future.result()
+                        if index + 1 < len(batches):
+                            future = executor.submit(prepare, batches[index + 1])
+                        indices = cpu_indices.to(train_device_obj, non_blocking=True)
+                        offsets = cpu_offsets.to(train_device_obj, non_blocking=True)
+                        y = cpu_y.to(train_device_obj, non_blocking=True)
+                        optimizer.zero_grad(set_to_none=True)
+                        prediction = model(indices, offsets)
+                        loss = loss_fn(prediction, y)
+                        loss.backward()
+                        optimizer.step()
+                        loss_sum += float(loss.item()) * len(batch)
+                        seen += len(batch)
+            else:
+                for batch in batches:
+                    if cancelled():
+                        raise InterruptedError("training cancelled")
+                    indices, offsets, y = make_batch(
+                        features, targets, batch, train_device_obj
+                    )
+                    optimizer.zero_grad(set_to_none=True)
+                    prediction = model(indices, offsets)
+                    loss = loss_fn(prediction, y)
+                    loss.backward()
+                    optimizer.step()
+                    loss_sum += float(loss.item()) * len(batch)
+                    seen += len(batch)
+        train_device = "cuda" if use_cuda else "cpu"
+        gpu_name = torch.cuda.get_device_name(0) if use_cuda else ""
+    model.to(torch.device("cpu"))
+    seconds = max(time.perf_counter() - started, 1e-9)
+    return {
+        "train_loss": loss_sum / max(seen, 1),
+        "positions": seen,
+        "seconds": seconds,
+        "device": train_device,
+        "gpu_name": gpu_name,
+        "positions_per_s": seen / seconds,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)

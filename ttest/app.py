@@ -79,7 +79,12 @@ def create_app(config: Config | None = None, service: TTestService | None = None
         static_folder="static",
         static_url_path="/static",
     )
-    max_upload = max(config.build_upload_limit, config.result_body_limit)
+    max_upload = max(
+        config.build_upload_limit,
+        config.result_body_limit,
+        config.nnue_upload_limit,
+        config.nnue_result_limit,
+    )
     app.config.update(
         SECRET_KEY=config.secret_key,
         SESSION_COOKIE_HTTPONLY=True,
@@ -136,6 +141,13 @@ def create_app(config: Config | None = None, service: TTestService | None = None
             return jsonify({"error": message}), 403
         return render_template("error.html", code=403, message=message), 403
 
+    @app.errorhandler(401)
+    def unauthorized(error: Any) -> Any:
+        message = getattr(error, "description", "Authentication required")
+        if request.path.startswith("/api/"):
+            return jsonify({"error": message}), 401
+        return render_template("error.html", code=401, message=message), 401
+
     @app.errorhandler(404)
     def not_found(error: Any) -> Any:
         if request.path.startswith("/api/"):
@@ -153,6 +165,7 @@ def create_app(config: Config | None = None, service: TTestService | None = None
     from .routes.api import api_bp, github_bp, worker_bp
     from .routes.auth import bp as auth_bp
     from .routes.main import bp as main_bp
+    from .routes.nnue import bp as nnue_bp, nnue_api_bp
 
     app.register_blueprint(main_bp)
     app.register_blueprint(auth_bp)
@@ -160,5 +173,7 @@ def create_app(config: Config | None = None, service: TTestService | None = None
     app.register_blueprint(admin_bp)
     app.register_blueprint(api_bp)
     app.register_blueprint(worker_bp)
+    app.register_blueprint(nnue_bp)
+    app.register_blueprint(nnue_api_bp)
     app.register_blueprint(github_bp)
     return app

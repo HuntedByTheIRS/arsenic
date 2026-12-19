@@ -30,6 +30,10 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(schema)
+            self.conn.execute(
+                "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
+                "VALUES (1, 0, 0)"
+            )
             self.conn.commit()
 
     def close(self) -> None:
@@ -877,6 +881,408 @@ class Database:
                 (chunk_id, test_id),
             ).fetchone()
             return self._dict(row)
+
+    # ------------------------------------------------------------------
+    # NNUE training
+    # ------------------------------------------------------------------
+    def create_nnue_trainer(
+        self, user_id: int, name: str, secret_hash: str, device: str,
+        gpu_name: str, version: str, ip: str, status: str, now: float,
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO nnue_trainers(user_id, name, secret_hash, device, "
+                "gpu_name, version, ip, created_at, last_seen, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    user_id, name, secret_hash, device[:64], gpu_name[:128],
+                    version[:32], ip, now, now, status,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def nnue_trainer_by_secret_hash(self, secret_hash: str) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT t.*, u.username AS owner, u.status AS owner_status "
+                "FROM nnue_trainers t JOIN users u ON u.id = t.user_id "
+                "WHERE t.secret_hash = ?",
+                (secret_hash,),
+            ).fetchone()
+            return self._dict(row)
+
+    def nnue_trainer_by_id(self, trainer_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT t.*, u.username AS owner, u.status AS owner_status "
+                "FROM nnue_trainers t JOIN users u ON u.id = t.user_id "
+                "WHERE t.id = ?",
+                (trainer_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def touch_nnue_trainer(
+        self, trainer_id: int, now: float, ip: str | None = None
+    ) -> None:
+        with self.lock, self.conn:
+            if ip is not None:
+                self.conn.execute(
+                    "UPDATE nnue_trainers SET last_seen = ?, ip = ? WHERE id = ?",
+                    (now, ip, trainer_id),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE nnue_trainers SET last_seen = ? WHERE id = ?",
+                    (now, trainer_id),
+                )
+
+    def set_nnue_trainer_status(self, trainer_id: int, status: str) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE nnue_trainers SET status = ? WHERE id = ?",
+                (status, trainer_id),
+            )
+
+    def list_nnue_trainers(self) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT t.id, t.user_id, t.name, t.device, t.gpu_name, t.version, "
+                "t.created_at, t.last_seen, t.status, t.tasks_done, t.positions_done, "
+                "t.last_error, u.username AS owner, u.status AS owner_status "
+                "FROM nnue_trainers t JOIN users u ON u.id = t.user_id "
+                "ORDER BY (t.status = 'pending') DESC, t.last_seen DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def user_nnue_trainers(self, user_id: int) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, name, device, gpu_name, version, created_at, last_seen, "
+                "status, tasks_done, positions_done, last_error "
+                "FROM nnue_trainers WHERE user_id = ? ORDER BY id DESC",
+                (user_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def nnue_trainer_counts(self) -> dict[str, int]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT status, COUNT(*) AS n FROM nnue_trainers GROUP BY status"
+            ).fetchall()
+            result = {"pending": 0, "approved": 0, "disabled": 0}
+            for row in rows:
+                result[row["status"]] = int(row["n"])
+            return result
+
+    def get_nnue_state(self) -> dict[str, Any]:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                with self.conn:
+                    self.conn.execute(
+                        "INSERT INTO nnue_state(id, created_at, updated_at) "
+                        "VALUES (1, 0, 0)"
+                    )
+                row = self.conn.execute(
+                    "SELECT * FROM nnue_state WHERE id = 1"
+                ).fetchone()
+            assert row is not None
+            return dict(row)
+
+    def update_nnue_state(
+        self, fields: dict[str, Any], now: float | None = None
+    ) -> dict[str, Any]:
+        allowed = {
+            "status", "hidden", "version", "round_id", "dataset_path",
+            "dataset_positions", "target_submissions", "learning_rate",
+            "weight_decay", "batch_size", "epochs", "seed", "weights_path",
+            "weights_sha256", "nnue_path", "manifest_path", "published_url",
+            "last_error",
+        }
+        updates = []
+        args: list[Any] = []
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue state field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        if now is not None:
+            updates.append("updated_at = ?")
+            args.append(now)
+        if updates:
+            with self.lock, self.conn:
+                self.conn.execute(
+                    f"UPDATE nnue_state SET {', '.join(updates)} WHERE id = 1",
+                    args,
+                )
+        return self.get_nnue_state()
+
+    def create_nnue_round(
+        self, version: int, base_version: int, target_submissions: int,
+        dataset_positions: int, now: float,
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO nnue_rounds(version, base_version, status, "
+                "target_submissions, dataset_positions, created_at) "
+                "VALUES (?, ?, 'collecting', ?, ?, ?)",
+                (version, base_version, target_submissions, dataset_positions, now),
+            )
+            return int(cursor.lastrowid)
+
+    def get_nnue_round(self, round_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_rounds WHERE id = ?", (round_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_nnue_rounds(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_rounds ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_nnue_round(
+        self, round_id: int, fields: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "status", "submissions", "positions", "train_loss", "avg_seconds",
+            "weights_path", "nnue_sha256", "weights_sha256", "metadata_json",
+            "completed_at",
+        }
+        updates = []
+        args: list[Any] = []
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue round field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        if updates:
+            with self.lock, self.conn:
+                args.append(round_id)
+                self.conn.execute(
+                    f"UPDATE nnue_rounds SET {', '.join(updates)} WHERE id = ?",
+                    args,
+                )
+        return self.get_nnue_round(round_id)
+
+    def cancel_nnue_rounds(self, now: float) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE nnue_rounds SET status = 'cancelled', completed_at = ? "
+                "WHERE status IN ('collecting', 'settling')",
+                (now,),
+            )
+            self.conn.execute(
+                "UPDATE nnue_tasks SET status = 'cancelled', lease_expires = NULL "
+                "WHERE status IN ('available', 'leased')"
+            )
+
+    def create_nnue_tasks(
+        self, round_id: int, version: int,
+        shards: list[tuple[int, int]], now: float,
+    ) -> list[int]:
+        ids: list[int] = []
+        with self.lock, self.conn:
+            for start, end in shards:
+                cursor = self.conn.execute(
+                    "INSERT INTO nnue_tasks(round_id, version, start_line, end_line, "
+                    "positions, status, created_at) VALUES (?, ?, ?, ?, ?, 'available', ?)",
+                    (round_id, version, start, end, end - start, now),
+                )
+                ids.append(int(cursor.lastrowid))
+        return ids
+
+    def nnue_task_by_id(self, task_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT t.*, r.version AS round_version, r.base_version, "
+                "r.status AS round_status, r.dataset_positions "
+                "FROM nnue_tasks t JOIN nnue_rounds r ON r.id = t.round_id "
+                "WHERE t.id = ?",
+                (task_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def list_nnue_tasks(
+        self, round_id: int | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        with self.lock:
+            if round_id is None:
+                rows = self.conn.execute(
+                    "SELECT t.*, tr.name AS trainer_name, u.username AS owner, "
+                    "r.version AS round_version, r.status AS round_status "
+                    "FROM nnue_tasks t JOIN nnue_rounds r ON r.id = t.round_id "
+                    "LEFT JOIN nnue_trainers tr ON tr.id = t.trainer_id "
+                    "LEFT JOIN users u ON u.id = tr.user_id "
+                    "ORDER BY t.id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT t.*, tr.name AS trainer_name, u.username AS owner, "
+                    "r.version AS round_version, r.status AS round_status "
+                    "FROM nnue_tasks t JOIN nnue_rounds r ON r.id = t.round_id "
+                    "LEFT JOIN nnue_trainers tr ON tr.id = t.trainer_id "
+                    "LEFT JOIN users u ON u.id = tr.user_id "
+                    "WHERE t.round_id = ? ORDER BY t.id",
+                    (round_id,),
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+    def claim_nnue_task(
+        self, trainer_id: int, lease_seconds: int, now: float
+    ) -> dict[str, Any] | None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE nnue_tasks SET status = 'available', trainer_id = NULL, "
+                "lease_expires = NULL, attempts = attempts + 1, "
+                "error = 'lease expired' "
+                "WHERE status = 'leased' AND lease_expires IS NOT NULL "
+                "AND lease_expires < ?",
+                (now,),
+            )
+            row = self.conn.execute(
+                "SELECT t.id FROM nnue_tasks t JOIN nnue_rounds r ON r.id = t.round_id "
+                "WHERE t.status = 'available' AND r.status = 'collecting' "
+                "ORDER BY t.id LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            task_id = int(row["id"])
+            self.conn.execute(
+                "UPDATE nnue_tasks SET status = 'leased', trainer_id = ?, "
+                "lease_expires = ?, started_at = COALESCE(started_at, ?), "
+                "attempts = attempts + 1, error = '' WHERE id = ?",
+                (trainer_id, now + lease_seconds, now, task_id),
+            )
+        return self.nnue_task_by_id(task_id)
+
+    def heartbeat_nnue_task(
+        self, task_id: int, trainer_id: int, lease_seconds: int, now: float
+    ) -> dict[str, Any]:
+        with self.lock:
+            task = self.nnue_task_by_id(task_id)
+            if task is None:
+                return {"ok": False, "http": 404, "error": "task not found"}
+            if task["trainer_id"] != trainer_id:
+                return {"ok": False, "http": 409, "error": "task belongs to another trainer"}
+            if task["status"] == "done":
+                return {"ok": True, "cancel": True, "reason": "task already done"}
+            if task["status"] == "cancelled" or task["round_status"] != "collecting":
+                return {"ok": True, "cancel": True, "reason": "training round closed"}
+            if task["status"] != "leased":
+                return {"ok": False, "http": 409, "error": "task is not leased"}
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE nnue_tasks SET lease_expires = ? WHERE id = ?",
+                    (now + lease_seconds, task_id),
+                )
+            return {"ok": True, "cancel": False}
+
+    def fail_nnue_task(
+        self, task_id: int, trainer_id: int, error: str, now: float
+    ) -> dict[str, Any]:
+        with self.lock, self.conn:
+            task = self.nnue_task_by_id(task_id)
+            if task is None:
+                return {"ok": False, "http": 404, "error": "task not found"}
+            if task["trainer_id"] != trainer_id:
+                return {"ok": False, "http": 409, "error": "task belongs to another trainer"}
+            if task["status"] != "leased":
+                return {"ok": True, "accepted": False, "reason": task["status"]}
+            self.conn.execute(
+                "UPDATE nnue_tasks SET status = 'available', trainer_id = NULL, "
+                "lease_expires = NULL, error = ? WHERE id = ?",
+                (error[:1000], task_id),
+            )
+            self.conn.execute(
+                "UPDATE nnue_trainers SET last_error = ? WHERE id = ?",
+                (error[:1000], trainer_id),
+            )
+            return {"ok": True, "accepted": True}
+
+    def complete_nnue_task(
+        self, task_id: int, trainer_id: int, positions: int,
+        train_loss: float, seconds: float, device: str, gpu_name: str,
+        weights_path: str, now: float,
+    ) -> dict[str, Any]:
+        with self.lock, self.conn:
+            task = self.nnue_task_by_id(task_id)
+            if task is None:
+                return {"ok": False, "http": 404, "error": "task not found"}
+            if task["status"] == "cancelled":
+                return {"ok": True, "accepted": False, "reason": "cancelled"}
+            if task["status"] == "done":
+                return {"ok": False, "http": 409, "error": "task already finished"}
+            if task["status"] != "leased" or task["trainer_id"] != trainer_id:
+                return {"ok": False, "http": 409, "error": "task is not leased to this trainer"}
+            round_row = self.get_nnue_round(int(task["round_id"]))
+            if round_row is None:
+                return {"ok": False, "http": 404, "error": "round not found"}
+            if round_row["status"] != "collecting":
+                return {"ok": True, "accepted": False, "reason": "round closed"}
+            self.conn.execute(
+                "UPDATE nnue_tasks SET status = 'done', finished_at = ?, "
+                "lease_expires = NULL, error = '' WHERE id = ?",
+                (now, task_id),
+            )
+            self.conn.execute(
+                "INSERT INTO nnue_submissions(task_id, round_id, trainer_id, version, "
+                "positions, train_loss, seconds, device, gpu_name, weights_path, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id, task["round_id"], trainer_id, task["version"],
+                    positions, train_loss, seconds, device[:32], gpu_name[:128],
+                    weights_path, now,
+                ),
+            )
+            self.conn.execute(
+                "UPDATE nnue_trainers SET tasks_done = tasks_done + 1, "
+                "positions_done = positions_done + ?, last_error = '' WHERE id = ?",
+                (positions, trainer_id),
+            )
+            self.conn.execute(
+                "UPDATE nnue_rounds SET submissions = submissions + 1, "
+                "positions = positions + ? WHERE id = ?",
+                (positions, task["round_id"]),
+            )
+            updated = self.get_nnue_round(int(task["round_id"]))
+            assert updated is not None
+            ready_to_finalize = False
+            if (
+                updated["status"] == "collecting"
+                and int(updated["submissions"]) >= int(updated["target_submissions"])
+            ):
+                cursor = self.conn.execute(
+                    "UPDATE nnue_rounds SET status = 'settling' "
+                    "WHERE id = ? AND status = 'collecting'",
+                    (task["round_id"],),
+                )
+                ready_to_finalize = cursor.rowcount > 0
+            return {
+                "ok": True,
+                "accepted": True,
+                "task_id": task_id,
+                "round": self.get_nnue_round(int(task["round_id"])),
+                "ready_to_finalize": ready_to_finalize,
+            }
+
+    def nnue_round_submissions(self, round_id: int) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT s.*, t.name AS trainer_name, u.username AS owner "
+                "FROM nnue_submissions s "
+                "JOIN nnue_trainers t ON t.id = s.trainer_id "
+                "JOIN users u ON u.id = t.user_id "
+                "WHERE s.round_id = ? ORDER BY s.id",
+                (round_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def counts(self) -> dict[str, int]:
         with self.lock:

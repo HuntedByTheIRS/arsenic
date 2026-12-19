@@ -35,3 +35,7 @@ setoption name EvalFile value build/nnue/arsenic.nnue
 ```
 
 Setting `EvalFile` to `<empty>` returns Arsenic to its handcrafted evaluation.
+
+## Distributed training
+
+`ttest/` can coordinate training across volunteers using `ttest/nnue_worker.py` and the functions added to this script. The server stores the dataset, assigns shards to approved trainers, averages returned float weights weighted by positions, exports TROXNNUE v1, and publishes `arsenic.nnue`, versioned networks, `weights-vN.npz`, and `manifest.json` under `files.spectoria.dev/arsenic-nnue` by default. See `ttest/README.md` for the page, admin controls, and worker commands.

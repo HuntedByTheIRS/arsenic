@@ -125,3 +125,99 @@ CREATE INDEX IF NOT EXISTS idx_builds_commit_target ON builds(commit_sha, target
 CREATE INDEX IF NOT EXISTS idx_workers_user ON workers(user_id);
 CREATE INDEX IF NOT EXISTS idx_worker_tokens_user ON worker_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+
+CREATE TABLE IF NOT EXISTS nnue_trainers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  secret_hash TEXT NOT NULL UNIQUE,
+  device TEXT NOT NULL DEFAULT 'auto',
+  gpu_name TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  last_seen REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  tasks_done INTEGER NOT NULL DEFAULT 0,
+  positions_done INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS nnue_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  status TEXT NOT NULL DEFAULT 'disabled',
+  hidden INTEGER NOT NULL DEFAULT 256,
+  version INTEGER NOT NULL DEFAULT 0,
+  round_id INTEGER,
+  dataset_path TEXT NOT NULL DEFAULT '',
+  dataset_positions INTEGER NOT NULL DEFAULT 0,
+  target_submissions INTEGER NOT NULL DEFAULT 2,
+  learning_rate REAL NOT NULL DEFAULT 0.001,
+  weight_decay REAL NOT NULL DEFAULT 0.0001,
+  batch_size INTEGER NOT NULL DEFAULT 1024,
+  epochs INTEGER NOT NULL DEFAULT 1,
+  seed INTEGER NOT NULL DEFAULT 20261219,
+  weights_path TEXT NOT NULL DEFAULT '',
+  weights_sha256 TEXT NOT NULL DEFAULT '',
+  nnue_path TEXT NOT NULL DEFAULT '',
+  manifest_path TEXT NOT NULL DEFAULT '',
+  published_url TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nnue_rounds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  version INTEGER NOT NULL,
+  base_version INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'collecting',
+  target_submissions INTEGER NOT NULL,
+  submissions INTEGER NOT NULL DEFAULT 0,
+  positions INTEGER NOT NULL DEFAULT 0,
+  dataset_positions INTEGER NOT NULL DEFAULT 0,
+  train_loss REAL,
+  avg_seconds REAL,
+  weights_path TEXT NOT NULL DEFAULT '',
+  nnue_sha256 TEXT NOT NULL DEFAULT '',
+  weights_sha256 TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at REAL NOT NULL,
+  completed_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS nnue_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  round_id INTEGER NOT NULL REFERENCES nnue_rounds(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  positions INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'available',
+  trainer_id INTEGER,
+  lease_expires REAL,
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS nnue_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES nnue_tasks(id) ON DELETE CASCADE,
+  round_id INTEGER NOT NULL REFERENCES nnue_rounds(id) ON DELETE CASCADE,
+  trainer_id INTEGER NOT NULL REFERENCES nnue_trainers(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  positions INTEGER NOT NULL,
+  train_loss REAL NOT NULL,
+  seconds REAL NOT NULL,
+  device TEXT NOT NULL,
+  gpu_name TEXT NOT NULL DEFAULT '',
+  weights_path TEXT NOT NULL,
+  created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_nnue_trainers_user ON nnue_trainers(user_id);
+CREATE INDEX IF NOT EXISTS idx_nnue_tasks_round ON nnue_tasks(round_id, status);
+CREATE INDEX IF NOT EXISTS idx_nnue_submissions_round ON nnue_submissions(round_id, id);
