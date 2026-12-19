@@ -56,7 +56,7 @@ constexpr std::array<trioxide::uci::SpinOption, 52> kExperimentOptions{{
     {"Eval Gap Extra Reduction", 0, 0, 2},
     {"Overload Penalty", 0, 0, 100},
     {"Eval Profile", 0, 0, 1},
-    {"King Count Scale", 0, 0, 300},
+    {"King Count Scale", 50, 0, 300},
     {"King Escape Scale", 0, 0, 300},
     {"Tapered PST", 0, 0, 1},
     {"Time Default Moves", 50, 5, 200},

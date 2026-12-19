@@ -90,7 +90,7 @@ struct ExperimentSettings {
   int tempo_bonus = 14;
   int overload_penalty = 0;
   int eval_profile = 0;
-  int king_count_scale = 0;
+  int king_count_scale = 50;
   int king_escape_scale = 0;
   int tapered_pst = 0;
 };
@@ -114,7 +114,10 @@ std::string lower_copy(std::string_view text) {
 // experiment turns them on.
 Parameters build_parameters(const ExperimentSettings& current) noexcept {
   if (current.eval_profile != 0) {
-    return make_tuned_profile();
+    Parameters parameters = make_tuned_profile();
+    parameters.pawn_cache_tag =
+        trioxide::evaluation::parameter_cache_tag(parameters);
+    return parameters;
   }
   Parameters parameters = trioxide::evaluation::default_parameters();
   parameters.piece_values = {100, 325, 335, 500, 975, 0};
@@ -208,6 +211,8 @@ Parameters build_parameters(const ExperimentSettings& current) noexcept {
       }
     }
   }
+  parameters.pawn_cache_tag =
+      trioxide::evaluation::parameter_cache_tag(parameters);
   return parameters;
 }
 

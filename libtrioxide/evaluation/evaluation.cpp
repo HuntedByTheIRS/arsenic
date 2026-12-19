@@ -764,8 +764,8 @@ Score mobility_score(const position::Position& position, Color color,
             total -= trapped_weight * (trapped_threshold - safe_count);
           }
         } else if (safe_weight != 0) {
-          total += safe_weight * static_cast<Score>(bitboard::popcount(
-              moves & ~enemy_pawn_attacks));
+          total += safe_weight * static_cast<Score>(
+              bitboard::popcount(moves & ~enemy_pawn_attacks));
         }
       } else if (safe_weight != 0) {
         total += safe_weight * static_cast<Score>(
@@ -999,9 +999,37 @@ std::uint64_t pawn_parameters_hash(const Parameters& parameters) noexcept {
   return hash;
 }
 
+struct TaperedPstCache {
+  std::array<std::uint64_t, kMaxPhase + 1> tags{};
+  std::array<std::array<std::array<Score, 64>, 6>, kMaxPhase + 1> tables{};
+};
+
+thread_local TaperedPstCache pst_cache{};
+
+void fill_pst_tables(const Parameters& parameters, int phase,
+                     std::array<std::array<Score, 64>, 6>& tables) noexcept {
+  for (int index = 0; index < 6; ++index) {
+    const bool king = index == static_cast<int>(PieceType::King);
+    const Score weight = king ? parameters.king_endgame_weight
+                              : parameters.piece_square_endgame_weight;
+    if (weight == 0) {
+      tables[index] = parameters.piece_square[index];
+      continue;
+    }
+    const PieceSquareTable& endgame = king ? parameters.king_endgame
+                                           : parameters.piece_square_endgame[index];
+    for (int square = 0; square < 64; ++square) {
+      const Score middlegame = parameters.piece_square[index][square];
+      tables[index][square] =
+          middlegame + (endgame[square] - middlegame) * (kMaxPhase - phase) *
+                           weight / kMaxPhase;
+    }
+  }
+}
+
 std::uint64_t pawn_cache_key(const position::Position& position,
                              int phase,
-                             const Parameters& parameters) noexcept {
+                             std::uint64_t tag) noexcept {
   std::uint64_t key = position.pieces(Color::White, PieceType::Pawn) *
                       0x9E3779B97F4A7C15ULL;
   key ^= position.pieces(Color::Black, PieceType::Pawn) *
@@ -1012,7 +1040,7 @@ std::uint64_t pawn_cache_key(const position::Position& position,
       static_cast<std::uint64_t>(position.king_square(Color::Black));
   key ^= (white_king << 3) ^ (black_king << 11) ^
          (static_cast<std::uint64_t>(phase) << 19);
-  key ^= pawn_parameters_hash(parameters) * 0xD6E8FEB86659FD93ULL;
+  key ^= tag * 0xD6E8FEB86659FD93ULL;
   key ^= key >> 30;
   key *= 0xBF58476D1CE4E5B9ULL;
   key ^= key >> 27;
@@ -1041,7 +1069,10 @@ std::array<Score, 2> cached_pawn_terms(const position::Position& position,
     return {pawn_terms_for_color(position, Color::White, parameters, phase),
             pawn_terms_for_color(position, Color::Black, parameters, phase)};
   }
-  const std::uint64_t key = pawn_cache_key(position, phase, parameters);
+  const std::uint64_t tag =
+      parameters.pawn_cache_tag != 0 ? parameters.pawn_cache_tag
+                                     : pawn_parameters_hash(parameters);
+  const std::uint64_t key = pawn_cache_key(position, phase, tag);
   const std::size_t slot = static_cast<std::size_t>(key) & (pawn_cache.size() - 1);
   if (key != 0 && pawn_cache[slot].key == key) {
     return {pawn_cache[slot].scores[0], pawn_cache[slot].scores[1]};
@@ -1060,7 +1091,8 @@ std::array<Score, 2> cached_pawn_terms(const position::Position& position,
 Score score_for_color(const position::Position& position, Color color,
                       const Parameters& parameters, int phase,
                       const EvalContext& context,
-                      Score pawn_terms) noexcept {
+                      Score pawn_terms,
+                      const std::array<std::array<Score, 64>, 6>& pst) noexcept {
   Score total = 0;
   for (int index = 0; index < 6; ++index) {
     const auto type = static_cast<PieceType>(index);
@@ -1070,27 +1102,9 @@ Score score_for_color(const position::Position& position, Color color,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const int table = table_index(color, square);
-      const Score middlegame = parameters.piece_square[index][table];
-      if (index != static_cast<int>(PieceType::King) &&
-          parameters.piece_square_endgame_weight != 0) {
-        const Score endgame = parameters.piece_square_endgame[index][table];
-        total += middlegame +
-                 (endgame - middlegame) * (kMaxPhase - phase) *
-                     parameters.piece_square_endgame_weight / kMaxPhase;
-      } else {
-        total += middlegame;
-      }
+      total += pst[static_cast<std::size_t>(index)]
+                  [static_cast<std::size_t>(table)];
     }
-  }
-
-  const int king_index = static_cast<int>(PieceType::King);
-  const Square king = position.king_square(color);
-  if (king != Square::None && parameters.king_endgame_weight != 0) {
-    const int index = table_index(color, king);
-    const Score middlegame = parameters.piece_square[king_index][index];
-    const Score endgame = parameters.king_endgame[index];
-    total += (endgame - middlegame) * (kMaxPhase - phase) *
-             parameters.king_endgame_weight / kMaxPhase;
   }
 
   if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2) {
@@ -1112,27 +1126,72 @@ Score score_for_color(const position::Position& position, Color color,
 
 }  // namespace
 
+std::uint64_t parameter_cache_tag(const Parameters& parameters) noexcept {
+  std::uint64_t hash = pawn_parameters_hash(parameters) | 1ULL;
+  const auto mix = [&hash](std::uint64_t value) noexcept {
+    hash ^= value + 0x9E3779B97F4A7C15ULL + (hash << 6) + (hash >> 2);
+  };
+  for (const Score value : parameters.piece_values) {
+    mix(static_cast<std::uint16_t>(value));
+  }
+  mix(static_cast<std::uint16_t>(parameters.king_endgame_weight));
+  mix(static_cast<std::uint16_t>(parameters.piece_square_endgame_weight));
+  for (int piece = 0; piece < 6; ++piece) {
+    for (const Score value : parameters.piece_square[piece]) {
+      mix(static_cast<std::uint16_t>(value));
+    }
+  }
+  for (const Score value : parameters.king_endgame) {
+    mix(static_cast<std::uint16_t>(value));
+  }
+  for (int piece = 0; piece < 6; ++piece) {
+    for (const Score value : parameters.piece_square_endgame[piece]) {
+      mix(static_cast<std::uint16_t>(value));
+    }
+  }
+  return hash;
+}
+
 const Parameters& default_parameters() noexcept {
-  static const Parameters kDefaultParameters = make_default_parameters();
+  static const Parameters kDefaultParameters = [] {
+    Parameters parameters = make_default_parameters();
+    parameters.pawn_cache_tag = parameter_cache_tag(parameters);
+    return parameters;
+  }();
   return kDefaultParameters;
 }
 
 types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept {
   Score kpk = 0;
-  if (parameters.enable_kpk_bitbase && probe_kpk(position, kpk)) {
+  if (parameters.enable_kpk_bitbase &&
+      bitboard::popcount(position.occupancy()) == 3 &&
+      probe_kpk(position, kpk)) {
     return kpk;
   }
   const int phase = game_phase(position);
   const EvalContext context = make_eval_context(position);
   const std::array<Score, 2> pawn_terms =
       cached_pawn_terms(position, parameters, phase);
+  std::array<std::array<Score, 64>, 6> local_pst{};
+  const std::array<std::array<Score, 64>, 6>* pst = nullptr;
+  if (parameters.pawn_cache_tag != 0) {
+    const std::size_t phase_slot = static_cast<std::size_t>(phase);
+    if (pst_cache.tags[phase_slot] != parameters.pawn_cache_tag) {
+      fill_pst_tables(parameters, phase, pst_cache.tables[phase_slot]);
+      pst_cache.tags[phase_slot] = parameters.pawn_cache_tag;
+    }
+    pst = &pst_cache.tables[phase_slot];
+  } else {
+    fill_pst_tables(parameters, phase, local_pst);
+    pst = &local_pst;
+  }
   const Score white =
       score_for_color(position, Color::White, parameters, phase, context,
-                      pawn_terms[0]);
+                      pawn_terms[0], *pst);
   const Score black =
       score_for_color(position, Color::Black, parameters, phase, context,
-                      pawn_terms[1]);
+                      pawn_terms[1], *pst);
   const Score difference = white - black;
   const Score relative = position.side_to_move() == Color::White ? difference
                                                                  : -difference;
@@ -1200,6 +1259,7 @@ void clear_caches() noexcept {
   for (PawnCacheEntry& entry : pawn_cache) {
     entry.key = 0;
   }
+  pst_cache.tags.fill(0);
 }
 
 }  // namespace trioxide::evaluation

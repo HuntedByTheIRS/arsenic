@@ -82,6 +82,15 @@ Parameters make_parameters() noexcept {
   parameters.king_attack_queen_scale = 0;
   parameters.king_attack_off_back_rank_scale = 0;
   parameters.king_attack_exposure_min_attackers = 0;
+  static constexpr Score kCountMg[9] = {0, 0, 3, 8, 16, 28, 44, 64, 88};
+  static constexpr Score kCountEg[9] = {0, 0, 1, 2, 4, 6, 9, 12, 16};
+  for (int count = 0; count < 9; ++count) {
+    parameters.king_attacker_count_penalty[count] = {
+        static_cast<Score>(kCountMg[count] * 50 / 100),
+        static_cast<Score>(kCountEg[count] * 50 / 100)};
+  }
+  parameters.pawn_cache_tag =
+      trioxide::evaluation::parameter_cache_tag(parameters);
   return parameters;
 }
 

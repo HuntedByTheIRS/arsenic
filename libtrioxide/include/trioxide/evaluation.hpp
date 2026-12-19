@@ -142,6 +142,10 @@ struct Parameters {
   // Enables the exact king-and-pawn endgame lookup. Off for partially filled
   // parameter sets so callers keep material-only behavior.
   bool enable_kpk_bitbase{};
+
+  // Cached hash of the pawn-related parameters; zero makes the evaluator
+  // compute it on demand for partially filled parameter sets.
+  std::uint64_t pawn_cache_tag{};
 };
 
 // Tables are written with rank 8 first. This flips them into square order,
@@ -168,6 +172,9 @@ types::Score evaluate_skeleton(const position::Position& position) noexcept;
 
 // Clears per-thread evaluation caches. Call after changing Parameters.
 void clear_caches() noexcept;
+
+// Hashes the pawn-structure parameters into a cache tag.
+std::uint64_t parameter_cache_tag(const Parameters& parameters) noexcept;
 
 // Exact king and pawn versus king lookup. Returns true when the position has
 // only kings and one pawn, and fills score from the side-to-move perspective.
