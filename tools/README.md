@@ -261,15 +261,15 @@ python tools/search_prophet/train.py --input prophet.jsonl --out prophet.json
 
 ## Trioxide Test
 
-`tools/ttest/` is the self-hosted distributed test runner. The server stores commits, builds, chunks, and SPRT results in SQLite, leases game chunks to cross-platform workers, reports to GitHub pull requests, and can merge a passing PR automatically. Admin actions go through `tools/ttest/cli.py` and workers run `tools/ttest/worker.py` against the same match harness.
+Trioxide Test lives in its own top-level `ttest/` package. It is a Flask web application with account registration, administrator approval, worker keys, an admin panel, a worker API, and a cross-platform worker. The server stores commits, builds, tests, chunks, and SPRT results in SQLite, leases game chunks to approved workers, reports to GitHub pull requests, and can merge a passing PR automatically.
 
 ```bash
-python3 tools/ttest/cli.py invite --uses 5 --hours 48
-python3 tools/ttest/cli.py create --base main --candidate feature/nnue --time-control depth:5
-python3 tools/ttest/worker.py --server https://ttest.spectoria.dev --invite CODE --name my-device
+python3 ttest/cli.py create-user --username alice --password 'long-password'
+python3 ttest/cli.py create --base main --candidate feature/nnue --time-control depth:5
+python3 ttest/worker.py --server https://ttest.spectoria.dev --key WORKER_KEY --name my-device
 ```
 
-See `tools/ttest/README.md` for the data model, GitHub webhook and auto-promotion setup, build uploads, security notes, and server deployment.
+See `ttest/README.md` for the web interface, registration and approval flow, admin panel, configuration, GitHub webhook setup, build uploads, security notes, and deployment.
 
 ## NNUE trainer
 

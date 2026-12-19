@@ -47,7 +47,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
 - Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized 768-input network format, feature extraction, and inference live in libtrioxide, and `tools/nnue/train.py` trains networks with GPU updates and CPU batch prefetch, plus an optional split CPU gradient shard.
-- Trioxide Test in `tools/ttest/`: a self-hosted SQLite-backed distributed test server with SPRT, lease-based chunk scheduling, commit builds, checksummed artifact downloads, GitHub PR webhooks and automatic promotion, a dark dashboard, an admin CLI, and a cross-platform Python worker.
+- Trioxide Test in `ttest/`: a Flask web application with Jinja templates, account registration and admin approval, per-user worker keys, worker approval, an admin panel, SQLite storage, SPRT, lease-based chunk scheduling, commit builds, checksummed artifact downloads, GitHub PR webhooks and automatic promotion, an admin CLI, and a cross-platform Python worker.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
 - Per-engine time management with clock allocation from `wtime`, `btime`, `winc`, `binc`, `movestogo`, and `movetime`, plus a configurable move overhead and a short-increment horizon for fast games.
@@ -173,7 +173,8 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
-tools/                   match harness, benchmarks, tactics, NNUE trainer, Trioxide Test, Lichess launcher
+tools/                   match harness, benchmarks, tactics, NNUE trainer, Lichess launcher
+ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions
 ROADMAP.md               milestones and current progress
@@ -185,7 +186,8 @@ ROADMAP.md               milestones and current progress
 - [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 and 0.3 targets and the current 0.4 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
-- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE trainer, Trioxide Test, and Lichess bot usage.
+- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE trainer, and Lichess bot usage.
+- [ttest/README.md](ttest/README.md): Trioxide Test architecture, accounts, admin panel, worker setup, CLI, and deployment.
 
 ## License
 
