@@ -278,21 +278,21 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 20 --depth 4 --max-plies 100 --positions-per-game 24
+  --games 500 --depth 6 --positions-per-game 64
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
   --input build/nnue/selfplay.txt --out build/nnue/arsenic.nnue \
-  --hidden 256 --epochs 20 --cpu-fraction 0.05
+  --hidden 256 --epochs 20 --batch-size 1024
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/arsenic.nnue
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
   --net build/nnue/arsenic.nnue --server https://ttest.spectoria.dev \
-  --key YOUR_WORKER_KEY
+  --key YOUR_WORKER_KEY --match-result "200 games vs embedded, YOUR SCORE AND ELO"
 ```
 
-Self-play options, the input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 
-Distributed shard training is disabled by default (`TTEST_NNUE_DISTRIBUTED=1` re-enables it). Contributors generate self-play data and train offline with `tools/nnue/arsenic_nnue.py`, then submit finished networks to `POST /api/nnue/submit` with an account worker key. Pending networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Administrators review pending networks at `/admin/nnue`, download them for testing, mark them accepted or rejected, and promote accepted networks to official releases. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
+Distributed shard training is disabled by default (`TTEST_NNUE_DISTRIBUTED=1` re-enables it). Contributors generate self-play data and train offline with `tools/nnue/arsenic_nnue.py`, test the candidate with `tools/match.py`, then submit finished networks to `POST /api/nnue/submit` with an active account worker key. Pending submissions stay private; accepted networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root is reserved for official releases. Administrators review submissions at `/admin/nnue`, filter by status, mark them accepted or rejected, and promote accepted networks after confirming a match test; promotion writes official network, versioned network, weights, and manifest files and prunes old versions. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
 
 ## Smoke tests
 

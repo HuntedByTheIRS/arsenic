@@ -95,34 +95,51 @@ The user-facing guide is at `/worker`. Workers register once, save credentials i
 
 Distributed shard training is disabled by default. The current workflow is offline training with one tool and submission of finished networks for review. The public page `/nnue` shows the published network and the self-play workflow; `/admin/nnue` shows offline submissions for review and promotion to official releases.
 
-Contributors build Arsenic, generate self-play positions, download `arsenic_nnue.py` from `/worker/arsenic_nnue.py` and its requirements from `/worker/nnue_requirements.txt`, then train locally with GPU and CPU together:
+Contributors work from an Arsenic checkout, build the engine, install the trainer requirements, and generate self-play positions:
 
 ```bash
 ./build.sh --release --native arsenic
 python3 -m venv ~/.venvs/nnue
-~/.venvs/nnue/bin/pip install -r nnue_requirements.txt
-~/.venvs/nnue/bin/python arsenic_nnue.py selfplay \
+~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
+~/.venvs/nnue/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 20 --depth 4 --max-plies 100 --positions-per-game 24
-~/.venvs/nnue/bin/python arsenic_nnue.py train \
+  --games 500 --depth 6 --positions-per-game 64
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
   --input build/nnue/selfplay.txt --out build/nnue/my-net.nnue \
-  --hidden 256 --epochs 20 --batch-size 1024 --cpu-fraction 0.05
-~/.venvs/nnue/bin/python arsenic_nnue.py inspect --net build/nnue/my-net.nnue
+  --hidden 256 --epochs 20 --batch-size 1024
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/my-net.nnue
 ```
 
-Training writes `my-net.nnue` and `my-net.nnue.json`. The tool supports `--init-net` to start from the current published network and `--device cpu` for machines without CUDA. See `tools/nnue/README.md` for the self-play options, dataset format, metrics, and manifest fields.
-
-Contributors create a worker key in `/account` and submit the network. The server validates the TROXNNUE header and checksum, stores the file under the data directory, and records a pending submission. Pending networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases.
+The standalone copies served at `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` can be used outside a checkout:
 
 ```bash
-python3 arsenic_nnue.py submit \
-  --net my-net.nnue --server https://ttest.spectoria.dev \
-  --key YOUR_WORKER_KEY
+mkdir -p ~/arsenic-nnue && cd ~/arsenic-nnue
+curl -O https://ttest.spectoria.dev/worker/arsenic_nnue.py
+curl -O https://ttest.spectoria.dev/worker/nnue_requirements.txt
+python3 -m venv .venv
+.venv/bin/pip install -r nnue_requirements.txt
+.venv/bin/python arsenic_nnue.py selfplay \
+  --engine /path/to/arsenic/build/arsenic/arsenic \
+  --out build/nnue/selfplay.txt --games 500 --depth 6 --positions-per-game 64
+.venv/bin/python arsenic_nnue.py train \
+  --input build/nnue/selfplay.txt --out build/nnue/my-net.nnue
 ```
 
-The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`; metadata is normalized server-side to a single schema. Administrators review submissions at `/admin/nnue`: they can download the file for testing, open the potential copy, mark it accepted or rejected with a note, reopen a decision, and promote an accepted network to the official release. Promotion writes `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory, removes the potential copy, and records contributor and reviewer details. Each decision is written to the audit log.
+The 20-game example in the public page is a smoke test, not a useful training set. Training writes `my-net.nnue` and `my-net.nnue.json`. The tool supports `--init-net` to start from the current published network and `--device cpu` for machines without CUDA. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the self-play options, dataset format, manifest fields, and match command. Validation loss is not comparable across different datasets.
 
-The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and `potential/` holds networks under review. Distributed rounds, trainer approval, and the legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` downloads stay hidden behind `TTEST_NNUE_DISTRIBUTED=1` until that workflow resumes; `TTEST_NNUE_KEEP_VERSIONS` limits retained versioned files to 10 by default.
+Contributors create a worker key in `/account` and submit the network. The account must be active; pending accounts get a 403 error until an administrator approves them. The server validates the TROXNNUE header and checksum, stores the file privately under the data directory, and records a pending submission. Pending and rejected networks are not published. Accepted networks appear for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Submission status and reviewer notes are listed under "My NNUE submissions" on `/account`.
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
+  --net build/nnue/my-net.nnue --server https://ttest.spectoria.dev \
+  --key YOUR_WORKER_KEY \
+  --match-result "200 games vs embedded, YOUR SCORE AND ELO"
+```
+
+The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`; metadata is normalized server-side to a single schema including run configuration and match evidence. Administrators review submissions at `/admin/nnue`, filter by status, download the file for testing, open the accepted potential copy, mark submissions accepted or rejected with a note, reopen a decision, and promote an accepted network after confirming it was tested in a match. Promotion uses the shared manifest builder, writes `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to both the local data directory and the publish directory, removes the potential copy, and prunes retained versions with `TTEST_NNUE_KEEP_VERSIONS`. Each decision is written to the audit log.
+
+The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and accepted networks wait under `potential/`. Builds read the expected network SHA-256 from `manifest.json`, so promotion does not require editing `buildstd/nnue.sh`. Distributed rounds, trainer approval, and the legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` downloads stay hidden behind `TTEST_NNUE_DISTRIBUTED=1` until that workflow resumes.
 
 ## CLI
 
@@ -151,5 +168,7 @@ The suite covers registration and admin approval, login and logout, CSRF checks,
 ## Deployment
 
 The thinkpad server runs the package from `/opt/ttest/app` with a virtualenv at `/opt/ttest/venv` and data in `/opt/ttest/data`. The systemd unit is `ttest.service`. The public hostname is `https://ttest.spectoria.dev`, routed through Cloudflare Tunnel and Caddy to `100.96.107.18:8180`.
+
+Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`. The public trainer downloads resolve `tools/nnue/arsenic_nnue.py` and `tools/nnue/requirements.txt` relative to the `ttest` package parent, so missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. Startup logs a warning when those assets are missing, and the `/nnue` page hides the download button.
 
 The GitHub webhook points at `/github/webhook`, verifies `X-Hub-Signature-256`, ignores other repositories, starts tests for PRs carrying the configured label, cancels stale tests when a PR updates or closes, and reports commit statuses and comments when a GitHub token is configured.

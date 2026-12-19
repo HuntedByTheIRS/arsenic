@@ -3,7 +3,7 @@
 `arsenic_nnue.py` is the single offline tool for Arsenic's NNUE workflow. It has four commands:
 
 - `selfplay` runs Arsenic against itself and writes self-play positions.
-- `train` trains a quantized network on those positions with the GPU and CPU together when CUDA is available.
+- `train` trains a quantized network on those positions on the GPU with CPU batch prefetch when CUDA is available, plus an optional CPU gradient split.
 - `inspect` validates a `.nnue` file and prints its metadata.
 - `submit` uploads a finished network to Trioxide Test for review.
 
@@ -18,7 +18,14 @@ python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 ```
 
-On CUDA machines, install the PyTorch build that matches your CUDA version. CPU only training works with `--device cpu`.
+On CUDA machines, install the PyTorch build that matches your CUDA version before the requirements file, then verify it:
+
+```bash
+~/.venvs/nnue/bin/pip install torch --index-url https://download.pytorch.org/whl/cu128
+~/.venvs/nnue/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+Use the CUDA wheel index that matches your driver from pytorch.org. Tested with torch 2.14.1+cu130 and numpy 2.5.5. When CUDA is unavailable, `train` warns and falls back to CPU; CPU only training also works with `--device cpu`. The standalone script and requirements file are also served by Trioxide Test at `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt`.
 
 ## Generating self-play data
 
@@ -29,11 +36,10 @@ Build the engine first, then generate positions from self-play:
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic \
   --out build/nnue/selfplay.txt \
-  --games 20 --depth 4 --max-plies 100 \
-  --positions-per-game 24
+  --games 500 --depth 6 --positions-per-game 64
 ```
 
-The engine plays both sides from randomized openings. Each game starts with random legal moves (`--random-plies`, default 8), skips the opening plies when sampling (`--skip-plies`, default 8), samples positions evenly up to `--positions-per-game`, and labels each sampled position with the game result. Positions that repeat across games are merged by the first four FEN fields and the averaged result is written as `1-0`, `0-1`, `1/2-1/2`, or a decimal in `[0, 1]`. Games that reach `--max-plies` without a result count as draws. Optional flags include `--start-fen`, `--resign-score` in centipawns with `--resign-plies` (disabled by default), `--threads`, `--hash`, `--option NAME=VALUE` for extra UCI options, `--seed`, and `--timeout` in seconds.
+A 20-game run at depth 4 is a smoke test with roughly 480 positions, not enough for a useful network. Serious runs need hundreds of thousands of positions. The engine plays both sides from randomized openings. By default each game begins with random legal moves (`--random-plies`, 8), skips the opening plies when sampling (`--skip-plies`, 8), samples positions evenly up to `--positions-per-game`, and labels each sampled position with the game result. `--openings FILE` reuses a named UCI move opening file such as `tools/openings_random.txt`, or a file with one FEN per line. Positions that repeat across games are merged by the first four FEN fields and the averaged result is written as `1-0`, `0-1`, `1/2-1/2`, or a decimal in `[0, 1]`. `--append` merges new positions into an existing output file. To generate in parallel, start several processes with different `--seed` values and output paths, then concatenate the files. Games that reach `--max-plies` without a result count as draws. Optional flags include `--start-fen`, `--resign-score` in centipawns with `--resign-plies` (disabled by default), `--threads`, `--hash`, `--option NAME=VALUE` for extra UCI options, `--seed`, and `--timeout` in seconds.
 
 Raise `--games` and `--depth` for more and better data. A short smoke run is:
 
@@ -57,15 +63,14 @@ rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
   --input build/nnue/selfplay.txt --out build/nnue/arsenic.nnue \
-  --hidden 256 --epochs 20 --batch-size 1024 \
-  --cpu-fraction 0.05
+  --hidden 256 --epochs 20 --batch-size 1024
 ```
 
-The trainer writes `arsenic.nnue` and a metadata sidecar `arsenic.nnue.json`. Use `--manifest PATH` to choose another sidecar path, `--notes TEXT` to record a short description, and `--init-net NET.nnue` to warm-start a run from an existing TROXNNUE v1 network. When `--init-net` is used, the network's hidden size replaces the default hidden size. The sidecar records float and quantized validation loss, position count, epochs, batch size, learning rate, weight decay, device, dataset and init network names, training time, throughput, and int16 saturation counts.
+The trainer writes `arsenic.nnue` and a metadata sidecar `arsenic.nnue.json`. Use `--manifest PATH` to choose another sidecar path, `--notes TEXT` to record a short description, and `--init-net NET.nnue` to warm-start a run from an existing TROXNNUE v1 network. When `--init-net` is used, the network's hidden size replaces the default hidden size. The sidecar records float and quantized validation loss, correlation, position count, epochs, batch size, learning rate, weight decay, seed, device, dataset and init network names, training time, throughput, and int16 saturation counts.
 
-The model uses a sparse feature bag for the 768 inputs, matching the accumulator layout in libtrioxide, so each position only touches its active piece squares. On CUDA the default pipeline runs GPU training with a CPU thread preparing the next feature batch, which overlaps batch construction with GPU weight updates. `--cpu-fraction` above zero instead splits each batch between a GPU copy and a CPU copy of the model, runs both forward and backward passes concurrently, sums their gradients into a full-batch gradient, and steps a CPU master. CPU-only machines use `--device cpu`.
+The model uses a sparse feature bag for the 768 inputs, matching the accumulator layout in libtrioxide, so each position only touches its active piece squares. On CUDA the default pipeline runs GPU training with a CPU thread preparing the next feature batch, which overlaps batch construction with GPU weight updates. `--cpu-fraction` above zero instead splits each batch between a GPU copy and a CPU copy of the model, runs both forward and backward passes concurrently, sums their gradients into a full-batch gradient, and steps a CPU master. Leave `--cpu-fraction` at zero for the fastest measured setup on the RTX 5070 Ti; CPU-only machines use `--device cpu`.
 
-Measured on the RTX 5070 Ti with hidden 256 and batch 4096, the prefetched GPU path reached about 4.0M positions per second, versus about 3.0M with batch construction inside the loop. CPU-only training reached about 0.48M positions per second with four threads, and a 0.05 CPU gradient share reached about 2.3M positions per second because the CPU is much slower than the GPU and gradient exchange adds per-step overhead. `--threads` sets PyTorch CPU threads (four by default).
+Measured on the RTX 5070 Ti with hidden 256 and batch 4096, the default prefetched GPU path reached about 4.0M positions per second, versus about 3.0M with batch construction inside the loop. CPU-only training reached about 0.48M positions per second with four threads, and a 0.05 CPU gradient share reached about 2.3M positions per second because the CPU is much slower than the GPU and gradient exchange adds per-step overhead. `--threads` sets PyTorch CPU threads (four by default).
 
 The export quantizes feature weights, biases, and output weights to int16 with scale 1024. Hidden activations clip to `[0, 127]` after shifting the accumulator right by 5, matching the trainer's `clamp(x, 0, 127 / 32)` activation. The script prints float validation loss, quantized validation loss, the correlation between float and quantized predictions, and the count of weights that saturated int16.
 
@@ -75,20 +80,34 @@ The export quantizes feature weights, biases, and output weights to int16 with s
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/arsenic.nnue
 ```
 
-This validates the header and checksum and prints the hidden size, file size, SHA-256, and manifest metrics when the sidecar exists.
+This validates the header and checksum and prints the hidden size, file size, SHA-256, and all manifest metrics when the sidecar exists.
+
+## Testing before submitting
+
+Validation loss depends on the training dataset and validation split, so it is not comparable across different submissions. Compare the candidate against the embedded network with a match at the same depth or time control:
+
+```bash
+python3 tools/match.py --a build/arsenic/arsenic --b build/arsenic/arsenic \
+  --games 200 --a-depth 8 --b-depth 8 --openings tools/openings_random.txt \
+  --a-option "EvalFile=<embedded>" \
+  --b-option "EvalFile=build/nnue/my-net.nnue"
+```
+
+Pass the result to `submit --match-result "..."` so reviewers see it. Promotion from `/admin/nnue` asks the administrator to confirm the network was tested in a match.
 
 ## Submitting a network
 
-Create an account and a worker key on Trioxide Test, then submit the trained network and its manifest. The server checks the TROXNNUE header and checksum and queues the network as pending for administrator review. Submitted metadata is normalized into one schema on the server, so `validation_loss`, `quantized_loss`, positions, epochs, dataset, init network, device, and SHA-256 are consistent across submissions.
+Create an account and a worker key on Trioxide Test. The account must be active; pending accounts receive a 403 error until an administrator approves them. Submit the trained network and its manifest. The server checks the TROXNNUE header and checksum, stores the submission privately, and queues it as pending for administrator review. Submitted metadata is normalized into one schema on the server, so validation loss, quantized loss, run configuration, match evidence, dataset, init network, device, and SHA-256 are consistent across submissions.
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
   --net build/nnue/arsenic.nnue \
   --server https://ttest.spectoria.dev \
-  --key YOUR_WORKER_KEY
+  --key YOUR_WORKER_KEY \
+  --match-result "200 games vs embedded, YOUR SCORE AND ELO"
 ```
 
-`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and the manifest metadata. Pending networks are published at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue`; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, float weights, and `manifest.json`, removes the potential copy, updates the manifest with validation and quantized loss, and records the contributor and promoting administrator. Rejected networks are removed from `potential/`.
+`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and the manifest metadata. The tool prints the review status URL, and "My NNUE submissions" on the account page shows each submission's status and reviewer note. Pending and rejected networks stay private. Accepted networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue` after confirming a match test; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory and local data directory, removes the potential copy, updates the manifest with validation and quantized loss, and records the contributor and promoting administrator. Rejected and pending networks are removed from `potential/`.
 
 Distributed shard training through TTest is disabled by default. `ttest/nnue_worker.py` and the round coordinator remain in the repository for later use and turn on with `TTEST_NNUE_DISTRIBUTED=1`.
 
@@ -98,7 +117,7 @@ TROXNNUE v1 is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fi
 
 ## Using the network
 
-Arsenic binaries include the official network compiled into the executable. The build downloads `https://files.spectoria.dev/arsenic-nnue/arsenic.nnue`, checks its pinned SHA-256, and embeds it, so no external file is required at runtime. The default `EvalFile` value is `<embedded>`. Set a different value to test a local network:
+Arsenic binaries include the official network compiled into the executable. The build reads the expected SHA-256 from `https://files.spectoria.dev/arsenic-nnue/manifest.json`, downloads `arsenic.nnue`, verifies it against that hash, and embeds it, so no external file is required at runtime and a promoted network does not require editing a build pin. Set `NNUE_SHA256` to pin a specific hash or `NNUE_FILE=/path/to/net.nnue` to embed a local network instead of downloading. The default `EvalFile` value is `<embedded>`. Set a different value to test a local network:
 
 ```text
 setoption name EvalFile value build/nnue/my-net.nnue

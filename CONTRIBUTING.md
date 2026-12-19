@@ -4,13 +4,13 @@ Arsenic is a chess engine project with two front ends sharing one core library:
 
 - **libtrioxide** holds the low-level work: board, move generation, search, evaluation, UCI, and supporting structures.
 - **Arsenic** is tuned for high depth and long time controls.
-- **Ratsbane** is tuned for blitz and bullet speed.
+- **Ratsbane** is the lab engine for experiments on top of Arsenic's handcrafted evaluation baseline.
 
 Both engines pass their own values into libtrioxide and use the results.
 
 ## Getting started
 
-Requirements: bash, Ninja, a C++23 compiler (g++ or clang++), python3, and curl or wget to download and embed the official NNUE network unless `NNUE_FILE` is set. CMake is not used.
+Requirements: bash, Ninja, a C++23 compiler (g++ or clang++), and python3. curl or wget is also needed to download the official NNUE network unless `NNUE_FILE` is set. CMake is not used.
 
 ```bash
 ./build.sh                # debug build (default)
@@ -53,9 +53,26 @@ engines/
   ratsbane/              Ratsbane engine sources and tests
     include/ratsbane/    Ratsbane-specific headers
   sub-build.sh           emits Ninja rules for every engine
+tools/                   NNUE tooling, match harness, book and opening generators
+ttest/                   Trioxide Test Flask application, worker, CLI, and tests
 STYLEGUIDE.md            code and file conventions
 AGENTS.md                notes for automated agents
 ```
+
+## NNUE training and Trioxide Test
+
+`tools/nnue/arsenic_nnue.py` generates self-play positions, trains a TROXNNUE network, inspects it, and submits it to Trioxide Test. A contribution path from a fresh checkout:
+
+```bash
+./build.sh --release --native arsenic
+python3 -m venv ~/.venvs/nnue
+~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
+  --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
+  --games 500 --depth 6 --positions-per-game 64
+```
+
+The 20-game example in the docs is only a smoke test. Train on hundreds of thousands of positions for a useful candidate, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
 
 ## Build system rules
 
