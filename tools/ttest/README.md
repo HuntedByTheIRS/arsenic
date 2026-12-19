@@ -76,6 +76,7 @@ TTEST_DEFAULT_MAX_GAMES        default max_games, default 2000
 TTEST_DEFAULT_CHUNK_GAMES      default chunk_games, default 20
 TTEST_LEASE_SECONDS            chunk lease length, default 3600
 TTEST_HEARTBEAT_SECONDS        worker heartbeat interval guidance, default 30
+TTEST_BUILD_IMAGE              optional docker image for isolated commit builds
 ```
 
 Start the server locally for development with:
@@ -86,7 +87,7 @@ TTEST_ADMIN_TOKEN=dev-token python3 tools/ttest/server.py \
   --repo /tmp/ttest-arsenic --public-url http://127.0.0.1:8180
 ```
 
-The server clones missing repositories at startup. It never runs untrusted shell text from requests: git operations use validated refs and fixed build commands.
+The server clones missing repositories at startup. It never runs untrusted shell text from requests: git operations use validated refs and fixed build commands. Set `TTEST_BUILD_IMAGE` to a builder image to run commit builds through `docker run --network none` with only the worktree mounted and a sanitized environment, so commit build scripts cannot read server secrets or reach the network.
 
 ## Admin CLI
 

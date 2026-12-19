@@ -433,6 +433,7 @@ class Config:
     max_chunk_attempts: int = 3
     online_window_seconds: int = 180
     build_command: tuple[str, ...] = ("./build.sh", "--release", "arsenic")
+    build_image: str = ""
     start_background: bool = True
     log_level: int = 1
 
@@ -1297,9 +1298,35 @@ class BuildManager:
         try:
             self.repo.worktree_add(work_dir, commit)
             command = list(self.config.build_command)
+            environment = {
+                "PATH": os.environ.get(
+                    "PATH", "/usr/local/bin:/usr/bin:/bin"
+                ),
+                "HOME": "/tmp",
+                "LANG": "C.UTF-8",
+            }
+            if self.config.build_image:
+                docker = shutil.which("docker")
+                if not docker:
+                    self.db.fail_build(build_id, "docker CLI is not installed", now_ts())
+                    return
+                command = [
+                    docker, "run", "--rm", "--network", "none",
+                    "--security-opt", "no-new-privileges",
+                    "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-e", "HOME=/tmp", "--tmpfs", "/tmp",
+                    "-v", f"{work_dir}:/src:rw", "-w", "/src",
+                    self.config.build_image,
+                    *command,
+                ]
+                environment = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": "/tmp",
+                }
             proc = subprocess.run(
                 command,
                 cwd=str(work_dir),
+                env=environment,
                 capture_output=True,
                 text=True,
                 timeout=self.config.build_timeout,
@@ -2721,6 +2748,7 @@ def config_from_env(argv: list[str] | None = None) -> Config:
     parser.add_argument("--default-control", default=env.get("TTEST_DEFAULT_CONTROL", "depth:5"))
     parser.add_argument("--default-max-games", type=int, default=int(env.get("TTEST_DEFAULT_MAX_GAMES", "2000")))
     parser.add_argument("--default-chunk-games", type=int, default=int(env.get("TTEST_DEFAULT_CHUNK_GAMES", "20")))
+    parser.add_argument("--build-image", default=env.get("TTEST_BUILD_IMAGE", ""))
     parser.add_argument("--log-level", type=int, default=int(env.get("TTEST_LOG_LEVEL", "1")))
     args = parser.parse_args(argv)
     targets = args.build_target
@@ -2751,6 +2779,7 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         default_control=args.default_control,
         default_max_games=args.default_max_games,
         default_chunk_games=args.default_chunk_games,
+        build_image=args.build_image,
         start_background=not args.no_build_thread,
         log_level=args.log_level,
     )
