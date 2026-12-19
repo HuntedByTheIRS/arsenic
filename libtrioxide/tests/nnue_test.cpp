@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -70,6 +71,19 @@ int main() {
         "empty piece has no feature");
   check(feature_index(Piece::WhiteKing, Square::None, Color::White) == -1,
         "missing square has no feature");
+
+  const auto embedded = embedded_bytes();
+  check(embedded.size() > kMagicSize &&
+            std::memcmp(embedded.data(), kMagic, kMagicSize) == 0,
+        "embedded network bytes are present");
+  const auto embedded_network = load_embedded();
+  check(embedded_network.has_value() && embedded_network->is_loaded(),
+        "embedded network loads");
+  if (embedded_network.has_value()) {
+    const auto roundtrip = serialize(*embedded_network);
+    check(roundtrip == std::vector<std::uint8_t>(embedded.begin(), embedded.end()),
+          "embedded network round trips");
+  }
 
   const auto white_pawn =
       fen::parse_fen("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1");

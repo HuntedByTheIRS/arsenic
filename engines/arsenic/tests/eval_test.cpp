@@ -33,6 +33,22 @@ int main() {
     std::cerr << "arsenic eval_test failed to parse\n";
     return 1;
   }
+  const auto embedded_network = trioxide::nnue::load_embedded();
+  if (!embedded_network.has_value() || !arsenic::eval::has_nnue()) {
+    std::cerr << "arsenic eval_test does not start with embedded nnue\n";
+    return 1;
+  }
+  const auto embedded_score = arsenic::eval::evaluate(*position);
+  if (embedded_score !=
+      trioxide::nnue::evaluate(*embedded_network, *position)) {
+    std::cerr << "arsenic eval_test default eval is not embedded nnue\n";
+    return 1;
+  }
+
+  if (!arsenic::eval::load_nnue("<empty>") || arsenic::eval::has_nnue()) {
+    std::cerr << "arsenic eval_test failed to clear nnue\n";
+    return 1;
+  }
   const auto engine_score = arsenic::eval::evaluate(*position);
   const auto default_score = trioxide::evaluation::evaluate(*position);
   if (engine_score <= 0 || engine_score == default_score) {
@@ -53,12 +69,15 @@ int main() {
     return 1;
   }
 
-  if (arsenic::eval::has_nnue()) {
-    std::cerr << "arsenic eval_test starts with an active nnue network\n";
+  if (!arsenic::eval::load_nnue(trioxide::nnue::kEmbeddedNetwork) ||
+      !arsenic::eval::has_nnue() ||
+      arsenic::eval::evaluate(*position) != embedded_score) {
+    std::cerr << "arsenic eval_test failed to restore embedded nnue\n";
     return 1;
   }
   if (arsenic::eval::load_nnue("/nonexistent/path/trioxide.nnue") ||
-      arsenic::eval::has_nnue()) {
+      !arsenic::eval::has_nnue() ||
+      arsenic::eval::evaluate(*position) != embedded_score) {
     std::cerr << "arsenic eval_test accepted a missing nnue file\n";
     return 1;
   }
@@ -86,9 +105,10 @@ int main() {
     std::filesystem::remove(path);
     return 1;
   }
-  if (!arsenic::eval::load_nnue("<empty>") || arsenic::eval::has_nnue() ||
-      arsenic::eval::evaluate(*position) != engine_score) {
-    std::cerr << "arsenic eval_test does not restore handcrafted eval\n";
+  if (!arsenic::eval::load_nnue(trioxide::nnue::kEmbeddedNetwork) ||
+      !arsenic::eval::has_nnue() ||
+      arsenic::eval::evaluate(*position) != embedded_score) {
+    std::cerr << "arsenic eval_test does not restore embedded nnue\n";
     std::filesystem::remove(path);
     return 1;
   }

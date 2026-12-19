@@ -15,7 +15,15 @@ using trioxide::types::Score;
 
 namespace {
 
-std::unique_ptr<trioxide::nnue::Network> active_nnue;
+std::unique_ptr<trioxide::nnue::Network> load_embedded() {
+  auto network = trioxide::nnue::load_embedded();
+  if (!network.has_value()) {
+    return nullptr;
+  }
+  return std::make_unique<trioxide::nnue::Network>(std::move(*network));
+}
+
+std::unique_ptr<trioxide::nnue::Network> active_nnue = load_embedded();
 
 void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept {
   value.middlegame = value.middlegame * numerator / denominator;
@@ -121,6 +129,15 @@ Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
 bool load_nnue(std::string_view path) {
   if (path.empty() || path == "<empty>") {
     active_nnue.reset();
+    return true;
+  }
+  if (path == trioxide::nnue::kEmbeddedNetwork) {
+    auto embedded = trioxide::nnue::load_embedded();
+    if (!embedded.has_value()) {
+      return false;
+    }
+    active_nnue =
+        std::make_unique<trioxide::nnue::Network>(std::move(*embedded));
     return true;
   }
   auto network = trioxide::nnue::load(path);

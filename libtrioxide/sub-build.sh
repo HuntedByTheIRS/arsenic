@@ -20,6 +20,13 @@ while IFS= read -r -d '' src; do
   printf '  extraflags =\n'
 done < <(find "$src_root" -path "$src_root/tests" -prune -o -name '*.cpp' -type f -print0 | sort -z)
 
+if [[ -n "${TRIOXIDE_NNUE_SOURCE:-}" && -f "$TRIOXIDE_NNUE_SOURCE" ]]; then
+  obj="$obj_dir/nnue/embedded_network.o"
+  objs+=("$obj")
+  printf 'build %s: cxx %s\n' "$obj" "$TRIOXIDE_NNUE_SOURCE"
+  printf '  extraflags =\n'
+fi
+
 printf 'build %s: ar %s\n' "$lib" "${objs[*]}"
 printf '\nbuild libtrioxide: phony %s\n' "$lib"
 

@@ -21,6 +21,7 @@ inline constexpr int kMaxHidden = 512;
 inline constexpr std::uint32_t kFormatVersion = 1;
 inline constexpr std::size_t kMagicSize = 8;
 inline constexpr const char* kMagic = "TROXNNUE";
+inline constexpr const char* kEmbeddedNetwork = "<embedded>";
 
 // Quantization constants shared with the trainer. Feature weights and output
 // weights are stored as float * kWeightScale in int16. The hidden accumulator
@@ -80,5 +81,9 @@ std::vector<std::uint8_t> serialize(const Network& network);
 std::optional<Network> deserialize(std::span<const std::uint8_t> bytes);
 bool save(const Network& network, std::string_view path);
 std::optional<Network> load(std::string_view path);
+
+// Bytes of the network compiled into the binary by build.sh.
+std::span<const std::uint8_t> embedded_bytes() noexcept;
+std::optional<Network> load_embedded();
 
 }  // namespace trioxide::nnue

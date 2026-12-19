@@ -2,6 +2,7 @@
 #include <string_view>
 
 #include "arsenic/eval.hpp"
+#include "trioxide/nnue.hpp"
 #include "trioxide/time.hpp"
 #include "trioxide/uci.hpp"
 #include "trioxide/version.hpp"
@@ -9,7 +10,7 @@
 namespace {
 
 constexpr trioxide::uci::StringOption kStringOptions[] = {
-    {"EvalFile", "<empty>"},
+    {"EvalFile", trioxide::nnue::kEmbeddedNetwork},
 };
 
 void on_string_option(std::string_view name, std::string_view value) {

@@ -12,6 +12,7 @@ EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
 
 source "$ROOT/buildstd/jobs.sh"
 source "$ROOT/buildstd/pgo.sh"
+source "$ROOT/buildstd/nnue.sh"
 
 use_sanitizers=0
 use_native=0
@@ -72,6 +73,10 @@ refresh_flags() {
 
 mkdir -p "$BUILD_DIR"
 ninja_file="$BUILD_DIR/build.ninja"
+
+if [[ $check_only -eq 0 || $run_tests -eq 1 ]]; then
+  prepare_nnue
+fi
 
 write_ninja() {
   cat > "$ninja_file" <<EOF

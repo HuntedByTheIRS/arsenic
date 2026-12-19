@@ -274,4 +274,8 @@ std::optional<Network> load(std::string_view path) {
   return deserialize(bytes);
 }
 
+std::optional<Network> load_embedded() {
+  return deserialize(embedded_bytes());
+}
+
 }  // namespace trioxide::nnue
