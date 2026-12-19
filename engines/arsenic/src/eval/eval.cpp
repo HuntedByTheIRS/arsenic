@@ -1,6 +1,10 @@
 #include "arsenic/eval.hpp"
 
+#include <memory>
+#include <string_view>
+
 #include "trioxide/evaluation.hpp"
+#include "trioxide/nnue.hpp"
 #include "trioxide/types.hpp"
 
 namespace arsenic::eval {
@@ -10,6 +14,8 @@ using trioxide::evaluation::TaperedValue;
 using trioxide::types::Score;
 
 namespace {
+
+std::unique_ptr<trioxide::nnue::Network> active_nnue;
 
 void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept {
   value.middlegame = value.middlegame * numerator / denominator;
@@ -102,11 +108,36 @@ const Parameters& parameters() noexcept {
 }  // namespace
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
+  if (active_nnue) {
+    return trioxide::nnue::evaluate(*active_nnue, position);
+  }
   return trioxide::evaluation::evaluate(position, parameters());
 }
 
 Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
   return trioxide::evaluation::evaluate_skeleton(position, parameters());
+}
+
+bool load_nnue(std::string_view path) {
+  if (path.empty() || path == "<empty>") {
+    active_nnue.reset();
+    return true;
+  }
+  auto network = trioxide::nnue::load(path);
+  if (!network.has_value()) {
+    return false;
+  }
+  active_nnue =
+      std::make_unique<trioxide::nnue::Network>(std::move(*network));
+  return true;
+}
+
+void clear_nnue() noexcept {
+  active_nnue.reset();
+}
+
+bool has_nnue() noexcept {
+  return active_nnue != nullptr;
 }
 
 }  // namespace arsenic::eval

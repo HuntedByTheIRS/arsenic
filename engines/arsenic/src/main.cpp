@@ -1,9 +1,27 @@
 #include <iostream>
+#include <string_view>
 
 #include "arsenic/eval.hpp"
 #include "trioxide/time.hpp"
 #include "trioxide/uci.hpp"
 #include "trioxide/version.hpp"
+
+namespace {
+
+constexpr trioxide::uci::StringOption kStringOptions[] = {
+    {"EvalFile", "<empty>"},
+};
+
+void on_string_option(std::string_view name, std::string_view value) {
+  if (name != "EvalFile") {
+    return;
+  }
+  if (!arsenic::eval::load_nnue(value)) {
+    std::cerr << "info string failed to load nnue file: " << value << '\n';
+  }
+}
+
+}  // namespace
 
 int main() {
   trioxide::uci::EngineInfo info{
@@ -14,6 +32,8 @@ int main() {
                              .move_overhead_ms = 30,
                              .increment_moves = 25}};
   info.skeleton_eval = arsenic::eval::evaluate_skeleton;
+  info.string_options = kStringOptions;
+  info.on_string_option = on_string_option;
   trioxide::uci::run(info, std::cin, std::cout, arsenic::eval::evaluate);
   return 0;
 }
