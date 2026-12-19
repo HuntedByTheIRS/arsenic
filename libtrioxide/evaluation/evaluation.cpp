@@ -324,8 +324,56 @@ Score pawn_island_score(const position::Position& position, Color color,
   return -penalty * static_cast<Score>(islands - 1);
 }
 
+struct EvalContext {
+  Bitboard occupied = 0;
+  std::array<Bitboard, 2> pawn_attacks{};
+  std::array<Bitboard, 2> attacks{};
+};
+
+EvalContext make_eval_context(const position::Position& position) noexcept {
+  EvalContext context;
+  context.occupied = position.occupancy();
+  for (int color_index = 0; color_index < 2; ++color_index) {
+    const Color color =
+        color_index == 0 ? Color::White : Color::Black;
+    Bitboard pawn_attacks = 0;
+    Bitboard pawns = position.pieces(color, PieceType::Pawn);
+    while (pawns != 0) {
+      pawn_attacks |= attack::pawn_attacks(color, bitboard::pop_lsb(pawns));
+    }
+    context.pawn_attacks[static_cast<std::size_t>(color_index)] = pawn_attacks;
+    Bitboard attacks = pawn_attacks;
+    Bitboard knights = position.pieces(color, PieceType::Knight);
+    while (knights != 0) {
+      attacks |= attack::knight_attacks(bitboard::pop_lsb(knights));
+    }
+    Bitboard bishops = position.pieces(color, PieceType::Bishop);
+    while (bishops != 0) {
+      attacks |= attack::bishop_attacks(bitboard::pop_lsb(bishops),
+                                        context.occupied);
+    }
+    Bitboard rooks = position.pieces(color, PieceType::Rook);
+    while (rooks != 0) {
+      attacks |= attack::rook_attacks(bitboard::pop_lsb(rooks),
+                                      context.occupied);
+    }
+    Bitboard queens = position.pieces(color, PieceType::Queen);
+    while (queens != 0) {
+      attacks |= attack::queen_attacks(bitboard::pop_lsb(queens),
+                                       context.occupied);
+    }
+    const Square king = position.king_square(color);
+    if (king != Square::None) {
+      attacks |= attack::king_attacks(king);
+    }
+    context.attacks[static_cast<std::size_t>(color_index)] = attacks;
+  }
+  return context;
+}
+
 Score hanging_piece_score(const position::Position& position, Color color,
-                          const Parameters& parameters, int phase) noexcept {
+                          const Parameters& parameters, int phase,
+                          const EvalContext& context) noexcept {
   Score penalties[5] = {};
   bool any = false;
   for (int index = static_cast<int>(PieceType::Knight);
@@ -338,7 +386,10 @@ Score hanging_piece_score(const position::Position& position, Color color,
   if (!any) {
     return 0;
   }
-  const Color enemy = types::opposite(color);
+  const Bitboard enemy_attacks =
+      context.attacks[static_cast<std::size_t>(types::opposite(color))];
+  const Bitboard own_attacks =
+      context.attacks[static_cast<std::size_t>(color)];
   Score total = 0;
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
@@ -349,13 +400,11 @@ Score hanging_piece_score(const position::Position& position, Color color,
     Bitboard pieces = position.pieces(color, type);
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
-      if (attack::attackers_to(position, square, enemy) == 0) {
-        continue;
+      const Bitboard square_mask = bitboard::square_bb(square);
+      if ((enemy_attacks & square_mask) != 0 &&
+          (own_attacks & square_mask) == 0) {
+        total -= penalties[index];
       }
-      if (attack::attackers_to(position, square, color) != 0) {
-        continue;
-      }
-      total -= penalties[index];
     }
   }
   return total;
@@ -554,7 +603,8 @@ Score pawn_storm_score(const position::Position& position, Color color,
 }
 
 Score pawn_threat_score(const position::Position& position, Color color,
-                        const Parameters& parameters, int phase) noexcept {
+                        const Parameters& parameters, int phase,
+                        const EvalContext& context) noexcept {
   Score penalties[5] = {};
   bool any = false;
   for (int index = static_cast<int>(PieceType::Pawn);
@@ -567,14 +617,8 @@ Score pawn_threat_score(const position::Position& position, Color color,
   if (!any) {
     return 0;
   }
-  const Color enemy = types::opposite(color);
-  const Bitboard enemy_pawns = position.pieces(enemy, PieceType::Pawn);
-  Bitboard attacked_squares = 0;
-  Bitboard remaining = enemy_pawns;
-  while (remaining != 0) {
-    const Square square = bitboard::pop_lsb(remaining);
-    attacked_squares |= attack::pawn_attacks(enemy, square);
-  }
+  const Bitboard attacked_squares =
+      context.pawn_attacks[static_cast<std::size_t>(types::opposite(color))];
   if (attacked_squares == 0) {
     return 0;
   }
@@ -665,9 +709,10 @@ Score rook_behind_passed_pawn_score(const position::Position& position,
 }
 
 Score mobility_score(const position::Position& position, Color color,
-                     const Parameters& parameters, int phase) noexcept {
+                     const Parameters& parameters, int phase,
+                     const EvalContext& context) noexcept {
   Score total = 0;
-  const Bitboard occupied = position.occupancy();
+  const Bitboard occupied = context.occupied;
   const Bitboard own_occupied = position.occupancy(color);
   const int trapped_threshold = parameters.trapped_mobility_threshold;
   bool need_safe = false;
@@ -680,17 +725,13 @@ Score mobility_score(const position::Position& position, Color color,
       break;
     }
   }
-  Bitboard enemy_pawn_attacks = 0;
-  if (need_safe) {
-    Bitboard enemy_pawns =
-        position.pieces(types::opposite(color), PieceType::Pawn);
-    while (enemy_pawns != 0) {
-      const Square square = bitboard::pop_lsb(enemy_pawns);
-      enemy_pawn_attacks |= attack::pawn_attacks(types::opposite(color), square);
-    }
-  }
-  for (int index = static_cast<int>(PieceType::Knight);
-       index <= static_cast<int>(PieceType::Queen); ++index) {
+  const Bitboard enemy_pawn_attacks =
+      need_safe
+          ? context.pawn_attacks[static_cast<std::size_t>(
+                types::opposite(color))]
+          : Bitboard{0};
+  const auto accumulate = [&](PieceType type, auto&& attacks_for) noexcept {
+    const int index = static_cast<int>(type);
     const Score weight = blend(parameters.mobility[index], phase);
     const Score safe_weight = blend(parameters.safe_mobility[index], phase);
     const Score trapped_weight =
@@ -698,13 +739,12 @@ Score mobility_score(const position::Position& position, Color color,
             ? blend(parameters.trapped_piece_penalty[index], phase)
             : 0;
     if (weight == 0 && safe_weight == 0 && trapped_weight == 0) {
-      continue;
+      return;
     }
-    const auto type = static_cast<PieceType>(index);
     Bitboard pieces = position.pieces(color, type);
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
-      const Bitboard attacks = attack::attacks_from(type, color, square, occupied);
+      const Bitboard attacks = attacks_for(square);
       const Bitboard moves = attacks & ~own_occupied;
       if (weight != 0 || trapped_weight != 0) {
         const Score moves_count =
@@ -731,7 +771,18 @@ Score mobility_score(const position::Position& position, Color color,
             bitboard::popcount(moves & ~enemy_pawn_attacks));
       }
     }
-  }
+  };
+  accumulate(PieceType::Knight,
+             [](Square square) { return attack::knight_attacks(square); });
+  accumulate(PieceType::Bishop, [&](Square square) {
+    return attack::bishop_attacks(square, occupied);
+  });
+  accumulate(PieceType::Rook, [&](Square square) {
+    return attack::rook_attacks(square, occupied);
+  });
+  accumulate(PieceType::Queen, [&](Square square) {
+    return attack::queen_attacks(square, occupied);
+  });
   return total;
 }
 
@@ -863,7 +914,8 @@ Score king_safety_score(const position::Position& position, Color color,
 }
 
 Score score_for_color(const position::Position& position, Color color,
-                      const Parameters& parameters, int phase) noexcept {
+                      const Parameters& parameters, int phase,
+                      const EvalContext& context) noexcept {
   Score total = 0;
   for (int index = 0; index < 6; ++index) {
     const auto type = static_cast<PieceType>(index);
@@ -891,7 +943,7 @@ Score score_for_color(const position::Position& position, Color color,
   }
   total += pawn_structure_score(position, color, parameters, phase);
   total += pawn_island_score(position, color, parameters, phase);
-  total += mobility_score(position, color, parameters, phase);
+  total += mobility_score(position, color, parameters, phase, context);
   total += king_safety_score(position, color, parameters, phase);
   total += rook_placement_score(position, color, parameters, phase);
   total += knight_outpost_score(position, color, parameters, phase);
@@ -899,8 +951,8 @@ Score score_for_color(const position::Position& position, Color color,
   total += backward_pawn_score(position, color, parameters, phase);
   total += central_pawn_score(position, color, parameters, phase);
   total += pawn_storm_score(position, color, parameters, phase);
-  total += pawn_threat_score(position, color, parameters, phase);
-  total += hanging_piece_score(position, color, parameters, phase);
+  total += pawn_threat_score(position, color, parameters, phase, context);
+  total += hanging_piece_score(position, color, parameters, phase, context);
   total += connected_pawn_score(position, color, parameters, phase);
   total += rook_behind_passed_pawn_score(position, color, parameters, phase);
   return total;
@@ -916,8 +968,11 @@ const Parameters& default_parameters() noexcept {
 types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept {
   const int phase = game_phase(position);
-  const Score white = score_for_color(position, Color::White, parameters, phase);
-  const Score black = score_for_color(position, Color::Black, parameters, phase);
+  const EvalContext context = make_eval_context(position);
+  const Score white =
+      score_for_color(position, Color::White, parameters, phase, context);
+  const Score black =
+      score_for_color(position, Color::Black, parameters, phase, context);
   const Score difference = white - black;
   const Score relative = position.side_to_move() == Color::White ? difference
                                                                  : -difference;

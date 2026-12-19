@@ -32,6 +32,7 @@ constexpr int kMaxPly = 128;
 constexpr Score kMateBound = kMateScore - kMaxPly;
 constexpr Score kDeltaMargin = 200;
 constexpr int kHistoryLimit = 100000;
+constexpr std::size_t kEvalCacheSize = 16384;
 constexpr int kRfpMaxDepth = 6;
 constexpr int kRfpMargin = 100;
 constexpr int kRfpImprovingMargin = 75;
@@ -551,7 +552,7 @@ class Searcher {
     pv_length_[0] = 0;
     const bool root_in_check =
         attack::is_in_check(position, position.side_to_move());
-    const Score root_eval = root_in_check ? 0 : eval_(position);
+    const Score root_eval = root_in_check ? 0 : eval_cached(position);
     static_eval_stack_[0] =
         root_in_check ? static_cast<Score>(kUnknownEval) : root_eval;
     for (int move_index = 0;; ++move_index) {
@@ -802,6 +803,27 @@ class Searcher {
     return a.move.raw() < b.move.raw();
   }
 
+  static bool pick_next_scored(std::vector<ScoredMove>& list,
+                               std::size_t& index, move::Move& out,
+                               int& out_score) noexcept {
+    if (index >= list.size()) {
+      return false;
+    }
+    std::size_t best = index;
+    for (std::size_t i = index + 1; i < list.size(); ++i) {
+      if (scored_before(list[i], list[best])) {
+        best = i;
+      }
+    }
+    if (best != index) {
+      std::swap(list[index], list[best]);
+    }
+    out = list[index].move;
+    out_score = list[index].score;
+    ++index;
+    return true;
+  }
+
   void init_picker(const position::Position& position,
                    const std::vector<move::Move>& moves,
                    const move::Move& tt_move, int ply) {
@@ -861,14 +883,10 @@ class Searcher {
                 losses.push_back(item);
               }
             }
-            std::sort(wins.begin(), wins.end(), scored_before);
             state.wins_ready = true;
             state.index = 0;
           }
-          if (state.index < wins.size()) {
-            out = wins[state.index].move;
-            out_score = wins[state.index].score;
-            ++state.index;
+          if (pick_next_scored(wins, state.index, out, out_score)) {
             return true;
           }
           state.phase = 3;
@@ -966,14 +984,10 @@ class Searcher {
               }
               quiets.push_back(item);
             }
-            std::sort(quiets.begin(), quiets.end(), scored_before);
             state.quiets_ready = true;
             state.index = 0;
           }
-          if (state.index < quiets.size()) {
-            out = quiets[state.index].move;
-            out_score = quiets[state.index].score;
-            ++state.index;
+          if (pick_next_scored(quiets, state.index, out, out_score)) {
             return true;
           }
           state.phase = 7;
@@ -983,14 +997,10 @@ class Searcher {
         case 7: {
           auto& losses = losing_buffers_[static_cast<std::size_t>(ply)];
           if (!state.losses_ready) {
-            std::sort(losses.begin(), losses.end(), scored_before);
             state.losses_ready = true;
             state.index = 0;
           }
-          if (state.index < losses.size()) {
-            out = losses[state.index].move;
-            out_score = losses[state.index].score;
-            ++state.index;
+          if (pick_next_scored(losses, state.index, out, out_score)) {
             return true;
           }
           state.phase = 8;
@@ -1042,6 +1052,22 @@ class Searcher {
     }
   }
 
+  Score eval_cached(const position::Position& position) noexcept {
+    const types::Key key = position.key();
+    if (key == 0) {
+      return eval_(position);
+    }
+    const std::size_t slot = static_cast<std::size_t>(key) &
+                             (kEvalCacheSize - 1);
+    if (eval_cache_keys_[slot] == key) {
+      return eval_cache_scores_[slot];
+    }
+    const Score score = eval_(position);
+    eval_cache_keys_[slot] = key;
+    eval_cache_scores_[slot] = score;
+    return score;
+  }
+
   Score quiescence(const position::Position& position, Score alpha, Score beta,
                    int ply) {
     count_node();
@@ -1052,7 +1078,7 @@ class Searcher {
       if (ply < kMaxPly) {
         pv_length_[ply] = 0;
       }
-      return eval_(position);
+      return eval_cached(position);
     }
     pv_length_[ply] = 0;
     if (ply > seldepth_) {
@@ -1068,7 +1094,7 @@ class Searcher {
 
     Score stand_pat = -kInfinity;
     if (!in_check) {
-      stand_pat = eval_(position);
+      stand_pat = eval_cached(position);
       if (stand_pat >= beta) {
         return stand_pat;
       }
@@ -1158,7 +1184,7 @@ class Searcher {
       if (ply < kMaxPly) {
         pv_length_[ply] = 0;
       }
-      return eval_(position);
+      return eval_cached(position);
     }
     pv_length_[ply] = 0;
     if (ply > seldepth_) {
@@ -1221,7 +1247,7 @@ class Searcher {
       have_static_eval = true;
     }
     if (!in_check && depth >= 2 && !have_static_eval) {
-      static_eval = eval_(position);
+      static_eval = eval_cached(position);
       have_static_eval = true;
     }
     static_eval_stack_[static_cast<std::size_t>(ply)] =
@@ -1229,7 +1255,7 @@ class Searcher {
                                         : static_eval;
     const auto ensure_static_eval = [&]() noexcept -> Score {
       if (!have_static_eval) {
-        static_eval = eval_(position);
+        static_eval = eval_cached(position);
         have_static_eval = true;
         static_eval_stack_[static_cast<std::size_t>(ply)] = static_eval;
       }
@@ -1513,6 +1539,8 @@ class Searcher {
   std::array<std::array<move::Move, 2>, static_cast<std::size_t>(kMaxPly)>
       killers_{};
   std::array<std::array<std::array<int, 64>, 64>, 2> history_{};
+  std::array<types::Key, kEvalCacheSize> eval_cache_keys_{};
+  std::array<Score, kEvalCacheSize> eval_cache_scores_{};
   std::array<std::array<std::array<move::Move, 64>, 64>, 2> counter_moves_{};
   std::array<move::Move, static_cast<std::size_t>(kMaxPly)> move_stack_{};
   std::array<std::array<move::Move, static_cast<std::size_t>(kMaxPly)>,
