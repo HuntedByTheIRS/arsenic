@@ -11,6 +11,9 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Arsenic `EvalFile` option that loads a `.nnue` network for evaluation and returns to the handcrafted evaluation when cleared (`0e0638c`).
 - `tools/nnue/train.py` trainer that reads FEN and result lines, trains on the GPU while a CPU thread prepares the next feature batch, supports an optional CPU gradient shard through `--cpu-fraction`, and exports the quantized network (`7a48445`).
 
+- Trioxide Test distributed test server, cross-platform worker, admin CLI, SQLite storage, SPRT, GitHub webhook and auto-promotion path, and stdlib result tests (`7edc2fb`, `3800500`).
+- Trioxide Test commit builds run in an optional Docker container with no network, only the worktree mounted, and a sanitized environment so PR build scripts cannot read server secrets (`0205377`).
+
 ## 0.4.1
 
 Roadmap mini-goal 0.4.1: endgame knowledge, evaluation caching, opening book depth, and Lichess deployment fixes.
