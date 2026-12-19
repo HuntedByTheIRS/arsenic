@@ -1001,6 +1001,17 @@ def build_selfplay_parser() -> argparse.ArgumentParser:
                         help="adjudicate a loss after this many plies losing by cp; 0 disables")
     parser.add_argument("--resign-plies", type=int, default=3)
     parser.add_argument("--start-fen", default=None)
+    parser.add_argument(
+        "--openings",
+        type=Path,
+        default=None,
+        help="opening file: named UCI move lines or one FEN per line",
+    )
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="merge new positions into an existing output file",
+    )
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--hash", type=int, default=64)
     parser.add_argument("--option", action="append", default=[],
@@ -1028,19 +1039,62 @@ def selfplay_command(args: argparse.Namespace) -> int:
         name, value = text.split("=", 1)
         options.append((name.strip(), value.strip()))
     rng = __import__("random").Random(args.seed)
+    openings: list[tuple[str | None, list[str]]] = []
+    if args.openings is not None:
+        if not args.openings.is_file():
+            raise SystemExit(f"opening file not found: {args.openings}")
+        for line_number, raw in enumerate(
+            args.openings.read_text(encoding="utf-8").splitlines(), 1
+        ):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if ":" in line:
+                line = line.split(":", 1)[1].strip()
+            if not line:
+                continue
+            tokens = line.split()
+            if "/" in tokens[0]:
+                openings.append((line, []))
+            else:
+                openings.append((None, tokens))
+        if not openings:
+            raise SystemExit(f"no openings found in {args.openings}")
     engine = SelfPlayEngine(args.engine, options, args.timeout)
     outcomes: dict[str, dict[str, Any]] = {}
+    if args.append and args.out.is_file():
+        for line_number, raw in enumerate(
+            args.out.read_text(encoding="utf-8").splitlines(), 1
+        ):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                fen, result_token = split_line(line)
+                value = parse_result(result_token)
+            except ValueError as error:
+                raise SystemExit(f"{args.out}:{line_number}: {error}") from error
+            key = " ".join(fen.split()[:4])
+            entry = outcomes.setdefault(key, {"fen": fen, "sum": 0.0, "count": 0})
+            entry["sum"] = float(entry["sum"]) + value
+            entry["count"] = int(entry["count"]) + 1
     total_games = 0
     total_positions = 0
     try:
         for game_index in range(args.games):
             engine.send("ucinewgame")
+            start_fen = args.start_fen
             moves: list[str] = []
+            if openings:
+                opening_fen, opening_moves = rng.choice(openings)
+                if opening_fen is not None:
+                    start_fen = opening_fen
+                moves = list(opening_moves)
             game_fens: list[str] = []
             result_token = "1/2-1/2"
             losing_streak = 0
-            for ply in range(args.max_plies):
-                engine.position(moves, args.start_fen)
+            for ply in range(len(moves), args.max_plies):
+                engine.position(moves, start_fen)
                 fen = engine.fen()
                 side = fen.split()[1]
                 if len(moves) < args.random_plies:
@@ -1130,7 +1184,7 @@ def build_train_parser() -> argparse.ArgumentParser:
         "--device",
         choices=("auto", "cuda", "cpu"),
         default="auto",
-        help="auto uses CUDA with a hybrid CPU shard when available",
+        help="auto uses CUDA when available and otherwise CPU",
     )
     parser.add_argument(
         "--cpu-fraction",
@@ -1158,6 +1212,11 @@ def build_submit_parser() -> argparse.ArgumentParser:
     parser.add_argument("--server", default="https://ttest.spectoria.dev")
     parser.add_argument("--key", default=os.environ.get("TTEST_WORKER_KEY", ""))
     parser.add_argument("--notes", default="")
+    parser.add_argument(
+        "--match-result",
+        default="",
+        help="test match evidence stored with the submission (for example result vs embedded)",
+    )
     parser.add_argument("--timeout", type=float, default=120.0)
     return parser
 
@@ -1206,6 +1265,8 @@ def submit_network(args: argparse.Namespace) -> int:
     metadata.setdefault("size", len(blob))
     if args.notes:
         metadata["notes"] = args.notes
+    if args.match_result:
+        metadata["match_evidence"] = args.match_result
     payload = {
         "filename": net_path.name,
         "nnue_b64": base64.b64encode(blob).decode("ascii"),
@@ -1248,6 +1309,7 @@ def submit_network(args: argparse.Namespace) -> int:
         f"status={result.get('status', 'unknown')} hidden={hidden} "
         f"sha256={hashlib.sha256(blob).hexdigest()}"
     )
+    print(f"track review status at {args.server.rstrip('/')}/account")
     return 0 if 200 <= status < 300 else 1
 
 
@@ -1280,9 +1342,9 @@ def inspect_network(args: argparse.Namespace) -> int:
         "manifest": str(manifest_path) if manifest is not None else None,
     }
     if isinstance(manifest, dict):
-        for field in ("validation_loss", "quantized_loss", "train_seconds", "epochs"):
-            if field in manifest:
-                info[field] = manifest[field]
+        for field, value in manifest.items():
+            if field not in info:
+                info[field] = value
     print(json.dumps(info, indent=2, sort_keys=True))
     return 0
 
@@ -1331,6 +1393,20 @@ def train_command(args: argparse.Namespace) -> int:
             raise SystemExit("CUDA was requested but is not available")
     else:
         use_cuda = torch.cuda.is_available()
+        if not use_cuda:
+            print(
+                "CUDA is not available; training on CPU. "
+                "Install a CUDA PyTorch build and verify torch.cuda.is_available() "
+                "to use the GPU.",
+                file=sys.stderr,
+                flush=True,
+            )
+    if args.cpu_fraction > 0.0 and not use_cuda:
+        print(
+            "--cpu-fraction only applies to CUDA training; ignoring it on CPU.",
+            file=sys.stderr,
+            flush=True,
+        )
     started = time.perf_counter()
     features, targets = load_dataset(args.input, args.max_positions)
     loaded = time.perf_counter() - started
@@ -1367,7 +1443,7 @@ def train_command(args: argparse.Namespace) -> int:
     hybrid = use_cuda and 0.0 < args.cpu_fraction < 1.0
     if hybrid:
         print(
-            "hybrid step: GPU and CPU gradient shards run concurrently, "
+            "hybrid step: GPU and CPU gradient splits run concurrently, "
             "gradients are summed on the CPU master",
             flush=True,
         )
