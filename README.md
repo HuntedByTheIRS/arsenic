@@ -4,7 +4,7 @@
 
 # Arsenic
 
-**A two-engine chess project built on one shared C++23 core.**
+**A post-modern competitive chess engine built on one shared C++23 core.**
 
 [![Version](https://img.shields.io/badge/version-0.4.1-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
@@ -14,11 +14,11 @@
 
 </div>
 
-Arsenic is a chess engine project built around `libtrioxide`, a shared library for board state, move generation, search, evaluation, and UCI. Two engines sit on top of it and supply their own values:
+Arsenic is a post-modern competitive chess engine built around `libtrioxide`, a shared library for board state, move generation, search, evaluation, and UCI. It aims to compete at the highest engine level, and all improvements from here are focused on making it genuinely competitive against other engines. Two engines sit on top of the library and supply their own values:
 
 | Engine       | Target                        | Style                                                   |
 | ------------ | ----------------------------- | ------------------------------------------------------- |
-| **Arsenic**  | Long time controls, high depth | Positional, fuller evaluation, stable clock use         |
+| **Arsenic**  | Highest-level competitive play | Post-modern search and evaluation with NNUE and stable clock use |
 | **Ratsbane** | Research and experiments      | Arsenic baseline plus runtime experimental scales       |
 
 Both engines speak UCI and run on Linux. The build needs bash, Ninja, and a C++23 compiler, plus python3 to generate the embedded NNUE source. curl or wget is also needed to download the official network unless `NNUE_FILE` points to a local network.
