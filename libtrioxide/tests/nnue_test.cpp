@@ -186,6 +186,62 @@ int main() {
           "removing an empty piece is ignored");
   }
 
+  // Incremental evaluator matches full evaluation across position changes.
+  {
+    Network incremental_network = make_network(4);
+    for (std::size_t index = 0;
+         index < incremental_network.feature_weights.size(); ++index) {
+      incremental_network.feature_weights[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 53) % 4001 -
+                                    2000);
+    }
+    incremental_network.feature_bias = {17, -31, 59, -73};
+    incremental_network.output_weights = {1024, -768, 512, -256};
+    incremental_network.output_bias = 2048;
+    incremental_network.format_version =
+        static_cast<int>(kFormatVersionV2);
+    IncrementalEvaluator incremental;
+    incremental.bind(incremental_network);
+    const std::string_view fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1",
+        "4k3/8/8/8/4P3/8/8/4K3 w - - 0 1",
+        "4k3/8/8/8/4P3/8/8/4K3 b - - 0 1",
+        "8/8/8/8/8/8/4P3/4K2k w - - 0 1",
+        "4k3/8/8/8/4P3/8/8/4K3 w - - 0 1"};
+    for (const std::string_view fen_text : fens) {
+      const auto parsed_position = fen::parse_fen(std::string(fen_text));
+      check(parsed_position.has_value(), "incremental test FEN parses");
+      if (!parsed_position.has_value()) {
+        continue;
+      }
+      const types::Score expected =
+          evaluate(incremental_network, *parsed_position);
+      check(incremental.evaluate(incremental_network, *parsed_position) ==
+                expected,
+            "incremental evaluator matches full board evaluation");
+    }
+    incremental.reset();
+    check(incremental.evaluate(incremental_network, *white_pawn) ==
+              evaluate(incremental_network, *white_pawn),
+          "incremental evaluator rebuilds after reset");
+    Network other = make_network(3);
+    for (std::size_t index = 0; index < other.feature_weights.size();
+         ++index) {
+      other.feature_weights[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 29) % 3001 -
+                                    1500);
+    }
+    other.feature_bias = {7, -13, 21};
+    other.output_weights = {2048, -1024, 512};
+    incremental.bind(other);
+    check(incremental.evaluate(other, *white_pawn) ==
+              evaluate(other, *white_pawn),
+          "incremental evaluator rebinds to a new network");
+  }
+
   // Serialization round trip, file IO, and corruption handling.
   Network network = make_network(3);
   for (std::size_t index = 0; index < network.feature_weights.size();

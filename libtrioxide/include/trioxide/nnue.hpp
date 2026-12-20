@@ -68,6 +68,27 @@ struct Accumulator {
   std::array<std::int32_t, kMaxHidden> values{};
 };
 
+// Keeps both side-to-move perspective accumulators warm across evaluations.
+// Callers bind the network once, then evaluate positions in any order; moved,
+// captured, castled, en-passant and promoted pieces are updated incrementally
+// from the previous board snapshot. Bind again when the network changes.
+class IncrementalEvaluator {
+ public:
+  IncrementalEvaluator() noexcept = default;
+
+  void bind(const Network& network) noexcept;
+  void reset() noexcept;
+  types::Score evaluate(const Network& network,
+                        const position::Position& position) noexcept;
+
+ private:
+  const Network* network_ = nullptr;
+  bool initialized_ = false;
+  std::array<types::Piece, 64> board_{};
+  Accumulator white_{};
+  Accumulator black_{};
+};
+
 // Returns -1 for Piece::None or an invalid square. color_relative selects the
 // version 2 piece-color layout instead of the version 1 absolute-color layout.
 int feature_index(types::Piece piece, types::Square square,

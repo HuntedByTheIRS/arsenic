@@ -1,5 +1,6 @@
 #include "arsenic/eval.hpp"
 
+#include <atomic>
 #include <memory>
 #include <string_view>
 
@@ -24,6 +25,7 @@ std::unique_ptr<trioxide::nnue::Network> load_embedded() {
 }
 
 std::unique_ptr<trioxide::nnue::Network> active_nnue = load_embedded();
+std::atomic<std::uint64_t> active_nnue_generation{1};
 
 void scale_tapered(TaperedValue& value, int numerator, int denominator) noexcept {
   value.middlegame = value.middlegame * numerator / denominator;
@@ -117,7 +119,15 @@ const Parameters& parameters() noexcept {
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
   if (active_nnue) {
-    return trioxide::nnue::evaluate(*active_nnue, position);
+    thread_local trioxide::nnue::IncrementalEvaluator evaluator;
+    thread_local std::uint64_t seen_generation = 0;
+    const std::uint64_t generation =
+        active_nnue_generation.load(std::memory_order_acquire);
+    if (seen_generation != generation) {
+      evaluator.bind(*active_nnue);
+      seen_generation = generation;
+    }
+    return evaluator.evaluate(*active_nnue, position);
   }
   return trioxide::evaluation::evaluate(position, parameters());
 }
@@ -129,6 +139,7 @@ Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
 bool load_nnue(std::string_view path) {
   if (path.empty() || path == "<empty>") {
     active_nnue.reset();
+    active_nnue_generation.fetch_add(1, std::memory_order_release);
     return true;
   }
   if (path == trioxide::nnue::kEmbeddedNetwork) {
@@ -138,6 +149,7 @@ bool load_nnue(std::string_view path) {
     }
     active_nnue =
         std::make_unique<trioxide::nnue::Network>(std::move(*embedded));
+    active_nnue_generation.fetch_add(1, std::memory_order_release);
     return true;
   }
   auto network = trioxide::nnue::load(path);
@@ -146,11 +158,13 @@ bool load_nnue(std::string_view path) {
   }
   active_nnue =
       std::make_unique<trioxide::nnue::Network>(std::move(*network));
+  active_nnue_generation.fetch_add(1, std::memory_order_release);
   return true;
 }
 
 void clear_nnue() noexcept {
   active_nnue.reset();
+  active_nnue_generation.fetch_add(1, std::memory_order_release);
 }
 
 bool has_nnue() noexcept {

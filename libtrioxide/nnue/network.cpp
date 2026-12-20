@@ -103,6 +103,59 @@ Score evaluate(const Network& network,
   return evaluate(network, accumulator);
 }
 
+void IncrementalEvaluator::bind(const Network& network) noexcept {
+  network_ = &network;
+  initialized_ = false;
+}
+
+void IncrementalEvaluator::reset() noexcept {
+  network_ = nullptr;
+  initialized_ = false;
+}
+
+Score IncrementalEvaluator::evaluate(
+    const Network& network, const position::Position& position) noexcept {
+  if (!network.is_loaded()) {
+    return 0;
+  }
+  if (!initialized_ || network_ != &network) {
+    network_ = &network;
+    reset_accumulator(white_, network);
+    reset_accumulator(black_, network);
+    for (int index = 0; index < 64; ++index) {
+      const Square square = static_cast<Square>(index);
+      const Piece piece = position.piece_on(square);
+      board_[static_cast<std::size_t>(index)] = piece;
+      if (piece != Piece::None) {
+        add_piece(white_, network, piece, square, Color::White);
+        add_piece(black_, network, piece, square, Color::Black);
+      }
+    }
+    initialized_ = true;
+  } else {
+    for (int index = 0; index < 64; ++index) {
+      const Square square = static_cast<Square>(index);
+      const Piece now = position.piece_on(square);
+      const Piece old = board_[static_cast<std::size_t>(index)];
+      if (now == old) {
+        continue;
+      }
+      if (old != Piece::None) {
+        remove_piece(white_, network, old, square, Color::White);
+        remove_piece(black_, network, old, square, Color::Black);
+      }
+      if (now != Piece::None) {
+        add_piece(white_, network, now, square, Color::White);
+        add_piece(black_, network, now, square, Color::Black);
+      }
+      board_[static_cast<std::size_t>(index)] = now;
+    }
+  }
+  const Accumulator& active =
+      position.side_to_move() == Color::White ? white_ : black_;
+  return trioxide::nnue::evaluate(network, active);
+}
+
 std::vector<std::uint8_t> serialize(const Network& network) {
   std::vector<std::uint8_t> bytes;
   if (!network.is_loaded()) {
