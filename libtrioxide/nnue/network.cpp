@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "trioxide/bitboard.hpp"
 #include "trioxide/types.hpp"
 
 namespace trioxide::nnue {
@@ -88,8 +89,41 @@ int feature_index(Piece piece, Square square, Color perspective,
   return piece_index * 64 + relative_square;
 }
 
+int output_bucket_for(const Network& network,
+                      const position::Position& position) noexcept {
+  const int buckets =
+      network.output_buckets > 0 ? network.output_buckets : 1;
+  if (buckets <= 1) {
+    return 0;
+  }
+  const int divisor = (32 + buckets - 1) / buckets;
+  const int pieces = bitboard::popcount(position.occupancy());
+  const int bucket = (pieces - 2) / divisor;
+  return std::clamp(bucket, 0, buckets - 1);
+}
+
 Score evaluate(const Network& network,
                const position::Position& position) noexcept {
+  if (network.format_version ==
+      static_cast<int>(kFormatVersionV4)) {
+    Accumulator white;
+    Accumulator black;
+    reset_accumulator(white, network);
+    reset_accumulator(black, network);
+    for (int index = 0; index < 64; ++index) {
+      const Square square = static_cast<Square>(index);
+      const Piece piece = position.piece_on(square);
+      if (piece != Piece::None) {
+        add_piece(white, network, piece, square, Color::White);
+        add_piece(black, network, piece, square, Color::Black);
+      }
+    }
+    const bool white_to_move = position.side_to_move() == Color::White;
+    const Accumulator& stm = white_to_move ? white : black;
+    const Accumulator& ntm = white_to_move ? black : white;
+    return evaluate_dual(network, stm, ntm,
+                         output_bucket_for(network, position));
+  }
   Accumulator accumulator;
   reset_accumulator(accumulator, network);
   const Color perspective = position.side_to_move();
@@ -153,6 +187,13 @@ Score IncrementalEvaluator::evaluate(
   }
   const Accumulator& active =
       position.side_to_move() == Color::White ? white_ : black_;
+  if (network.format_version ==
+      static_cast<int>(kFormatVersionV4)) {
+    const Accumulator& other =
+        position.side_to_move() == Color::White ? black_ : white_;
+    return evaluate_dual(network, active, other,
+                         output_bucket_for(network, position));
+  }
   return trioxide::nnue::evaluate(network, active);
 }
 
@@ -161,13 +202,21 @@ std::vector<std::uint8_t> serialize(const Network& network) {
   if (!network.is_loaded()) {
     return bytes;
   }
-  bytes.reserve(kHeaderSize + network.feature_weights.size() * 2 +
+  const bool dual =
+      network.format_version == static_cast<int>(kFormatVersionV4);
+  const std::size_t header_size = kHeaderSize + (dual ? 8 : 0);
+  bytes.reserve(header_size + network.feature_weights.size() * 2 +
                 network.feature_bias.size() * 2 +
-                network.output_weights.size() * 2 + 4 + 4);
+                network.output_weights.size() * 2 +
+                (dual ? network.output_biases.size() * 4 : 4) + 4);
   bytes.insert(bytes.end(), kMagic, kMagic + kMagicSize);
   append_u32(bytes, static_cast<std::uint32_t>(network.format_version));
   append_u32(bytes, static_cast<std::uint32_t>(kInputs));
   append_u32(bytes, static_cast<std::uint32_t>(network.hidden));
+  if (dual) {
+    append_u32(bytes, static_cast<std::uint32_t>(network.output_buckets));
+    append_u32(bytes, static_cast<std::uint32_t>(network.eval_scale));
+  }
   for (const std::int16_t value : network.feature_weights) {
     append_i16(bytes, value);
   }
@@ -177,7 +226,13 @@ std::vector<std::uint8_t> serialize(const Network& network) {
   for (const std::int16_t value : network.output_weights) {
     append_i16(bytes, value);
   }
-  append_i32(bytes, network.output_bias);
+  if (dual) {
+    for (const std::int32_t bias : network.output_biases) {
+      append_i32(bytes, bias);
+    }
+  } else {
+    append_i32(bytes, network.output_bias);
+  }
   const std::uint32_t checksum = fnv1a(bytes);
   append_u32(bytes, checksum);
   return bytes;
@@ -191,7 +246,13 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     return std::nullopt;
   }
   const std::uint32_t version = read_u32(bytes.subspan(kMagicSize));
-  if (version != kFormatVersionV1 && version != kFormatVersionV2) {
+  const bool dual = version == kFormatVersionV4;
+  if (version != kFormatVersionV1 && version != kFormatVersionV2 &&
+      !dual) {
+    return std::nullopt;
+  }
+  const std::size_t header_size = kHeaderSize + (dual ? 8 : 0);
+  if (bytes.size() < header_size + 4) {
     return std::nullopt;
   }
   const std::uint32_t inputs =
@@ -202,11 +263,28 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
       hidden > static_cast<std::uint32_t>(kMaxHidden)) {
     return std::nullopt;
   }
+  std::uint32_t buckets = 1;
+  std::uint32_t eval_scale = kDualEvalScaleQ8;
+  if (dual) {
+    buckets = read_u32(bytes.subspan(kHeaderSize));
+    eval_scale = read_u32(bytes.subspan(kHeaderSize + 4));
+    if (buckets == 0 ||
+        buckets > static_cast<std::uint32_t>(kMaxOutputBuckets) ||
+        eval_scale == 0) {
+      return std::nullopt;
+    }
+  }
   const std::size_t weight_count =
       static_cast<std::size_t>(kInputs) * static_cast<std::size_t>(hidden);
-  const std::size_t expected_size = kHeaderSize + weight_count * 2 +
-                                    static_cast<std::size_t>(hidden) * 2 +
-                                    static_cast<std::size_t>(hidden) * 2 + 4 + 4;
+  const std::size_t output_count =
+      static_cast<std::size_t>(hidden) *
+      (dual ? 2 * static_cast<std::size_t>(buckets) : 1);
+  const std::size_t bias_bytes =
+      dual ? static_cast<std::size_t>(buckets) * 4 : 4;
+  const std::size_t expected_size =
+      header_size + weight_count * 2 +
+      static_cast<std::size_t>(hidden) * 2 + output_count * 2 +
+      bias_bytes + 4;
   if (bytes.size() != expected_size) {
     return std::nullopt;
   }
@@ -220,10 +298,12 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
   Network network;
   network.hidden = static_cast<int>(hidden);
   network.format_version = static_cast<int>(version);
+  network.output_buckets = static_cast<int>(buckets);
+  network.eval_scale = static_cast<int>(eval_scale);
   network.feature_weights.resize(weight_count);
   network.feature_bias.resize(hidden);
-  network.output_weights.resize(hidden);
-  std::size_t offset = kHeaderSize;
+  network.output_weights.resize(output_count);
+  std::size_t offset = header_size;
   for (std::int16_t& value : network.feature_weights) {
     value = static_cast<std::int16_t>(read_u16(bytes.subspan(offset)));
     offset += 2;
@@ -236,7 +316,16 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     value = static_cast<std::int16_t>(read_u16(bytes.subspan(offset)));
     offset += 2;
   }
-  network.output_bias = static_cast<std::int32_t>(read_u32(bytes.subspan(offset)));
+  if (dual) {
+    network.output_biases.resize(buckets);
+    for (std::int32_t& bias : network.output_biases) {
+      bias = static_cast<std::int32_t>(read_u32(bytes.subspan(offset)));
+      offset += 4;
+    }
+  } else {
+    network.output_bias =
+        static_cast<std::int32_t>(read_u32(bytes.subspan(offset)));
+  }
   return network;
 }
 

@@ -20,13 +20,27 @@ namespace trioxide::nnue {
 // same half of the weight table serves both colors; Black also mirrors ranks.
 // Both layouts flip squares for Black so the same weights serve both colors.
 inline constexpr int kInputs = 64 * 12;
-inline constexpr int kMaxHidden = 512;
+inline constexpr int kMaxHidden = 1024;
+inline constexpr int kMaxOutputBuckets = 8;
 inline constexpr std::uint32_t kFormatVersionV1 = 1;
 inline constexpr std::uint32_t kFormatVersionV2 = 2;
+inline constexpr std::uint32_t kFormatVersionV4 = 4;
 inline constexpr std::uint32_t kFormatVersion = kFormatVersionV2;
 inline constexpr std::size_t kMagicSize = 8;
 inline constexpr const char* kMagic = "TROXNNUE";
 inline constexpr const char* kEmbeddedNetwork = "<embedded>";
+
+// Version 4 is the Bullet dual-perspective SCReLU layout. Each side keeps an
+// accumulator over kInputs color-relative features, and the output layer reads
+// both the side-to-move and opposite-side accumulators through kMaxOutputBuckets
+// material buckets. Feature weights are quantized by kDualActivationLimit and
+// output weights by kDualOutputWeightScale.
+inline constexpr int kDualActivationLimit = 255;
+inline constexpr int kDualOutputWeightScale = 64;
+inline constexpr int kDualEvalScale = 400;
+// Stored as a Q8 fixed point value so non-integer eval scales are exact to
+// within 1/256 while the header stays fixed width.
+inline constexpr int kDualEvalScaleQ8 = kDualEvalScale * 256;
 
 // Quantization constants shared with the trainer. Feature weights and output
 // weights are stored as float * kWeightScale in int16. The hidden accumulator
@@ -45,22 +59,41 @@ struct Network {
   // Version 1 uses absolute piece colors; version 2 uses color-relative
   // piece types. Manual constructions default to version 1.
   int format_version = static_cast<int>(kFormatVersionV1);
+  // Version 4 uses dual-perspective SCReLU output buckets. Versions 1 and 2
+  // have a single output row.
+  int output_buckets = 1;
+  // Version 4 eval scale in Q8 fixed point (scale * 256); versions 1 and 2
+  // ignore it.
+  int eval_scale = kDualEvalScaleQ8;
   // Row major [kInputs][hidden], so one feature is a contiguous weight row.
   std::vector<std::int16_t> feature_weights;
   std::vector<std::int16_t> feature_bias;
+  // Versions 1 and 2: [hidden]. Version 4: [output_buckets][2 * hidden],
+  // with the side-to-move half first and the opposite-side half second.
   std::vector<std::int16_t> output_weights;
   // Output bias already scaled by kActivationScale * kWeightScale.
+  // Versions 1 and 2 use output_bias; version 4 uses output_biases.
   std::int32_t output_bias = 0;
+  std::vector<std::int32_t> output_biases;
 
   bool is_loaded() const noexcept {
+    const bool dual = format_version == static_cast<int>(kFormatVersionV4);
+    const int buckets = output_buckets > 0 ? output_buckets : 1;
     return hidden > 0 && hidden <= kMaxHidden &&
            (format_version == static_cast<int>(kFormatVersionV1) ||
-            format_version == static_cast<int>(kFormatVersionV2)) &&
+            format_version == static_cast<int>(kFormatVersionV2) || dual) &&
+           (dual ? buckets >= 1 && buckets <= kMaxOutputBuckets &&
+                       eval_scale > 0 &&
+                       output_biases.size() ==
+                           static_cast<std::size_t>(buckets)
+                 : buckets == 1) &&
            feature_weights.size() ==
                static_cast<std::size_t>(kInputs) *
                    static_cast<std::size_t>(hidden) &&
            feature_bias.size() == static_cast<std::size_t>(hidden) &&
-           output_weights.size() == static_cast<std::size_t>(hidden);
+           output_weights.size() ==
+               static_cast<std::size_t>(hidden) *
+                   static_cast<std::size_t>(dual ? 2 * buckets : 1);
   }
 };
 
@@ -106,6 +139,12 @@ void remove_piece(Accumulator& accumulator, const Network& network,
 // Score in centipawns from the perspective used to build the accumulator.
 types::Score evaluate(const Network& network,
                       const Accumulator& accumulator) noexcept;
+// Version 4 dual-perspective SCReLU output:
+// both accumulators contribute through the selected output bucket.
+types::Score evaluate_dual(const Network& network,
+                           const Accumulator& stm,
+                           const Accumulator& ntm,
+                           int output_bucket) noexcept;
 types::Score evaluate(const Network& network,
                       const position::Position& position) noexcept;
 

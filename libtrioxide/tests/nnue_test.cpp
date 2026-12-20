@@ -242,6 +242,89 @@ int main() {
           "incremental evaluator rebinds to a new network");
   }
 
+  // Dual-perspective SCReLU networks, output buckets, serialization and
+  // incremental evaluation.
+  {
+    Network dual = make_network(2);
+    dual.format_version = static_cast<int>(kFormatVersionV4);
+    dual.output_buckets = 2;
+    dual.eval_scale = 400 * 256;
+    dual.feature_weights.assign(
+        static_cast<std::size_t>(kInputs) * 2, 0);
+    dual.feature_bias = {10, -20};
+    dual.output_weights.assign(2 * 2 * 2, 0);
+    dual.output_biases = {0, 0};
+    const int own_pawn = feature_index(Piece::WhitePawn, Square::E4,
+                                       Color::White, true);
+    const int opponent_pawn =
+        feature_index(Piece::WhitePawn, Square::E4, Color::Black, true);
+    dual.feature_weights[static_cast<std::size_t>(own_pawn) * 2] = 300;
+    dual.feature_weights[static_cast<std::size_t>(own_pawn) * 2 + 1] = -100;
+    dual.feature_weights[static_cast<std::size_t>(opponent_pawn) * 2] =
+        -50;
+    dual.feature_weights[static_cast<std::size_t>(opponent_pawn) * 2 + 1] =
+        200;
+    // Bucket 0: stm weights [1024, 512], ntm weights [256, 768].
+    dual.output_weights[0] = 1024;
+    dual.output_weights[1] = 512;
+    dual.output_weights[2] = 256;
+    dual.output_weights[3] = 768;
+    // Bucket 1: different weights.
+    dual.output_weights[4] = 0;
+    dual.output_weights[5] = 1024;
+    dual.output_weights[6] = -512;
+    dual.output_weights[7] = 256;
+    dual.output_biases = {100, 200};
+    check(dual.is_loaded(), "dual network is loaded");
+    check(evaluate(dual, *white_pawn) != 0, "dual evaluation runs");
+    const auto serialized_dual = serialize(dual);
+    check(!serialized_dual.empty(), "serialize dual network");
+    const auto parsed_dual = deserialize(serialized_dual);
+    check(parsed_dual.has_value() &&
+              parsed_dual->format_version ==
+                  static_cast<int>(kFormatVersionV4) &&
+              parsed_dual->output_buckets == 2 &&
+              parsed_dual->eval_scale == 400 * 256 &&
+              parsed_dual->output_weights == dual.output_weights &&
+              parsed_dual->output_biases == dual.output_biases,
+          "dual network round trips");
+
+    const auto startpos = fen::parse_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    const auto endgame = fen::parse_fen(
+        "4k3/8/8/8/4P3/8/8/4K3 w - - 0 1");
+    check(startpos.has_value() && endgame.has_value(),
+          "dual test FENs parse");
+    if (startpos.has_value() && endgame.has_value()) {
+      Accumulator white;
+      Accumulator black;
+      reset_accumulator(white, dual);
+      reset_accumulator(black, dual);
+      for (int index = 0; index < 64; ++index) {
+        const auto square = static_cast<Square>(index);
+        const Piece piece = startpos->piece_on(square);
+        if (piece != Piece::None) {
+          add_piece(white, dual, piece, square, Color::White);
+          add_piece(black, dual, piece, square, Color::Black);
+        }
+      }
+      const auto expected_start =
+          evaluate_dual(dual, white, black, 1);
+      check(evaluate(dual, *startpos) == expected_start,
+            "dual full evaluation selects the material bucket");
+      IncrementalEvaluator dual_incremental;
+      dual_incremental.bind(dual);
+      check(dual_incremental.evaluate(dual, *startpos) ==
+                expected_start,
+            "dual incremental evaluation matches full evaluation");
+      const auto expected_end = evaluate(dual, *endgame);
+      check(expected_end != expected_start,
+            "dual output bucket changes the score");
+      check(dual_incremental.evaluate(dual, *endgame) == expected_end,
+            "dual incremental evaluator diffs between positions");
+    }
+  }
+
   // Serialization round trip, file IO, and corruption handling.
   Network network = make_network(3);
   for (std::size_t index = 0; index < network.feature_weights.size();
