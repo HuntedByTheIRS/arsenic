@@ -67,6 +67,12 @@ int main() {
         "white pawn e4 is mirrored from black");
   check(feature_index(Piece::BlackPawn, Square::E7, Color::Black) == 396,
         "black pawn e7 from black");
+  check(feature_index(Piece::WhitePawn, Square::E4, Color::White, true) == 28,
+        "v2 white pawn e4 from white");
+  check(feature_index(Piece::WhitePawn, Square::E4, Color::Black, true) == 420,
+        "v2 white pawn e4 is opponent from black");
+  check(feature_index(Piece::BlackPawn, Square::E7, Color::Black, true) == 12,
+        "v2 black pawn e7 is own pawn from black");
   check(feature_index(Piece::None, Square::E4, Color::White) == -1,
         "empty piece has no feature");
   check(feature_index(Piece::WhiteKing, Square::None, Color::White) == -1,
@@ -117,6 +123,16 @@ int main() {
                        0, -1024);
     check(evaluate(network, *white_pawn) == 0,
           "negative hidden activation clamps to zero");
+
+    Network color_relative = make_network(1);
+    color_relative.format_version = 2;
+    set_feature_weight(color_relative,
+                       feature_index(Piece::WhitePawn, Square::E4,
+                                     Color::Black, true),
+                       0, 1024);
+    color_relative.output_weights[0] = 1024;
+    check(evaluate(color_relative, *black_to_move) == 1,
+          "v2 color-relative layout uses the own-color weight row");
   }
 
   // Accumulator updates must match a from-scratch evaluation and survive a
@@ -187,6 +203,8 @@ int main() {
   check(parsed.has_value(), "deserialize valid network");
   if (parsed.has_value()) {
     check(parsed->hidden == network.hidden, "hidden size round trip");
+    check(parsed->format_version == network.format_version,
+          "format version round trip");
     check(parsed->feature_weights == network.feature_weights,
           "feature weights round trip");
     check(parsed->feature_bias == network.feature_bias,

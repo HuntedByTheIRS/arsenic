@@ -7,7 +7,7 @@
 - `inspect` validates a `.nnue` file and prints its metadata.
 - `submit` uploads a finished network to Trioxide Test for review.
 
-The exported TROXNNUE v1 file is evaluated by `trioxide::nnue` in libtrioxide and loaded by Arsenic through `EvalFile`. `train.py` is a compatibility wrapper around the same tool for older commands.
+The exported TROXNNUE v2 file is evaluated by `trioxide::nnue` in libtrioxide and loaded by Arsenic through `EvalFile`. Version 1 networks remain loadable with the original absolute-color feature layout. `train.py` is a compatibility wrapper around the same tool for older commands.
 
 ## Setup
 
@@ -66,7 +66,7 @@ rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
   --hidden 256 --epochs 20 --batch-size 1024
 ```
 
-The trainer writes `arsenic.nnue` and a metadata sidecar `arsenic.nnue.json`. Use `--manifest PATH` to choose another sidecar path, `--notes TEXT` to record a short description, and `--init-net NET.nnue` to warm-start a run from an existing TROXNNUE v1 network. When `--init-net` is used, the network's hidden size replaces the default hidden size. The sidecar records float and quantized validation loss, correlation, position count, epochs, batch size, learning rate, weight decay, seed, device, dataset and init network names, training time, throughput, and int16 saturation counts.
+The trainer writes `arsenic.nnue` and a metadata sidecar `arsenic.nnue.json`. Use `--manifest PATH` to choose another sidecar path, `--notes TEXT` to record a short description, `--format-version 1|2` to choose the feature layout, and `--init-net NET.nnue` to warm-start a run from an existing TROXNNUE network of the same format version. When `--init-net` is used, its format version and hidden size replace the defaults. The sidecar records float and quantized validation loss, correlation, position count, epochs, batch size, learning rate, weight decay, seed, device, dataset and init network names, training time, throughput, and int16 saturation counts.
 
 The model uses a sparse feature bag for the 768 inputs, matching the accumulator layout in libtrioxide, so each position only touches its active piece squares. On CUDA the default pipeline runs GPU training with a CPU thread preparing the next feature batch, which overlaps batch construction with GPU weight updates. `--cpu-fraction` above zero instead splits each batch between a GPU copy and a CPU copy of the model, runs both forward and backward passes concurrently, sums their gradients into a full-batch gradient, and steps a CPU master. Leave `--cpu-fraction` at zero for the fastest measured setup on the RTX 5070 Ti; CPU-only machines use `--device cpu`. Training uses AdamW with `--weight-decay` defaulting to 0, so regularization does not overwhelm the small WDL gradients at initialization.
 
@@ -113,7 +113,7 @@ Distributed shard training through TTest is disabled by default. `ttest/nnue_wor
 
 ## File format
 
-TROXNNUE v1 is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fields for format version (1), inputs (768), and hidden size, then `int16` feature weights in `[768][hidden]` row-major order, `int16` feature bias, `int16` output weights, an `int32` scaled output bias, and a trailing FNV-1a `uint32` checksum over everything before it.
+TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fields for format version, inputs (768), and hidden size, then `int16` feature weights in `[768][hidden]` row-major order, `int16` feature bias, `int16` output weights, an `int32` scaled output bias, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 uses absolute piece colors with mirrored squares for Black. Version 2 maps pieces to color-relative own and opponent types before mirroring squares for Black, so both colors share feature rows and train from twice the effective data. `inspect` reports the file version.
 
 ## Using the network
 

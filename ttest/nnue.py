@@ -26,7 +26,8 @@ MIN_WEIGHT = -32768
 MAX_OUTPUT_BIAS = 2**31 - 1
 MIN_OUTPUT_BIAS = -(2**31)
 MAGIC = b"TROXNNUE"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
 WEIGHT_KEYS = (
     "feature_weights",
@@ -308,7 +309,7 @@ def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
     if len(data) < 28 or data[:8] != MAGIC:
         raise NnueError("file is not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
-    if version != FORMAT_VERSION:
+    if version not in SUPPORTED_FORMAT_VERSIONS:
         raise NnueError(f"unsupported TROXNNUE format version {version}")
     if inputs != INPUTS:
         raise NnueError(f"network has {inputs} inputs, expected {INPUTS}")

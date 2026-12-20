@@ -1349,7 +1349,7 @@ class TTestCase(unittest.TestCase):
         assert candidate is not None
         meta = json.loads(candidate["metadata_json"])
         self.assertEqual(meta["format"], "TROXNNUE")
-        self.assertEqual(meta["format_version"], 1)
+        self.assertEqual(meta["format_version"], 2)
         self.assertEqual(meta["inputs"], 768)
         self.assertEqual(meta["hidden"], 10)
         self.assertEqual(meta["sha256"], sha)

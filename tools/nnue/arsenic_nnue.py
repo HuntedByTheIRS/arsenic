@@ -18,7 +18,7 @@ overlaps with GPU compute. With ``--cpu-fraction`` between 0 and 1, each batch
 is split between a GPU model copy and a CPU model copy with identical weights.
 Both shards run forward and backward concurrently, their gradients sum to the
 full-batch gradient, and the CPU master takes one optimizer step. The exported
-file uses the TROXNNUE v1 layout and is loaded by Arsenic through ``EvalFile``.
+file uses the TROXNNUE v2 layout and is loaded by Arsenic through ``EvalFile``.
 """
 
 from __future__ import annotations
@@ -63,7 +63,8 @@ MIN_WEIGHT = -32768
 MAX_OUTPUT_BIAS = 2**31 - 1
 MIN_OUTPUT_BIAS = -(2**31)
 MAGIC = b"TROXNNUE"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+SUPPORTED_FORMAT_VERSIONS = (1, 2)
 WDL_SCALE = 0.00368208
 
 PIECE_INDEX = {piece: index for index, piece in enumerate("PNBRQK")}
@@ -122,7 +123,7 @@ def split_line(line: str) -> tuple[str, str]:
     return " ".join(fields[:-1]), fields[-1]
 
 
-def parse_fen(fen: str) -> tuple[list[int], bool]:
+def parse_fen(fen: str, color_relative: bool = False) -> tuple[list[int], bool]:
     fields = fen.split()
     if len(fields) < 2 or fields[1] not in ("w", "b"):
         raise ValueError("FEN needs a board and side to move")
@@ -141,6 +142,8 @@ def parse_fen(fen: str) -> tuple[list[int], bool]:
             piece_index = PIECE_INDEX.get(character)
             if piece_index is None or file_index >= 8:
                 raise ValueError(f"invalid board character '{character}'")
+            if color_relative and black_to_move:
+                piece_index = (piece_index + 6) % 12
             square = rank * 8 + file_index
             relative = square ^ 56 if black_to_move else square
             features.append(piece_index * 64 + relative)
@@ -152,7 +155,9 @@ def parse_fen(fen: str) -> tuple[list[int], bool]:
     return features, black_to_move
 
 
-def load_dataset(path: Path, max_positions: int | None) -> tuple[np.ndarray, np.ndarray]:
+def load_dataset(
+    path: Path, max_positions: int | None, color_relative: bool = True
+) -> tuple[np.ndarray, np.ndarray]:
     capacity = 1024
     features = np.empty((capacity, MAX_PIECES), dtype=np.uint16)
     targets = np.empty(capacity, dtype=np.float32)
@@ -164,7 +169,7 @@ def load_dataset(path: Path, max_positions: int | None) -> tuple[np.ndarray, np.
                 continue
             try:
                 fen, result_token = split_line(line)
-                pieces, black_to_move = parse_fen(fen)
+                pieces, black_to_move = parse_fen(fen, color_relative)
                 result = parse_result(result_token)
             except ValueError as error:
                 raise SystemExit(f"{path}:{line_number}: {error}") from error
@@ -289,9 +294,10 @@ def serialize(
     b1_q: np.ndarray,
     w2_q: np.ndarray,
     b2_q: int,
+    version: int = FORMAT_VERSION,
 ) -> bytes:
     hidden = int(w1_q.shape[1])
-    header = MAGIC + struct.pack("<III", FORMAT_VERSION, INPUTS, hidden)
+    header = MAGIC + struct.pack("<III", version, INPUTS, hidden)
     payload = (
         header
         + w1_q.astype("<i2").tobytes(order="C")
@@ -733,12 +739,11 @@ def train_distributed(
     }
 
 
-def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
-    """Parse a TROXNNUE v1 file into float weights for warm starts."""
+def nnue_format_version(data: bytes) -> int:
     if len(data) < 28 or data[:8] != b"TROXNNUE":
         raise ValueError("not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
-    if version != 1:
+    if version not in SUPPORTED_FORMAT_VERSIONS:
         raise ValueError(f"unsupported TROXNNUE version {version}")
     if inputs != INPUTS:
         raise ValueError(f"network has {inputs} inputs, expected {INPUTS}")
@@ -750,6 +755,13 @@ def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
     checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
     if checksum != fnv1a32(data[:-4]):
         raise ValueError("network checksum does not match")
+    return int(version)
+
+
+def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
+    """Parse a TROXNNUE v1 or v2 file into float weights for warm starts."""
+    nnue_format_version(data)
+    hidden = struct.unpack_from("<I", data, 16)[0]
     offset = 20
     feature_weights = (
         np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
@@ -1171,7 +1183,14 @@ def build_train_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--hidden", type=int, default=256)
     parser.add_argument("--init-net", type=Path, default=None,
-                        help="warm-start from an existing TROXNNUE v1 file")
+                        help="warm-start from an existing TROXNNUE file")
+    parser.add_argument(
+        "--format-version",
+        type=int,
+        choices=SUPPORTED_FORMAT_VERSIONS,
+        default=None,
+        help="TROXNNUE format version (default 2, or the initial network version)",
+    )
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -1257,8 +1276,9 @@ def submit_network(args: argparse.Namespace) -> int:
         if isinstance(loaded, dict):
             metadata = loaded
     hidden = int(weights["feature_weights"].shape[1])
+    version = nnue_format_version(blob)
     metadata.setdefault("format", "TROXNNUE")
-    metadata.setdefault("format_version", 1)
+    metadata.setdefault("format_version", version)
     metadata.setdefault("inputs", INPUTS)
     metadata.setdefault("hidden", hidden)
     metadata.setdefault("sha256", hashlib.sha256(blob).hexdigest())
@@ -1334,7 +1354,7 @@ def inspect_network(args: argparse.Namespace) -> int:
     info = {
         "path": str(net_path),
         "format": "TROXNNUE",
-        "format_version": 1,
+        "format_version": nnue_format_version(blob),
         "inputs": INPUTS,
         "hidden": int(weights["feature_weights"].shape[1]),
         "size": len(blob),
@@ -1364,12 +1384,14 @@ def train_command(args: argparse.Namespace) -> int:
         raise SystemExit("--max-positions must be at least 2")
     init_weights = None
     init_sha = ""
+    init_version = None
     if args.init_net is not None:
         if not args.init_net.is_file():
             raise SystemExit(f"initial network not found: {args.init_net}")
         init_blob = args.init_net.read_bytes()
         try:
             init_weights = parse_nnue_weights(init_blob)
+            init_version = nnue_format_version(init_blob)
         except ValueError as error:
             raise SystemExit(f"invalid initial network: {error}") from error
         init_sha = hashlib.sha256(init_blob).hexdigest()
@@ -1379,6 +1401,15 @@ def train_command(args: argparse.Namespace) -> int:
                 f"--hidden {args.hidden} does not match initial network hidden {hidden}"
             )
         args.hidden = hidden
+    if args.format_version is None:
+        args.format_version = init_version if init_version is not None else FORMAT_VERSION
+    if args.format_version not in SUPPORTED_FORMAT_VERSIONS:
+        raise SystemExit(f"--format-version must be one of {SUPPORTED_FORMAT_VERSIONS}")
+    if init_version is not None and args.format_version != init_version:
+        raise SystemExit(
+            f"--format-version {args.format_version} does not match initial network "
+            f"version {init_version}"
+        )
     if args.threads > 0:
         torch.set_num_threads(args.threads)
     else:
@@ -1408,7 +1439,9 @@ def train_command(args: argparse.Namespace) -> int:
             flush=True,
         )
     started = time.perf_counter()
-    features, targets = load_dataset(args.input, args.max_positions)
+    features, targets = load_dataset(
+        args.input, args.max_positions, color_relative=args.format_version >= 2
+    )
     loaded = time.perf_counter() - started
     if len(targets) < 2:
         raise SystemExit("need at least two positions to train")
@@ -1461,7 +1494,7 @@ def train_command(args: argparse.Namespace) -> int:
         master, features, targets, validation_ids, torch.device("cpu"),
     )
     w1_q, b1_q, w2_q, b2_q, saturation = quantize(master)
-    blob = serialize(w1_q, b1_q, w2_q, b2_q)
+    blob = serialize(w1_q, b1_q, w2_q, b2_q, version=args.format_version)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
     quantized_loss = val_loss
@@ -1497,7 +1530,7 @@ def train_command(args: argparse.Namespace) -> int:
     manifest_path = args.manifest or manifest_path_for(args.out)
     manifest = {
         "format": "TROXNNUE",
-        "format_version": 1,
+        "format_version": args.format_version,
         "inputs": INPUTS,
         "hidden": args.hidden,
         "parameters": parameter_count,

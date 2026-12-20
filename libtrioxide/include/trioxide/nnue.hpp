@@ -14,11 +14,16 @@
 namespace trioxide::nnue {
 
 // Features are 768 binary inputs from the side-to-move perspective: 12 piece
-// types (white pawn through black king) times 64 squares. Black squares are
-// flipped across the horizontal axis so the same weights serve both colors.
+// types times 64 squares. Version 1 uses absolute piece colors (white pawn
+// through black king) and only mirrors squares for Black. Version 2 uses
+// color-relative piece types (own pawn through own king, then opponent) so the
+// same half of the weight table serves both colors; Black also mirrors ranks.
+// Both layouts flip squares for Black so the same weights serve both colors.
 inline constexpr int kInputs = 64 * 12;
 inline constexpr int kMaxHidden = 512;
-inline constexpr std::uint32_t kFormatVersion = 1;
+inline constexpr std::uint32_t kFormatVersionV1 = 1;
+inline constexpr std::uint32_t kFormatVersionV2 = 2;
+inline constexpr std::uint32_t kFormatVersion = kFormatVersionV2;
 inline constexpr std::size_t kMagicSize = 8;
 inline constexpr const char* kMagic = "TROXNNUE";
 inline constexpr const char* kEmbeddedNetwork = "<embedded>";
@@ -37,6 +42,9 @@ inline constexpr int kOutputShift = kActivationShift + kOutputWeightShift;
 
 struct Network {
   int hidden = 0;
+  // Version 1 uses absolute piece colors; version 2 uses color-relative
+  // piece types. Manual constructions default to version 1.
+  int format_version = static_cast<int>(kFormatVersionV1);
   // Row major [kInputs][hidden], so one feature is a contiguous weight row.
   std::vector<std::int16_t> feature_weights;
   std::vector<std::int16_t> feature_bias;
@@ -46,6 +54,8 @@ struct Network {
 
   bool is_loaded() const noexcept {
     return hidden > 0 && hidden <= kMaxHidden &&
+           (format_version == static_cast<int>(kFormatVersionV1) ||
+            format_version == static_cast<int>(kFormatVersionV2)) &&
            feature_weights.size() ==
                static_cast<std::size_t>(kInputs) *
                    static_cast<std::size_t>(hidden) &&
@@ -58,9 +68,10 @@ struct Accumulator {
   std::array<std::int32_t, kMaxHidden> values{};
 };
 
-// Returns -1 for Piece::None or an invalid square.
+// Returns -1 for Piece::None or an invalid square. color_relative selects the
+// version 2 piece-color layout instead of the version 1 absolute-color layout.
 int feature_index(types::Piece piece, types::Square square,
-                  types::Color perspective) noexcept;
+                  types::Color perspective, bool color_relative = false) noexcept;
 
 void reset_accumulator(Accumulator& accumulator,
                        const Network& network) noexcept;

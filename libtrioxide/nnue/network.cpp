@@ -67,7 +67,8 @@ void append_i32(std::vector<std::uint8_t>& bytes, std::int32_t value) {
 
 }  // namespace
 
-int feature_index(Piece piece, Square square, Color perspective) noexcept {
+int feature_index(Piece piece, Square square, Color perspective,
+                  bool color_relative) noexcept {
   if (piece == Piece::None) {
     return -1;
   }
@@ -75,9 +76,12 @@ int feature_index(Piece piece, Square square, Color perspective) noexcept {
   if (square_value < 0 || square_value >= 64) {
     return -1;
   }
-  const int piece_index = static_cast<int>(piece) - 1;
+  int piece_index = static_cast<int>(piece) - 1;
   if (piece_index < 0 || piece_index >= 12) {
     return -1;
+  }
+  if (color_relative && perspective == Color::Black) {
+    piece_index = piece_index < 6 ? piece_index + 6 : piece_index - 6;
   }
   const int relative_square =
       perspective == Color::White ? square_value : square_value ^ 56;
@@ -98,7 +102,8 @@ void reset_accumulator(Accumulator& accumulator,
 
 void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
                Square square, Color perspective) noexcept {
-  const int feature = feature_index(piece, square, perspective);
+  const int feature = feature_index(piece, square, perspective,
+                                    network.format_version >= 2);
   if (feature < 0) {
     return;
   }
@@ -114,7 +119,8 @@ void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
 
 void remove_piece(Accumulator& accumulator, const Network& network, Piece piece,
                   Square square, Color perspective) noexcept {
-  const int feature = feature_index(piece, square, perspective);
+  const int feature = feature_index(piece, square, perspective,
+                                    network.format_version >= 2);
   if (feature < 0) {
     return;
   }
@@ -165,7 +171,7 @@ std::vector<std::uint8_t> serialize(const Network& network) {
                 network.feature_bias.size() * 2 +
                 network.output_weights.size() * 2 + 4 + 4);
   bytes.insert(bytes.end(), kMagic, kMagic + kMagicSize);
-  append_u32(bytes, kFormatVersion);
+  append_u32(bytes, static_cast<std::uint32_t>(network.format_version));
   append_u32(bytes, static_cast<std::uint32_t>(kInputs));
   append_u32(bytes, static_cast<std::uint32_t>(network.hidden));
   for (const std::int16_t value : network.feature_weights) {
@@ -191,7 +197,7 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     return std::nullopt;
   }
   const std::uint32_t version = read_u32(bytes.subspan(kMagicSize));
-  if (version != kFormatVersion) {
+  if (version != kFormatVersionV1 && version != kFormatVersionV2) {
     return std::nullopt;
   }
   const std::uint32_t inputs =
@@ -219,6 +225,7 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
 
   Network network;
   network.hidden = static_cast<int>(hidden);
+  network.format_version = static_cast<int>(version);
   network.feature_weights.resize(weight_count);
   network.feature_bias.resize(hidden);
   network.output_weights.resize(hidden);

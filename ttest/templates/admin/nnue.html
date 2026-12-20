@@ -118,7 +118,7 @@
 <section class="panel form-panel">
   <div class="panel-head">
     <h2>Start a fresh distributed run</h2>
-    <p class="muted">Experimental distributed trainer. Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
+    <p class="muted">Experimental distributed trainer. Upload a UTF-8 dataset with one FEN and result per line. Optionally upload a TROXNNUE v2 or v1 file as the starting network; its hidden size overrides the hidden field. Starting fresh resets the version to 0 and cancels any active round.</p>
   </div>
   <form method="post" action="{{ url_for('admin.nnue_configure') }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -130,7 +130,7 @@
     <div class="field field-wide">
       <label for="initial_nnue">Starting NNUE file (optional)</label>
       <input id="initial_nnue" name="initial_nnue" type="file" accept=".nnue,application/octet-stream">
-      <p class="hint">TROXNNUE v1 network uploaded as version 0 and published immediately. Its hidden size replaces the value below.</p>
+      <p class="hint">TROXNNUE v2 or v1 network uploaded as version 0 and published immediately. Its hidden size replaces the value below.</p>
     </div>
     <div class="field">
       <label for="hidden">Hidden size</label>
