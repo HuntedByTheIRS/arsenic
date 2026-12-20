@@ -32,6 +32,13 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - NNUE evaluation keeps two perspective accumulators warm across calls through `trioxide::nnue::IncrementalEvaluator`; Arsenic binds a per-thread evaluator to the active network and increments it through board diffs, roughly doubling default-NNUE bench speed with node-identical search (`5590872`).
 - TROXNNUE v4 adds Bullet's dual-perspective SCReLU layout with eight material output buckets, scalar, SSE4.1, and AVX2 dual output kernels, incremental evaluation, and serialization and evaluation tests (`5df963d`).
 - The pinned Bullet trainer crate in `tools/nnue/bullet`, `FEN | probability` data conversion, and quantised checkpoint export to TROXNNUE v4 train and package dual-perspective networks (`d287310`).
+- Trioxide Test accepts and promotes TROXNNUE v4 submissions with output bucket and eval scale metadata, and `arsenic-bullet convert` builds BulletFormat data directly from `FEN | score | result` text (`0981635`, `5ecbfff`).
+- NNUE documentation across the repository, including the Trioxide Test pages, now describes the Bullet v4 training workflow and offline-only submissions (`0981635`, `5ecbfff`).
+
+### Removed
+
+- Trioxide Test distributed NNUE training was removed: the trainer worker, trainer approval, shard tasks and rounds, legacy `/worker/nnue_train.py` and `/worker/nnue_worker.py` routes, distributed admin controls, trainer tables, and `TTEST_NNUE_DISTRIBUTED` configuration are gone. Submissions are offline only and capped at 4 MiB (`0981635`).
+- The Python NNUE trainer and `tools/nnue/train.py` wrapper were removed. `tools/nnue/arsenic_nnue.py` keeps `selfplay`, `inspect`, and `submit`, and `tools/nnue/requirements.txt` lists NumPy only (`5ecbfff`).
 
 ### Fixed
 

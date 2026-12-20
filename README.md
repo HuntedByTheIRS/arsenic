@@ -58,7 +58,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Thread-safe packed 4-way transposition table with exact, lower, and upper bounds, static evaluation, generation age, PV flag, depth-aware replacement, configurable size, and occupancy reporting.
 - Lazy SMP parallel search through the `Threads` UCI option, with a shared transposition table, per-thread search state, and aggregated node counts.
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
-- Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized 768-input network format, feature extraction, and inference live in libtrioxide; `tools/nnue/arsenic_nnue.py` generates self-play positions, trains on the GPU with CPU batch prefetch (plus an optional CPU gradient split), and submits networks to Trioxide Test for review. Official networks are served from `files.spectoria.dev/arsenic-nnue`; the build reads the expected SHA-256 from `manifest.json`, downloads `arsenic.nnue`, verifies it, and compiles it into Arsenic as the default evaluation. Distributed shard training is disabled by default.
+- Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized network format, feature extraction, dual-perspective SCReLU inference, and material output buckets live in libtrioxide. `tools/nnue/bullet` is the Rust Bullet trainer for TROXNNUE v4 networks, `tools/nnue/bullet_export.py` exports its quantized checkpoint, and `tools/nnue/arsenic_nnue.py` generates self-play positions, inspects networks, and submits them to Trioxide Test for review. Official networks are served from `files.spectoria.dev/arsenic-nnue`; the build reads the expected SHA-256 from `manifest.json`, downloads `arsenic.nnue`, verifies it, and compiles it into Arsenic as the default evaluation. Training runs offline in contributor checkouts; Trioxide Test has no distributed trainer.
 - Trioxide Test in `ttest/`: a Flask web application with Jinja templates, account registration and admin approval, per-user worker keys, worker approval, an admin panel, SQLite storage, SPRT, lease-based chunk scheduling, commit builds, checksummed artifact downloads, GitHub PR webhooks and automatic promotion, an admin CLI, and a cross-platform Python worker.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
@@ -108,7 +108,7 @@ Options advertised by both engines:
 
 Ratsbane also advertises the experimental spin options documented in [engines/ratsbane/README.md](engines/ratsbane/README.md). They cover the six evaluation scale knobs, plan guidance, the tuned profile selector, and the runtime search policy fields, and are intended for experiments and SPSA tuning, not for tournament defaults.
 
-Arsenic also advertises `EvalFile` (string, default `<embedded>`). Arsenic starts with the official NNUE network compiled into the binary; `<embedded>` reloads that network, `<empty>` restores the handcrafted evaluation, and any other value loads a `.nnue` file produced by `tools/nnue/arsenic_nnue.py`. See [tools/nnue/README.md](tools/nnue/README.md).
+Arsenic also advertises `EvalFile` (string, default `<embedded>`). Arsenic starts with the official NNUE network compiled into the binary; `<embedded>` reloads that network, `<empty>` restores the handcrafted evaluation, and any other value loads a `.nnue` file produced by `tools/nnue/bullet_export.py` (TROXNNUE v4) or the older `arsenic_nnue.py` helper. See [tools/nnue/README.md](tools/nnue/README.md).
 
 To use a Polyglot book, set `OwnBook` to true and point `BookFile` at a `.bin` file. Book hits play immediately and print `info string book move <uci>`; misses fall back to normal search.
 
@@ -185,7 +185,7 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
-tools/                   match harness, benchmarks, tactics, NNUE trainer, Lichess launcher
+tools/                   match harness, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions
@@ -198,7 +198,7 @@ ROADMAP.md               milestones and current progress
 - [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 and 0.3 targets and the current 0.4 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
-- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE trainer, and Lichess bot usage.
+- [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE tooling, and Lichess bot usage.
 - [ttest/README.md](ttest/README.md): Trioxide Test architecture, accounts, admin panel, worker setup, CLI, and deployment.
 
 ## License

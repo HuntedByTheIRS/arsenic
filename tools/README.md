@@ -271,28 +271,35 @@ python3 ttest/worker.py --server https://ttest.spectoria.dev --key WORKER_KEY --
 
 See `ttest/README.md` for the web interface, registration and approval flow, admin panel, configuration, GitHub webhook setup, build uploads, security notes, and deployment.
 
-## NNUE trainer
+## NNUE tooling
 
-`tools/nnue/arsenic_nnue.py` is the single offline tool for self-play generation, training, inspection, and submission of quantized 768-input networks. It exports a `.nnue` file and JSON manifest for Arsenic's `EvalFile` option. With CUDA available, the GPU trains weights while a CPU thread prepares the next sparse feature batch; `--cpu-fraction` above zero splits each batch into GPU and CPU gradient work instead. Validation prints float and quantized loss plus int16 saturation counts. Install its dependencies from `tools/nnue/requirements.txt`.
+`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, inspection, and submission; its only dependency is NumPy.
 
 ```bash
+(cd tools/nnue/bullet && cargo build --release)
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
   --games 500 --depth 6 --positions-per-game 64
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
-  --input build/nnue/selfplay.txt --out build/nnue/arsenic.nnue \
-  --hidden 256 --epochs 20 --batch-size 1024
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/arsenic.nnue
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py submit \
-  --net build/nnue/arsenic.nnue --server https://ttest.spectoria.dev \
-  --key YOUR_WORKER_KEY --match-result "200 games vs embedded, YOUR SCORE AND ELO"
+~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
+  build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
+tools/nnue/bullet/target/release/arsenic-bullet convert \
+  --input build/nnue/selfplay.bullet.txt --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet \
+  --data build/nnue/selfplay.data --out-dir build/nnue/bullet --net-id v4_512 \
+  --hidden 512 --superbatches 100 --batch-size 16384 \
+  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.0 --eval-scale 271.5856
+~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
+  build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
+  --hidden 512 --buckets 8 --eval-scale 271.5856
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/v4_512.nnue
 ```
 
-The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, warm starts with `--init-net`, quantization constants, file layout, manifest fields, measured speeds, submission, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`. `bullet_data.py` accepts `FEN | probability` or `FEN | result` lines and writes Bullet text; use `--eval-scale 271.5856` and `--wdl 0.0` for static labels. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, conversion, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 
-Distributed shard training is disabled by default (`TTEST_NNUE_DISTRIBUTED=1` re-enables it). Contributors generate self-play data and train offline with `tools/nnue/arsenic_nnue.py`, test the candidate with `tools/match.py`, then submit finished networks to `POST /api/nnue/submit` with an active account worker key. Pending submissions stay private; accepted networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root is reserved for official releases. Administrators review submissions at `/admin/nnue`, filter by status, mark them accepted or rejected, and promote accepted networks after confirming a match test; promotion writes official network, versioned network, weights, and manifest files and prunes old versions. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. See `ttest/README.md` for the review flow and configuration.
+Training runs offline in the contributor checkout. Contributors test the candidate with `tools/match.py` and submit the finished network to `POST /api/nnue/submit` with an active account worker key. The server validates TROXNNUE v1, v2, and v4 files, normalizes metadata, and keeps pending submissions private; accepted networks are written to `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root is reserved for official releases. Administrators review submissions at `/admin/nnue`, filter by status, mark them accepted or rejected, and promote accepted networks after confirming a match test. Promotion writes the official network, versioned network, weights, and manifest, and prunes old versions. Published networks remain available under `files.spectoria.dev/arsenic-nnue`. Trioxide Test has no distributed NNUE trainer. See `ttest/README.md` for the review flow and configuration.
 
 ## Smoke tests
 
