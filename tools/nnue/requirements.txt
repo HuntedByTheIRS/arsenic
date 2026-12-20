@@ -1,5 +1,2 @@
 numpy>=2.0,<3
-torch>=2.0,<3
-# Tested with numpy 2.5.5 and torch 2.14.1+cu130.
-# For GPU training, install the PyTorch wheel matching your CUDA driver first:
-# pip install torch --index-url https://download.pytorch.org/whl/cu128
+# Used by arsenic_nnue.py inspect for TROXNNUE weight metadata.

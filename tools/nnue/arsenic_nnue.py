@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
-"""Generate self-play games, train, and submit quantized NNUE networks.
+"""Generate self-play data, inspect, and submit TROXNNUE networks.
 
 The ``selfplay`` command runs Arsenic against itself and writes one FEN per
-line with a result token. The ``train`` command trains a network on those
-positions using the GPU and CPU at the same time when CUDA is available.
-The ``submit`` command uploads a finished network to Trioxide Test.
+line with a result token. The ``inspect`` command validates TROXNNUE v1, v2,
+and v4 files and prints their metadata. The ``submit`` command uploads a
+finished network to Trioxide Test.
 
-Input to ``train`` is one position per line: a FEN, a separator (``|`` or a
-tab, or just whitespace), and the game result from White's point of view
-(``1-0``, ``0-1``, ``1/2-1/2``, or a number in [0, 1]). Positions are encoded
-from the side-to-move perspective, matching ``trioxide::nnue`` in
-libtrioxide.
-
-When CUDA is available and ``--cpu-fraction`` is 0, the GPU trains weights
-while a CPU thread prepares the next sparse feature batch, so batch prep
-overlaps with GPU compute. With ``--cpu-fraction`` between 0 and 1, each batch
-is split between a GPU model copy and a CPU model copy with identical weights.
-Both shards run forward and backward concurrently, their gradients sum to the
-full-batch gradient, and the CPU master takes one optimizer step. The exported
-file uses the TROXNNUE v2 layout and is loaded by Arsenic through ``EvalFile``.
+Training lives in the Bullet crate under ``tools/nnue/bullet``; see
+``tools/nnue/README.md`` for the full data preparation, training, export, and
+matching workflow.
 """
 
 from __future__ import annotations
@@ -45,11 +35,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
-from torch import nn
 
 INPUTS = 768
-MAX_HIDDEN = 512
+MAX_HIDDEN = 1024
 MAX_PIECES = 32
 WEIGHT_SCALE = 1024
 ACTIVATION_SHIFT = 5
@@ -57,14 +45,16 @@ ACTIVATION_LIMIT = 127
 ACTIVATION_SCALE = WEIGHT_SCALE >> ACTIVATION_SHIFT
 OUTPUT_WEIGHT_SHIFT = 10
 OUTPUT_SHIFT = ACTIVATION_SHIFT + OUTPUT_WEIGHT_SHIFT
-MAX_ACTIVATION = ACTIVATION_LIMIT / ACTIVATION_SCALE
 MAX_WEIGHT = 32767
 MIN_WEIGHT = -32768
 MAX_OUTPUT_BIAS = 2**31 - 1
 MIN_OUTPUT_BIAS = -(2**31)
 MAGIC = b"TROXNNUE"
 FORMAT_VERSION = 2
-SUPPORTED_FORMAT_VERSIONS = (1, 2)
+V4_ACTIVATION_LIMIT = 255
+V4_OUTPUT_WEIGHT_SCALE = 64
+V4_MAX_OUTPUT_BUCKETS = 8
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 4)
 WDL_SCALE = 0.00368208
 
 PIECE_INDEX = {piece: index for index, piece in enumerate("PNBRQK")}
@@ -77,24 +67,6 @@ RESULT_TOKENS = {
     "1/2-1/2": 0.5,
     "draw": 0.5,
 }
-
-
-class NnueNet(nn.Module):
-    # Feature inputs are sparse bags of active piece-square indices, matching
-    # the accumulator in libtrioxide without building a dense 768-wide row.
-    def __init__(self, hidden: int) -> None:
-        super().__init__()
-        self.features = nn.EmbeddingBag(INPUTS, hidden, mode="sum")
-        nn.init.normal_(self.features.weight, std=1.0 / math.sqrt(INPUTS))
-        self.feature_bias = nn.Parameter(torch.zeros(hidden))
-        self.output = nn.Linear(hidden, 1)
-
-    def forward(
-        self, indices: torch.Tensor, offsets: torch.Tensor
-    ) -> torch.Tensor:
-        accumulator = self.features(indices, offsets) + self.feature_bias
-        hidden = torch.clamp(accumulator, 0.0, MAX_ACTIVATION)
-        return self.output(hidden).squeeze(-1)
 
 
 def parse_result(token: str) -> float:
@@ -123,165 +95,6 @@ def split_line(line: str) -> tuple[str, str]:
     return " ".join(fields[:-1]), fields[-1]
 
 
-def parse_fen(fen: str, color_relative: bool = False) -> tuple[list[int], bool]:
-    fields = fen.split()
-    if len(fields) < 2 or fields[1] not in ("w", "b"):
-        raise ValueError("FEN needs a board and side to move")
-    ranks = fields[0].split("/")
-    if len(ranks) != 8:
-        raise ValueError("FEN board needs eight ranks")
-    black_to_move = fields[1] == "b"
-    features: list[int] = []
-    for row, rank_text in enumerate(ranks):
-        file_index = 0
-        rank = 7 - row
-        for character in rank_text:
-            if character.isdigit():
-                file_index += int(character)
-                continue
-            piece_index = PIECE_INDEX.get(character)
-            if piece_index is None or file_index >= 8:
-                raise ValueError(f"invalid board character '{character}'")
-            if color_relative and black_to_move:
-                piece_index = (piece_index + 6) % 12
-            square = rank * 8 + file_index
-            relative = square ^ 56 if black_to_move else square
-            features.append(piece_index * 64 + relative)
-            file_index += 1
-        if file_index != 8:
-            raise ValueError("FEN rank does not cover eight files")
-    if not features:
-        raise ValueError("FEN board has no pieces")
-    return features, black_to_move
-
-
-def load_dataset(
-    path: Path, max_positions: int | None, color_relative: bool = True
-) -> tuple[np.ndarray, np.ndarray]:
-    capacity = 1024
-    features = np.empty((capacity, MAX_PIECES), dtype=np.uint16)
-    targets = np.empty(capacity, dtype=np.float32)
-    count = 0
-    with path.open("r", encoding="utf-8") as handle:
-        for line_number, raw in enumerate(handle, 1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            try:
-                fen, result_token = split_line(line)
-                pieces, black_to_move = parse_fen(fen, color_relative)
-                result = parse_result(result_token)
-            except ValueError as error:
-                raise SystemExit(f"{path}:{line_number}: {error}") from error
-            if len(pieces) > MAX_PIECES:
-                raise SystemExit(
-                    f"{path}:{line_number}: more than {MAX_PIECES} pieces"
-                )
-            if count == capacity:
-                capacity *= 2
-                grown_features = np.empty((capacity, MAX_PIECES), dtype=np.uint16)
-                grown_targets = np.empty(capacity, dtype=np.float32)
-                grown_features[:count] = features[:count]
-                grown_targets[:count] = targets[:count]
-                features = grown_features
-                targets = grown_targets
-            row = features[count]
-            row.fill(0)
-            for slot, feature in enumerate(pieces):
-                row[slot] = feature + 1
-            targets[count] = 1.0 - result if black_to_move else result
-            count += 1
-            if max_positions is not None and count >= max_positions:
-                break
-    return features[:count], targets[:count]
-
-
-def make_batch(
-    features: np.ndarray,
-    targets: np.ndarray,
-    ids: np.ndarray,
-    device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    rows = features[ids]
-    mask = rows > 0
-    counts = mask.sum(axis=1, dtype=np.int64)
-    flat = rows[mask].astype(np.int64) - 1
-    offsets = np.zeros(len(ids), dtype=np.int64)
-    if len(ids) > 1:
-        np.cumsum(counts[:-1], out=offsets[1:])
-    indices = torch.from_numpy(flat).to(
-        device, non_blocking=device.type == "cuda"
-    )
-    offset_tensor = torch.from_numpy(offsets).to(
-        device, non_blocking=device.type == "cuda"
-    )
-    y = torch.from_numpy(targets[ids]).to(
-        device, non_blocking=device.type == "cuda"
-    )
-    return indices, offset_tensor, y
-
-
-def loss_fn(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    expected = torch.sigmoid(prediction * WDL_SCALE)
-    return torch.mean((expected - target) ** 2)
-
-
-def evaluate(
-    model: nn.Module,
-    features: np.ndarray,
-    targets: np.ndarray,
-    ids: np.ndarray,
-    device: torch.device,
-    chunk: int = 1024,
-) -> tuple[float, np.ndarray]:
-    if len(ids) == 0:
-        return 0.0, np.empty(0, dtype=np.float32)
-    model.eval()
-    total_loss = 0.0
-    total = 0
-    predictions: list[np.ndarray] = []
-    with torch.no_grad():
-        for start in range(0, len(ids), chunk):
-            batch = ids[start : start + chunk]
-            indices, offsets, y = make_batch(features, targets, batch, device)
-            prediction = model(indices, offsets)
-            loss = loss_fn(prediction, y)
-            total_loss += float(loss.item()) * len(batch)
-            total += len(batch)
-            predictions.append(prediction.detach().cpu().numpy())
-    model.train()
-    return total_loss / total, np.concatenate(predictions)
-
-
-def quantize(
-    model: NnueNet,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, dict[str, int]]:
-    w1 = model.features.weight.detach().cpu().numpy()
-    b1 = model.feature_bias.detach().cpu().numpy()
-    w2 = model.output.weight.detach().cpu().numpy().reshape(-1)
-    b2 = float(model.output.bias.detach().cpu().item())
-
-    def quantize_array(values: np.ndarray) -> tuple[np.ndarray, int]:
-        scaled = np.rint(values.astype(np.float64) * WEIGHT_SCALE)
-        clipped = np.clip(scaled, MIN_WEIGHT, MAX_WEIGHT)
-        saturated = int(np.count_nonzero(scaled != clipped))
-        return clipped.astype(np.int16), saturated
-
-    w1_q, sat_w1 = quantize_array(w1)
-    b1_q, sat_b1 = quantize_array(b1)
-    w2_q, sat_w2 = quantize_array(w2)
-    b2_scaled = float(np.rint(b2 * ACTIVATION_SCALE * WEIGHT_SCALE))
-    b2_q = int(np.clip(b2_scaled, MIN_OUTPUT_BIAS, MAX_OUTPUT_BIAS))
-    sat_b2 = int(b2_scaled != b2_q)
-    saturation = {
-        "feature_weights": sat_w1,
-        "feature_bias": sat_b1,
-        "output_weights": sat_w2,
-        "output_bias": sat_b2,
-    }
-    return w1_q, b1_q, w2_q, b2_q, saturation
-
-
 def fnv1a32(data: bytes) -> int:
     digest = 2166136261
     for byte in data:
@@ -289,458 +102,8 @@ def fnv1a32(data: bytes) -> int:
     return digest
 
 
-def serialize(
-    w1_q: np.ndarray,
-    b1_q: np.ndarray,
-    w2_q: np.ndarray,
-    b2_q: int,
-    version: int = FORMAT_VERSION,
-) -> bytes:
-    hidden = int(w1_q.shape[1])
-    header = MAGIC + struct.pack("<III", version, INPUTS, hidden)
-    payload = (
-        header
-        + w1_q.astype("<i2").tobytes(order="C")
-        + b1_q.astype("<i2").tobytes(order="C")
-        + w2_q.astype("<i2").tobytes(order="C")
-        + struct.pack("<i", b2_q)
-    )
-    return payload + struct.pack("<I", fnv1a32(payload))
-
-
-def quantized_scores(
-    w1_q: np.ndarray,
-    b1_q: np.ndarray,
-    w2_q: np.ndarray,
-    b2_q: int,
-    features: np.ndarray,
-    ids: np.ndarray,
-    chunk: int = 256,
-) -> np.ndarray:
-    w1 = w1_q.astype(np.int64)
-    b1 = b1_q.astype(np.int64)
-    w2 = w2_q.astype(np.int64)
-    scores: list[np.ndarray] = []
-    for start in range(0, len(ids), chunk):
-        batch = ids[start : start + chunk]
-        rows = features[batch].astype(np.int64)
-        dense = np.zeros((len(batch), INPUTS + 1), dtype=np.int64)
-        np.put_along_axis(dense, rows, (rows > 0).astype(np.int64), axis=1)
-        x = dense[:, 1:]
-        accumulator = x @ w1 + b1
-        activation = np.clip(
-            accumulator >> ACTIVATION_SHIFT, 0, ACTIVATION_LIMIT
-        )
-        total = (activation @ w2 + b2_q) >> OUTPUT_SHIFT
-        scores.append(total.astype(np.float64))
-    if not scores:
-        return np.empty(0, dtype=np.float64)
-    return np.concatenate(scores)
-
-
-def split_batch(
-    batch: np.ndarray, cpu_fraction: float
-) -> tuple[np.ndarray, np.ndarray]:
-    count = len(batch)
-    if count < 2:
-        return batch, np.empty(0, dtype=batch.dtype)
-    cpu_count = int(round(count * cpu_fraction))
-    cpu_count = max(1, min(count - 1, cpu_count))
-    return batch[:cpu_count], batch[cpu_count:]
-
-
-def train_single(
-    model: nn.Module,
-    device: torch.device,
-    args: argparse.Namespace,
-    features: np.ndarray,
-    targets: np.ndarray,
-    train_ids: np.ndarray,
-    validation_ids: np.ndarray,
-    rng: np.random.Generator,
-) -> float:
-    model.to(device)
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=args.lr, weight_decay=args.weight_decay
-    )
-    training_seconds = 0.0
-
-    def prepare(batch_ids: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return make_batch(features, targets, batch_ids, torch.device("cpu"))
-
-    for epoch in range(1, args.epochs + 1):
-        order = rng.permutation(train_ids)
-        batches = [
-            order[start : start + args.batch_size]
-            for start in range(0, len(order), args.batch_size)
-        ]
-        epoch_start = time.perf_counter()
-        loss_sum = 0.0
-        seen = 0
-        if device.type == "cuda" and batches:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(prepare, batches[0])
-                for index, batch in enumerate(batches):
-                    cpu_indices, cpu_offsets, cpu_y = future.result()
-                    if index + 1 < len(batches):
-                        future = executor.submit(prepare, batches[index + 1])
-                    indices = cpu_indices.to(device, non_blocking=True)
-                    offsets = cpu_offsets.to(device, non_blocking=True)
-                    y = cpu_y.to(device, non_blocking=True)
-                    optimizer.zero_grad(set_to_none=True)
-                    prediction = model(indices, offsets)
-                    loss = loss_fn(prediction, y)
-                    loss.backward()
-                    optimizer.step()
-                    loss_sum += float(loss.item()) * len(batch)
-                    seen += len(batch)
-        else:
-            for batch in batches:
-                indices, offsets, y = make_batch(
-                    features, targets, batch, device
-                )
-                optimizer.zero_grad(set_to_none=True)
-                prediction = model(indices, offsets)
-                loss = loss_fn(prediction, y)
-                loss.backward()
-                optimizer.step()
-                loss_sum += float(loss.item()) * len(batch)
-                seen += len(batch)
-        seconds = time.perf_counter() - epoch_start
-        training_seconds += seconds
-        validation_loss, _ = evaluate(
-            model, features, targets, validation_ids, device
-        )
-        print(
-            f"epoch {epoch}/{args.epochs} "
-            f"train_loss={loss_sum / max(seen, 1):.6f} "
-            f"val_loss={validation_loss:.6f} "
-            f"positions_per_s={seen / max(seconds, 1e-9):.0f}",
-            flush=True,
-        )
-    return training_seconds
-
-
-def train_hybrid(
-    master: NnueNet,
-    gpu_model: NnueNet,
-    args: argparse.Namespace,
-    features: np.ndarray,
-    targets: np.ndarray,
-    train_ids: np.ndarray,
-    validation_ids: np.ndarray,
-    rng: np.random.Generator,
-) -> float:
-    gpu_device = torch.device("cuda")
-    optimizer = torch.optim.AdamW(
-        master.parameters(), lr=args.lr, weight_decay=args.weight_decay
-    )
-    training_seconds = 0.0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        for epoch in range(1, args.epochs + 1):
-            master.train()
-            gpu_model.train()
-            order = rng.permutation(train_ids)
-            epoch_start = time.perf_counter()
-            loss_sum = 0.0
-            seen = 0
-            for start in range(0, len(order), args.batch_size):
-                batch = order[start : start + args.batch_size]
-                if len(batch) < 2:
-                    continue
-                total = len(batch)
-                cpu_ids, gpu_ids = split_batch(batch, args.cpu_fraction)
-                gpu_model.load_state_dict(master.state_dict())
-                optimizer.zero_grad(set_to_none=True)
-                gpu_model.zero_grad(set_to_none=True)
-
-                def run_cpu_shard() -> float:
-                    indices_cpu, offsets_cpu, y_cpu = make_batch(
-                        features, targets, cpu_ids, torch.device("cpu")
-                    )
-                    prediction = master(indices_cpu, offsets_cpu)
-                    loss = loss_fn(prediction, y_cpu) * (len(cpu_ids) / total)
-                    loss.backward()
-                    return float(loss.item())
-
-                future = executor.submit(run_cpu_shard)
-                indices_gpu, offsets_gpu, y_gpu = make_batch(
-                    features, targets, gpu_ids, gpu_device
-                )
-                prediction_gpu = gpu_model(indices_gpu, offsets_gpu)
-                loss_gpu = (
-                    loss_fn(prediction_gpu, y_gpu) * (len(gpu_ids) / total)
-                )
-                loss_gpu.backward()
-                gpu_loss_value = float(loss_gpu.item())
-                cpu_loss_value = future.result()
-
-                for master_parameter, gpu_parameter in zip(
-                    master.parameters(), gpu_model.parameters()
-                ):
-                    gpu_grad = gpu_parameter.grad
-                    if gpu_grad is None:
-                        continue
-                    gpu_grad_cpu = gpu_grad.detach().to("cpu", copy=True)
-                    if master_parameter.grad is None:
-                        master_parameter.grad = gpu_grad_cpu
-                    else:
-                        master_parameter.grad.add_(gpu_grad_cpu)
-                optimizer.step()
-                loss_sum += (cpu_loss_value + gpu_loss_value) * total
-                seen += total
-            seconds = time.perf_counter() - epoch_start
-            training_seconds += seconds
-            validation_loss, _ = evaluate(
-                master, features, targets, validation_ids, torch.device("cpu")
-            )
-            print(
-                f"epoch {epoch}/{args.epochs} "
-                f"train_loss={loss_sum / max(seen, 1):.6f} "
-                f"val_loss={validation_loss:.6f} "
-                f"positions_per_s={seen / max(seconds, 1e-9):.0f}",
-                flush=True,
-            )
-    return training_seconds
-
-
-WEIGHT_KEYS = (
-    "feature_weights",
-    "feature_bias",
-    "output_weights",
-    "output_bias",
-)
-
-
-def load_weights_npz(path: Path) -> dict[str, np.ndarray]:
-    with np.load(path, allow_pickle=False) as data:
-        arrays = {key: data[key] for key in data.files}
-    return normalize_weights(arrays)
-
-
-def normalize_weights(arrays: dict) -> dict[str, np.ndarray]:
-    for key in WEIGHT_KEYS:
-        if key not in arrays:
-            raise ValueError(f"weights are missing {key}")
-    feature_weights = np.asarray(arrays["feature_weights"], dtype=np.float32)
-    if feature_weights.ndim != 2 or feature_weights.shape[0] != INPUTS:
-        raise ValueError("feature_weights must have shape [768, hidden]")
-    hidden = int(feature_weights.shape[1])
-    if not 1 <= hidden <= MAX_HIDDEN:
-        raise ValueError(f"hidden must be between 1 and {MAX_HIDDEN}")
-    feature_bias = np.asarray(arrays["feature_bias"], dtype=np.float32).reshape(-1)
-    output_weights = np.asarray(arrays["output_weights"], dtype=np.float32).reshape(-1)
-    output_bias = np.asarray(arrays["output_bias"], dtype=np.float32).reshape(-1)
-    if feature_bias.shape != (hidden,) or output_weights.shape != (hidden,):
-        raise ValueError("bias or output weight shape does not match hidden")
-    if output_bias.shape != (1,):
-        raise ValueError("output_bias must have shape [1]")
-    return {
-        "feature_weights": feature_weights,
-        "feature_bias": feature_bias,
-        "output_weights": output_weights,
-        "output_bias": output_bias,
-    }
-
-
-def model_from_weights(weights: dict[str, np.ndarray]) -> NnueNet:
-    normalized = normalize_weights(weights)
-    hidden = int(normalized["feature_weights"].shape[1])
-    model = NnueNet(hidden)
-    model.load_state_dict(
-        {
-            "features.weight": torch.from_numpy(normalized["feature_weights"].copy()),
-            "feature_bias": torch.from_numpy(normalized["feature_bias"].copy()),
-            "output.weight": torch.from_numpy(
-                normalized["output_weights"].reshape(1, hidden).copy()
-            ),
-            "output.bias": torch.from_numpy(normalized["output_bias"].copy()),
-        }
-    )
-    return model
-
-
-def weights_from_model(model: NnueNet) -> dict[str, np.ndarray]:
-    return {
-        "feature_weights": model.features.weight.detach().cpu().numpy().astype(np.float32),
-        "feature_bias": model.feature_bias.detach().cpu().numpy().astype(np.float32),
-        "output_weights": model.output.weight.detach().cpu().numpy().reshape(-1).astype(np.float32),
-        "output_bias": model.output.bias.detach().cpu().numpy().astype(np.float32),
-    }
-
-
-def train_distributed(
-    model: NnueNet,
-    features: np.ndarray,
-    targets: np.ndarray,
-    *,
-    epochs: int,
-    batch_size: int,
-    lr: float,
-    weight_decay: float,
-    seed: int,
-    device: str = "auto",
-    cpu_fraction: float = 0.0,
-    threads: int = 0,
-    cancel_event: object | None = None,
-) -> dict:
-    """Train a model on a local shard and return metrics.
-
-    Uses the GPU with a CPU prefetch thread when CUDA is available and
-    cpu_fraction is zero. With a positive cpu_fraction, GPU and CPU model
-    copies train separate batch shards concurrently and sum gradients on the
-    CPU master. CPU-only machines train on the CPU.
-    """
-    if not 0.0 <= cpu_fraction < 1.0:
-        raise ValueError("cpu_fraction must be in [0, 1)")
-    if threads > 0:
-        torch.set_num_threads(threads)
-    else:
-        torch.set_num_threads(min(4, os.cpu_count() or 1))
-    if device == "cpu":
-        use_cuda = False
-    elif device == "cuda":
-        use_cuda = torch.cuda.is_available()
-        if not use_cuda:
-            raise ValueError("CUDA was requested but is not available")
-    elif device == "auto":
-        use_cuda = torch.cuda.is_available()
-    else:
-        raise ValueError("device must be auto, cuda, or cpu")
-    torch.manual_seed(int(seed) & 0xFFFFFFFF)
-    rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
-    position_ids = np.arange(len(targets), dtype=np.int64)
-
-    def cancelled() -> bool:
-        return cancel_event is not None and bool(cancel_event.is_set())  # type: ignore[attr-defined]
-
-    started = time.perf_counter()
-    seen = 0
-    loss_sum = 0.0
-    if use_cuda and 0.0 < cpu_fraction < 1.0:
-        gpu_device = torch.device("cuda")
-        master = model
-        gpu_model = copy.deepcopy(master).to(gpu_device)
-        optimizer = torch.optim.AdamW(
-            master.parameters(), lr=lr, weight_decay=weight_decay
-        )
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            for _epoch in range(epochs):
-                master.train()
-                gpu_model.train()
-                order = rng.permutation(position_ids)
-                for start in range(0, len(order), batch_size):
-                    if cancelled():
-                        raise InterruptedError("training cancelled")
-                    batch = order[start : start + batch_size]
-                    if len(batch) < 2:
-                        continue
-                    total = len(batch)
-                    cpu_ids, gpu_ids = split_batch(batch, cpu_fraction)
-                    gpu_model.load_state_dict(master.state_dict())
-                    optimizer.zero_grad(set_to_none=True)
-                    gpu_model.zero_grad(set_to_none=True)
-
-                    def run_cpu_shard() -> float:
-                        indices_cpu, offsets_cpu, y_cpu = make_batch(
-                            features, targets, cpu_ids, torch.device("cpu")
-                        )
-                        prediction = master(indices_cpu, offsets_cpu)
-                        loss = loss_fn(prediction, y_cpu) * (len(cpu_ids) / total)
-                        loss.backward()
-                        return float(loss.item())
-
-                    future = executor.submit(run_cpu_shard)
-                    indices_gpu, offsets_gpu, y_gpu = make_batch(
-                        features, targets, gpu_ids, gpu_device
-                    )
-                    prediction_gpu = gpu_model(indices_gpu, offsets_gpu)
-                    loss_gpu = loss_fn(prediction_gpu, y_gpu) * (len(gpu_ids) / total)
-                    loss_gpu.backward()
-                    gpu_loss_value = float(loss_gpu.item())
-                    cpu_loss_value = future.result()
-                    for master_parameter, gpu_parameter in zip(
-                        master.parameters(), gpu_model.parameters()
-                    ):
-                        gpu_grad = gpu_parameter.grad
-                        if gpu_grad is None:
-                            continue
-                        gpu_grad_cpu = gpu_grad.detach().to("cpu", copy=True)
-                        if master_parameter.grad is None:
-                            master_parameter.grad = gpu_grad_cpu
-                        else:
-                            master_parameter.grad.add_(gpu_grad_cpu)
-                    optimizer.step()
-                    loss_sum += (cpu_loss_value + gpu_loss_value) * total
-                    seen += total
-        train_device = "cuda+cpu"
-        gpu_name = torch.cuda.get_device_name(0)
-    else:
-        train_device_obj = torch.device("cuda") if use_cuda else torch.device("cpu")
-        model.to(train_device_obj)
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=lr, weight_decay=weight_decay
-        )
-        for _epoch in range(epochs):
-            order = rng.permutation(position_ids)
-            batches = [
-                order[start : start + batch_size]
-                for start in range(0, len(order), batch_size)
-            ]
-            if use_cuda and batches:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    def prepare(batch_ids: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-                        return make_batch(
-                            features, targets, batch_ids, torch.device("cpu")
-                        )
-
-                    future = executor.submit(prepare, batches[0])
-                    for index, batch in enumerate(batches):
-                        if cancelled():
-                            raise InterruptedError("training cancelled")
-                        cpu_indices, cpu_offsets, cpu_y = future.result()
-                        if index + 1 < len(batches):
-                            future = executor.submit(prepare, batches[index + 1])
-                        indices = cpu_indices.to(train_device_obj, non_blocking=True)
-                        offsets = cpu_offsets.to(train_device_obj, non_blocking=True)
-                        y = cpu_y.to(train_device_obj, non_blocking=True)
-                        optimizer.zero_grad(set_to_none=True)
-                        prediction = model(indices, offsets)
-                        loss = loss_fn(prediction, y)
-                        loss.backward()
-                        optimizer.step()
-                        loss_sum += float(loss.item()) * len(batch)
-                        seen += len(batch)
-            else:
-                for batch in batches:
-                    if cancelled():
-                        raise InterruptedError("training cancelled")
-                    indices, offsets, y = make_batch(
-                        features, targets, batch, train_device_obj
-                    )
-                    optimizer.zero_grad(set_to_none=True)
-                    prediction = model(indices, offsets)
-                    loss = loss_fn(prediction, y)
-                    loss.backward()
-                    optimizer.step()
-                    loss_sum += float(loss.item()) * len(batch)
-                    seen += len(batch)
-        train_device = "cuda" if use_cuda else "cpu"
-        gpu_name = torch.cuda.get_device_name(0) if use_cuda else ""
-    model.to(torch.device("cpu"))
-    seconds = max(time.perf_counter() - started, 1e-9)
-    return {
-        "train_loss": loss_sum / max(seen, 1),
-        "positions": seen,
-        "seconds": seconds,
-        "device": train_device,
-        "gpu_name": gpu_name,
-        "positions_per_s": seen / seconds,
-    }
-
-
-def nnue_format_version(data: bytes) -> int:
-    if len(data) < 28 or data[:8] != b"TROXNNUE":
+def network_info(data: bytes) -> dict[str, int]:
+    if len(data) < 28 or data[:8] != MAGIC:
         raise ValueError("not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
     if version not in SUPPORTED_FORMAT_VERSIONS:
@@ -749,19 +112,87 @@ def nnue_format_version(data: bytes) -> int:
         raise ValueError(f"network has {inputs} inputs, expected {INPUTS}")
     if not 1 <= hidden <= MAX_HIDDEN:
         raise ValueError(f"hidden must be between 1 and {MAX_HIDDEN}")
-    expected = 28 + 2 * hidden * (INPUTS + 2)
+    if version == 4:
+        if len(data) < 32:
+            raise ValueError("network header is truncated")
+        buckets, eval_scale_q8 = struct.unpack_from("<II", data, 20)
+        if not 1 <= buckets <= V4_MAX_OUTPUT_BUCKETS:
+            raise ValueError(
+                f"output buckets must be between 1 and {V4_MAX_OUTPUT_BUCKETS}"
+            )
+        if eval_scale_q8 <= 0:
+            raise ValueError("eval scale must be positive")
+        expected = (
+            28
+            + INPUTS * hidden * 2
+            + hidden * 2
+            + buckets * 2 * hidden * 2
+            + buckets * 4
+            + 4
+        )
+    else:
+        buckets = 1
+        eval_scale_q8 = 400 * 256
+        expected = 28 + 2 * hidden * (INPUTS + 2)
     if len(data) != expected:
         raise ValueError(f"network size {len(data)} does not match hidden {hidden}")
     checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
     if checksum != fnv1a32(data[:-4]):
         raise ValueError("network checksum does not match")
-    return int(version)
+    return {
+        "version": int(version),
+        "inputs": int(inputs),
+        "hidden": int(hidden),
+        "output_buckets": int(buckets),
+        "eval_scale_q8": int(eval_scale_q8),
+    }
+
+
+def nnue_format_version(data: bytes) -> int:
+    return network_info(data)["version"]
 
 
 def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
-    """Parse a TROXNNUE v1 or v2 file into float weights for warm starts."""
-    nnue_format_version(data)
-    hidden = struct.unpack_from("<I", data, 16)[0]
+    """Parse a TROXNNUE v1, v2, or v4 file into float weights."""
+    info = network_info(data)
+    version = info["version"]
+    hidden = info["hidden"]
+    if version == 4:
+        buckets = info["output_buckets"]
+        offset = 28
+        feature_weights = (
+            np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
+            .reshape((INPUTS, hidden))
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT)
+        )
+        offset += INPUTS * hidden * 2
+        feature_bias = (
+            np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT)
+        )
+        offset += hidden * 2
+        output_weights = (
+            np.frombuffer(
+                data, dtype="<i2", count=buckets * 2 * hidden, offset=offset
+            )
+            .reshape((buckets, 2 * hidden))
+            .astype(np.float32)
+            / float(V4_OUTPUT_WEIGHT_SCALE)
+        )
+        offset += buckets * 2 * hidden * 2
+        output_biases = (
+            np.frombuffer(data, dtype="<i4", count=buckets, offset=offset)
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT * V4_OUTPUT_WEIGHT_SCALE)
+        )
+        return {
+            "feature_weights": feature_weights,
+            "feature_bias": feature_bias,
+            "output_weights": output_weights,
+            "output_biases": output_biases,
+        }
     offset = 20
     feature_weights = (
         np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
@@ -789,14 +220,12 @@ def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
         ],
         dtype=np.float32,
     )
-    return normalize_weights(
-        {
-            "feature_weights": feature_weights,
-            "feature_bias": feature_bias,
-            "output_weights": output_weights,
-            "output_bias": output_bias,
-        }
-    )
+    return {
+        "feature_weights": feature_weights,
+        "feature_bias": feature_bias,
+        "output_weights": output_weights,
+        "output_bias": output_bias,
+    }
 
 
 def manifest_path_for(net_path: Path) -> Path:
@@ -1177,53 +606,6 @@ def selfplay_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_train_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="arsenic_nnue.py train", description=__doc__)
-    parser.add_argument("--input", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--hidden", type=int, default=256)
-    parser.add_argument("--init-net", type=Path, default=None,
-                        help="warm-start from an existing TROXNNUE file")
-    parser.add_argument(
-        "--format-version",
-        type=int,
-        choices=SUPPORTED_FORMAT_VERSIONS,
-        default=None,
-        help="TROXNNUE format version (default 2, or the initial network version)",
-    )
-    parser.add_argument("--epochs", type=int, default=20)
-    parser.add_argument("--batch-size", type=int, default=1024)
-    parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=0.0)
-    parser.add_argument("--val-fraction", type=float, default=0.05)
-    parser.add_argument("--max-positions", type=int, default=None)
-    parser.add_argument("--seed", type=int, default=20261219)
-    parser.add_argument("--threads", type=int, default=0)
-    parser.add_argument(
-        "--device",
-        choices=("auto", "cuda", "cpu"),
-        default="auto",
-        help="auto uses CUDA when available and otherwise CPU",
-    )
-    parser.add_argument(
-        "--cpu-fraction",
-        type=float,
-        default=0.0,
-        help="fraction of each batch trained on CPU; 0 trains weights on GPU "
-        "and uses the CPU for concurrent batch prefetch",
-    )
-    parser.add_argument(
-        "--save-model",
-        type=Path,
-        default=None,
-        help="optional path for the float PyTorch state dict",
-    )
-    parser.add_argument("--manifest", type=Path, default=None,
-                        help="metadata path (default: <out>.json)")
-    parser.add_argument("--notes", default="", help="free-form notes stored in the manifest")
-    return parser
-
-
 def build_submit_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="arsenic_nnue.py submit")
     parser.add_argument("--net", required=True, type=Path)
@@ -1276,11 +658,15 @@ def submit_network(args: argparse.Namespace) -> int:
         if isinstance(loaded, dict):
             metadata = loaded
     hidden = int(weights["feature_weights"].shape[1])
-    version = nnue_format_version(blob)
+    info = network_info(blob)
+    version = info["version"]
     metadata.setdefault("format", "TROXNNUE")
     metadata.setdefault("format_version", version)
     metadata.setdefault("inputs", INPUTS)
     metadata.setdefault("hidden", hidden)
+    if version == 4:
+        metadata.setdefault("output_buckets", info["output_buckets"])
+        metadata.setdefault("eval_scale", info["eval_scale_q8"] / 256.0)
     metadata.setdefault("sha256", hashlib.sha256(blob).hexdigest())
     metadata.setdefault("size", len(blob))
     if args.notes:
@@ -1341,6 +727,7 @@ def inspect_network(args: argparse.Namespace) -> int:
     blob = net_path.read_bytes()
     try:
         weights = parse_nnue_weights(blob)
+        info_data = network_info(blob)
     except ValueError as error:
         print(f"invalid network: {error}", file=sys.stderr)
         return 1
@@ -1354,13 +741,17 @@ def inspect_network(args: argparse.Namespace) -> int:
     info = {
         "path": str(net_path),
         "format": "TROXNNUE",
-        "format_version": nnue_format_version(blob),
+        "format_version": info_data["version"],
         "inputs": INPUTS,
         "hidden": int(weights["feature_weights"].shape[1]),
         "size": len(blob),
         "sha256": hashlib.sha256(blob).hexdigest(),
         "manifest": str(manifest_path) if manifest is not None else None,
     }
+    if info_data["version"] == 4:
+        info["output_buckets"] = info_data["output_buckets"]
+        info["eval_scale_q8"] = info_data["eval_scale_q8"]
+        info["eval_scale"] = round(info_data["eval_scale_q8"] / 256.0, 6)
     if isinstance(manifest, dict):
         for field, value in manifest.items():
             if field not in info:
@@ -1369,218 +760,13 @@ def inspect_network(args: argparse.Namespace) -> int:
     return 0
 
 
-def train_command(args: argparse.Namespace) -> int:
-    if not 1 <= args.hidden <= MAX_HIDDEN:
-        raise SystemExit(f"--hidden must be between 1 and {MAX_HIDDEN}")
-    if args.epochs < 1:
-        raise SystemExit("--epochs must be positive")
-    if args.batch_size < 2:
-        raise SystemExit("--batch-size must be at least 2")
-    if not 0.0 <= args.val_fraction < 1.0:
-        raise SystemExit("--val-fraction must be in [0, 1)")
-    if not 0.0 <= args.cpu_fraction < 1.0:
-        raise SystemExit("--cpu-fraction must be in [0, 1)")
-    if args.max_positions is not None and args.max_positions < 2:
-        raise SystemExit("--max-positions must be at least 2")
-    init_weights = None
-    init_sha = ""
-    init_version = None
-    if args.init_net is not None:
-        if not args.init_net.is_file():
-            raise SystemExit(f"initial network not found: {args.init_net}")
-        init_blob = args.init_net.read_bytes()
-        try:
-            init_weights = parse_nnue_weights(init_blob)
-            init_version = nnue_format_version(init_blob)
-        except ValueError as error:
-            raise SystemExit(f"invalid initial network: {error}") from error
-        init_sha = hashlib.sha256(init_blob).hexdigest()
-        hidden = int(init_weights["feature_weights"].shape[1])
-        if args.hidden != 256 and args.hidden != hidden:
-            raise SystemExit(
-                f"--hidden {args.hidden} does not match initial network hidden {hidden}"
-            )
-        args.hidden = hidden
-    if args.format_version is None:
-        args.format_version = init_version if init_version is not None else FORMAT_VERSION
-    if args.format_version not in SUPPORTED_FORMAT_VERSIONS:
-        raise SystemExit(f"--format-version must be one of {SUPPORTED_FORMAT_VERSIONS}")
-    if init_version is not None and args.format_version != init_version:
-        raise SystemExit(
-            f"--format-version {args.format_version} does not match initial network "
-            f"version {init_version}"
-        )
-    if args.threads > 0:
-        torch.set_num_threads(args.threads)
-    else:
-        torch.set_num_threads(min(4, os.cpu_count() or 1))
-    torch.manual_seed(args.seed)
-    rng = np.random.default_rng(args.seed)
-    if args.device == "cpu":
-        use_cuda = False
-    elif args.device == "cuda":
-        use_cuda = torch.cuda.is_available()
-        if not use_cuda:
-            raise SystemExit("CUDA was requested but is not available")
-    else:
-        use_cuda = torch.cuda.is_available()
-        if not use_cuda:
-            print(
-                "CUDA is not available; training on CPU. "
-                "Install a CUDA PyTorch build and verify torch.cuda.is_available() "
-                "to use the GPU.",
-                file=sys.stderr,
-                flush=True,
-            )
-    if args.cpu_fraction > 0.0 and not use_cuda:
-        print(
-            "--cpu-fraction only applies to CUDA training; ignoring it on CPU.",
-            file=sys.stderr,
-            flush=True,
-        )
-    started = time.perf_counter()
-    features, targets = load_dataset(
-        args.input, args.max_positions, color_relative=args.format_version >= 2
-    )
-    loaded = time.perf_counter() - started
-    if len(targets) < 2:
-        raise SystemExit("need at least two positions to train")
-    permutation = rng.permutation(len(targets))
-    validation_count = int(len(targets) * args.val_fraction)
-    if args.val_fraction > 0.0 and validation_count == 0:
-        validation_count = 1
-    if validation_count >= len(targets):
-        validation_count = len(targets) - 1
-    validation_ids = np.sort(permutation[:validation_count])
-    train_ids = np.sort(permutation[validation_count:])
-    if len(train_ids) < 2:
-        raise SystemExit("need at least two training positions")
-    print(
-        f"loaded {len(targets)} positions in {loaded:.2f}s "
-        f"(train {len(train_ids)}, val {len(validation_ids)})",
-        flush=True,
-    )
-    print(
-        f"device={torch.device('cuda') if use_cuda else torch.device('cpu')} "
-        f"cpu_fraction={args.cpu_fraction if use_cuda else 0.0} "
-        f"hidden={args.hidden} torch_threads={torch.get_num_threads()}",
-        flush=True,
-    )
-    if use_cuda and args.cpu_fraction == 0.0:
-        print(
-            "pipeline: GPU trains weights while a CPU thread prepares the "
-            "next feature batch",
-            flush=True,
-        )
-    master = model_from_weights(init_weights) if init_weights is not None else NnueNet(args.hidden)
-    hybrid = use_cuda and 0.0 < args.cpu_fraction < 1.0
-    if hybrid:
-        print(
-            "hybrid step: GPU and CPU gradient splits run concurrently, "
-            "gradients are summed on the CPU master",
-            flush=True,
-        )
-        gpu_model = copy.deepcopy(master).to("cuda")
-        training_seconds = train_hybrid(
-            master, gpu_model, args, features, targets, train_ids, validation_ids, rng,
-        )
-    else:
-        device = torch.device("cuda") if use_cuda else torch.device("cpu")
-        training_seconds = train_single(
-            master, device, args, features, targets, train_ids, validation_ids, rng,
-        )
-    master.to(torch.device("cpu"))
-    val_loss, float_predictions = evaluate(
-        master, features, targets, validation_ids, torch.device("cpu"),
-    )
-    w1_q, b1_q, w2_q, b2_q, saturation = quantize(master)
-    blob = serialize(w1_q, b1_q, w2_q, b2_q, version=args.format_version)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(blob)
-    quantized_loss = val_loss
-    if len(validation_ids) > 0:
-        scores = quantized_scores(w1_q, b1_q, w2_q, b2_q, features, validation_ids)
-        expected = 1.0 / (1.0 + np.exp(-scores * WDL_SCALE))
-        quantized_loss = float(np.mean((expected - targets[validation_ids]) ** 2))
-        if np.std(float_predictions) > 0 and np.std(scores) > 0:
-            correlation = float(np.corrcoef(float_predictions, scores)[0, 1])
-        else:
-            correlation = 1.0
-    else:
-        correlation = 1.0
-    parameter_count = sum(parameter.numel() for parameter in master.parameters())
-    positions_per_s = len(train_ids) * args.epochs / max(training_seconds, 1e-9)
-    print(
-        f"validation_loss={val_loss:.6f} "
-        f"quantized_loss={quantized_loss:.6f} "
-        f"float_quantized_correlation={correlation:.6f}"
-    )
-    print(
-        f"saturated_weights feature={saturation['feature_weights']} "
-        f"bias={saturation['feature_bias']} "
-        f"output={saturation['output_weights']} "
-        f"output_bias={saturation['output_bias']}"
-    )
-    print(
-        f"parameters={parameter_count} bytes={len(blob)} "
-        f"train_seconds={training_seconds:.2f} "
-        f"positions_per_s={positions_per_s:.0f}"
-    )
-    print(f"wrote {args.out}")
-    manifest_path = args.manifest or manifest_path_for(args.out)
-    manifest = {
-        "format": "TROXNNUE",
-        "format_version": args.format_version,
-        "inputs": INPUTS,
-        "hidden": args.hidden,
-        "parameters": parameter_count,
-        "sha256": hashlib.sha256(blob).hexdigest(),
-        "size": len(blob),
-        "validation_loss": val_loss,
-        "quantized_loss": quantized_loss,
-        "float_quantized_correlation": correlation,
-        "saturation": saturation,
-        "positions": len(targets),
-        "train_positions": len(train_ids),
-        "validation_positions": len(validation_ids),
-        "epochs": args.epochs,
-        "batch_size": args.batch_size,
-        "learning_rate": args.lr,
-        "weight_decay": args.weight_decay,
-        "val_fraction": args.val_fraction,
-        "seed": args.seed,
-        "device": "cuda" if use_cuda else "cpu",
-        "cpu_fraction": args.cpu_fraction if use_cuda else 0.0,
-        "threads": torch.get_num_threads(),
-        "train_seconds": training_seconds,
-        "positions_per_s": positions_per_s,
-        "dataset": {"name": args.input.name, "size": args.input.stat().st_size},
-        "init_net": (
-            {"name": args.init_net.name, "sha256": init_sha}
-            if args.init_net is not None else None
-        ),
-        "tool": "arsenic_nnue.py",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "notes": args.notes,
-    }
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"wrote {manifest_path}")
-    if args.save_model is not None:
-        args.save_model.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(master.state_dict(), args.save_model)
-        print(f"wrote {args.save_model}")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arsenic_nnue.py",
-        description="Offline NNUE trainer for Arsenic networks.",
+        description="Offline NNUE helper for self-play data, inspection, and submission.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("selfplay", help="generate self-play training positions")
-    sub.add_parser("train", help="train an offline network")
     sub.add_parser("submit", help="submit a trained network to Trioxide Test")
     sub.add_parser("inspect", help="inspect a TROXNNUE network file")
     return parser
@@ -1591,13 +777,9 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         build_parser().print_help()
         return 0
-    if argv[0] not in ("selfplay", "train", "submit", "inspect"):
-        argv.insert(0, "train")
     command, rest = argv[0], argv[1:]
     if command == "selfplay":
         return selfplay_command(build_selfplay_parser().parse_args(rest))
-    if command == "train":
-        return train_command(build_train_parser().parse_args(rest))
     if command == "submit":
         return submit_network(build_submit_parser().parse_args(rest))
     if command == "inspect":

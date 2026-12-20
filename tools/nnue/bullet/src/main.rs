@@ -14,6 +14,8 @@ use bullet_lib::{
     },
     value::{ValueTrainerBuilder, loader::DirectSequentialDataLoader},
 };
+use bulletformat::{BulletFormat, ChessBoard};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 
 const INPUTS: usize = 768;
 const BUCKETS: usize = 8;
@@ -60,7 +62,10 @@ impl Default for Config {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: arsenic-bullet --data FILE [--data FILE ...] [options]\n\
+        "usage: arsenic-bullet convert --input FILE --output FILE\n\
+         \x20      arsenic-bullet --data FILE [--data FILE ...] [options]\n\
+         \n\
+         convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .data\n\
          \n\
          options:\n\
            --out-dir DIR       checkpoint root (default: checkpoints)\n\
@@ -77,9 +82,94 @@ fn usage() -> ! {
            --eval-scale F      Bullet eval scale (default: 271.5856)\n\
            --save-rate N       save every N superbatches (default: 10)\n\
          \n\
-         data files must be BulletFormat .data files converted with bullet-utils."
+         data files are BulletFormat .data files. Convert text data with the convert subcommand."
     );
     std::process::exit(2);
+}
+
+fn convert_text(input: &str, output: &str) -> Result<(), String> {
+    let source = std::fs::File::open(input).map_err(|error| format!("{input}: {error}"))?;
+    let output_file =
+        std::fs::File::create(output).map_err(|error| format!("{output}: {error}"))?;
+    let reader = BufReader::new(source);
+    let mut writer = BufWriter::new(output_file);
+    let mut data = Vec::new();
+    let mut parsed = 0usize;
+    let mut errors = 0usize;
+    for (line_number, line) in reader.lines().enumerate() {
+        let line = line.map_err(|error| format!("{input}: {error}"))?;
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        match text.parse::<ChessBoard>() {
+            Ok(board) => {
+                data.push(board);
+                parsed += 1;
+                if data.len() >= 16_384 {
+                    ChessBoard::write_to_bin(&mut writer, &data)
+                        .map_err(|error| format!("{output}: {error}"))?;
+                    data.clear();
+                }
+            }
+            Err(message) => {
+                errors += 1;
+                if errors <= 20 {
+                    eprintln!("{input}:{}: {message}", line_number + 1);
+                }
+            }
+        }
+    }
+    if !data.is_empty() {
+        ChessBoard::write_to_bin(&mut writer, &data)
+            .map_err(|error| format!("{output}: {error}"))?;
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("{output}: {error}"))?;
+    if errors > 0 {
+        return Err(format!("{errors} text lines could not be parsed"));
+    }
+    println!("wrote {parsed} positions to {output}");
+    Ok(())
+}
+
+fn convert_cli(args: &[String]) -> ! {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let mut next = |flag: &str| -> String {
+            index += 1;
+            if index >= args.len() {
+                eprintln!("missing value for {flag}");
+                usage();
+            }
+            args[index].clone()
+        };
+        match flag {
+            "--input" | "-i" => input = Some(next(flag)),
+            "--output" | "-o" => output = Some(next(flag)),
+            "-h" | "--help" => usage(),
+            other => {
+                eprintln!("unknown convert option: {other}");
+                usage();
+            }
+        }
+        index += 1;
+    }
+    let (Some(input), Some(output)) = (input, output) else {
+        eprintln!("convert requires --input and --output");
+        usage();
+    };
+    match convert_text(&input, &output) {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            eprintln!("convert failed: {error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn parse_usize(value: &str, flag: &str) -> usize {
@@ -144,6 +234,10 @@ fn parse_args() -> Config {
 }
 
 fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("convert") {
+        convert_cli(&args[1..]);
+    }
     let cfg = parse_args();
     let hidden_size = cfg.hidden;
 

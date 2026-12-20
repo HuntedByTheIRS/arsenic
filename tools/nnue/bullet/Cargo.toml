@@ -11,3 +11,4 @@ cuda = ["bullet_lib/cuda"]
 
 [dependencies]
 bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "d8a6bee2654fa47c2ac826a5562d72287d703016" }
+bulletformat = "1.8.0"
