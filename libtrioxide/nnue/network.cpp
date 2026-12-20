@@ -88,65 +88,6 @@ int feature_index(Piece piece, Square square, Color perspective,
   return piece_index * 64 + relative_square;
 }
 
-void reset_accumulator(Accumulator& accumulator,
-                       const Network& network) noexcept {
-  const int hidden = network.hidden;
-  for (int index = 0; index < hidden; ++index) {
-    accumulator.values[static_cast<std::size_t>(index)] =
-        network.feature_bias[static_cast<std::size_t>(index)];
-  }
-  for (int index = hidden; index < kMaxHidden; ++index) {
-    accumulator.values[static_cast<std::size_t>(index)] = 0;
-  }
-}
-
-void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
-               Square square, Color perspective) noexcept {
-  const int feature = feature_index(piece, square, perspective,
-                                    network.format_version >= 2);
-  if (feature < 0) {
-    return;
-  }
-  const std::int16_t* weights =
-      network.feature_weights.data() +
-      static_cast<std::size_t>(feature) *
-          static_cast<std::size_t>(network.hidden);
-  for (int index = 0; index < network.hidden; ++index) {
-    accumulator.values[static_cast<std::size_t>(index)] +=
-        weights[static_cast<std::size_t>(index)];
-  }
-}
-
-void remove_piece(Accumulator& accumulator, const Network& network, Piece piece,
-                  Square square, Color perspective) noexcept {
-  const int feature = feature_index(piece, square, perspective,
-                                    network.format_version >= 2);
-  if (feature < 0) {
-    return;
-  }
-  const std::int16_t* weights =
-      network.feature_weights.data() +
-      static_cast<std::size_t>(feature) *
-          static_cast<std::size_t>(network.hidden);
-  for (int index = 0; index < network.hidden; ++index) {
-    accumulator.values[static_cast<std::size_t>(index)] -=
-        weights[static_cast<std::size_t>(index)];
-  }
-}
-
-Score evaluate(const Network& network, const Accumulator& accumulator) noexcept {
-  std::int64_t total = network.output_bias;
-  for (int index = 0; index < network.hidden; ++index) {
-    const std::int32_t shifted =
-        accumulator.values[static_cast<std::size_t>(index)] >> kActivationShift;
-    const std::int32_t activation =
-        std::clamp(shifted, 0, kActivationLimit);
-    total += static_cast<std::int64_t>(activation) *
-             network.output_weights[static_cast<std::size_t>(index)];
-  }
-  return static_cast<Score>(total >> kOutputShift);
-}
-
 Score evaluate(const Network& network,
                const position::Position& position) noexcept {
   Accumulator accumulator;
