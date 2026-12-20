@@ -221,7 +221,7 @@ class Board:
         return result
 
     def position_key(self) -> tuple:
-        return ("".join(self.board), self.side, self.castling, self.ep)
+        return (tuple(self.board), self.side, self.castling, self.ep)
 
     def copy(self) -> "Board":
         return Board(
