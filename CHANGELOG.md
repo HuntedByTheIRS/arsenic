@@ -33,6 +33,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 ### Fixed
 
 - The NNUE trainer uses AdamW and defaults `--weight-decay` to 0, preventing the coupled L2 penalty from collapsing feature weights under the small WDL gradients at initialization; the previous default produced a constant-predictor network (`d09b6db`).
+- `tools/match.py` keys threefold repetition on the full board tuple instead of joining piece characters, which dropped empty squares and allowed different positions to collide (`d926202`).
 
 ## 0.4.1
 
