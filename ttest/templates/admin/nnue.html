@@ -147,7 +147,7 @@
     </div>
     <div class="field">
       <label for="weight_decay">Weight decay</label>
-      <input id="weight_decay" name="weight_decay" type="number" step="0.00001" min="0" max="1" value="{{ state.weight_decay if state.status != 'disabled' else 0.0001 }}" required>
+      <input id="weight_decay" name="weight_decay" type="number" step="0.00001" min="0" max="1" value="{{ state.weight_decay if state.status != 'disabled' else 0.0 }}" required>
     </div>
     <div class="field">
       <label for="batch_size">Batch size</label>

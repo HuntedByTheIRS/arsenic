@@ -326,7 +326,7 @@ def nnue_configure():
         "hidden": request.form.get("hidden", "256"),
         "target_submissions": request.form.get("target_submissions", "2"),
         "learning_rate": request.form.get("learning_rate", "0.001"),
-        "weight_decay": request.form.get("weight_decay", "0.0001"),
+        "weight_decay": request.form.get("weight_decay", "0.0"),
         "batch_size": request.form.get("batch_size", "1024"),
         "epochs": request.form.get("epochs", "1"),
         "seed": request.form.get("seed", "20261219"),

@@ -1074,7 +1074,7 @@ class TTestService:
             hidden = int(options.get("hidden", 256))
             target = int(options.get("target_submissions", 2))
             learning_rate = float(options.get("learning_rate", 0.001))
-            weight_decay = float(options.get("weight_decay", 0.0001))
+            weight_decay = float(options.get("weight_decay", 0.0))
             batch_size = int(options.get("batch_size", 1024))
             epochs = int(options.get("epochs", 1))
             seed = int(options.get("seed", 20261219))
