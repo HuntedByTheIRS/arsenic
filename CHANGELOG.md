@@ -29,6 +29,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - NNUE documentation now uses consistent checkout and standalone paths, labels the 20-game run as a smoke test, gives realistic data guidance, documents `tools/match.py` testing before submission, explains `NNUE_FILE` still needs python3, and adds `tools/` and `ttest/` to `CONTRIBUTING.md`, and fixes the stale Ratsbane description (`0c33f88`).
 - The README now lists measured search speed, peak depth, estimated Elo, NNUE size and training positions, latest Elo gain, and multithreading results in an At a glance table near the top (`624278e`).
 - Runtime SIMD dispatch for NNUE accumulator and output kernels with scalar, SSE4.1, AVX2, and NEON backends selected from detected CPU features, plus a `TRIOXIDE_SIMD_ISA` override (`30a2c57`).
+- NNUE evaluation keeps two perspective accumulators warm across calls through `trioxide::nnue::IncrementalEvaluator`; Arsenic binds a per-thread evaluator to the active network and increments it through board diffs, roughly doubling default-NNUE bench speed with node-identical search (`5590872`).
 
 ### Fixed
 
