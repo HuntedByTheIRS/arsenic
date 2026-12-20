@@ -7,6 +7,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
 MODE="debug"
 CXX="${CXX:-g++}"
+constexpr_flags=""
+if compiler_version="$("$CXX" --version 2>&1 | head -n 1)"; then
+  case "$compiler_version" in
+    *clang*) constexpr_flags="-fconstexpr-steps=200000000" ;;
+    *GCC*|*g++*) constexpr_flags="-fconstexpr-ops-limit=200000000" ;;
+  esac
+fi
 EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:-}"
 EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
 
@@ -53,6 +60,7 @@ case "$MODE" in
   debug) mode_flags="-O0 -g3 -DDEBUG" ;;
   release) mode_flags="-O3 -DNDEBUG" ;;
 esac
+mode_flags="$mode_flags $constexpr_flags"
 
 base_feature_flags=""
 if [[ $use_sanitizers -eq 1 ]]; then
