@@ -28,6 +28,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Trioxide Test keeps pending and rejected NNUE submissions private until acceptance, returns a distinct 403 for pending accounts, lists a user's submissions with review status on `/account`, normalizes run configuration and match evidence, filters admin submissions by status, shows full metrics, requires a match-test confirmation to promote, and uses shared manifest and publish helpers that write weights and prune old versions for offline promotions; startup warns when `tools/nnue` assets are missing (`14bda92`).
 - NNUE documentation now uses consistent checkout and standalone paths, labels the 20-game run as a smoke test, gives realistic data guidance, documents `tools/match.py` testing before submission, explains `NNUE_FILE` still needs python3, and adds `tools/` and `ttest/` to `CONTRIBUTING.md`, and fixes the stale Ratsbane description (`0c33f88`).
 - The README now lists measured search speed, peak depth, estimated Elo, NNUE size and training positions, latest Elo gain, and multithreading results in an At a glance table near the top (`624278e`).
+- Runtime SIMD dispatch for NNUE accumulator and output kernels with scalar, SSE4.1, AVX2, and NEON backends selected from detected CPU features, plus a `TRIOXIDE_SIMD_ISA` override (`30a2c57`).
 
 ### Fixed
 
