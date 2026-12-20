@@ -354,7 +354,7 @@ def train_single(
     rng: np.random.Generator,
 ) -> float:
     model.to(device)
-    optimizer = torch.optim.Adam(
+    optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
     training_seconds = 0.0
@@ -426,7 +426,7 @@ def train_hybrid(
     rng: np.random.Generator,
 ) -> float:
     gpu_device = torch.device("cuda")
-    optimizer = torch.optim.Adam(
+    optimizer = torch.optim.AdamW(
         master.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
     training_seconds = 0.0
@@ -615,7 +615,7 @@ def train_distributed(
         gpu_device = torch.device("cuda")
         master = model
         gpu_model = copy.deepcopy(master).to(gpu_device)
-        optimizer = torch.optim.Adam(
+        optimizer = torch.optim.AdamW(
             master.parameters(), lr=lr, weight_decay=weight_decay
         )
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
@@ -672,7 +672,7 @@ def train_distributed(
     else:
         train_device_obj = torch.device("cuda") if use_cuda else torch.device("cpu")
         model.to(train_device_obj)
-        optimizer = torch.optim.Adam(
+        optimizer = torch.optim.AdamW(
             model.parameters(), lr=lr, weight_decay=weight_decay
         )
         for _epoch in range(epochs):
@@ -1175,7 +1175,7 @@ def build_train_parser() -> argparse.ArgumentParser:
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.0)
     parser.add_argument("--val-fraction", type=float, default=0.05)
     parser.add_argument("--max-positions", type=int, default=None)
     parser.add_argument("--seed", type=int, default=20261219)
