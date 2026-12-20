@@ -83,7 +83,6 @@ def create_app(config: Config | None = None, service: TTestService | None = None
         config.build_upload_limit,
         config.result_body_limit,
         config.nnue_upload_limit,
-        config.nnue_result_limit,
     )
     app.config.update(
         SECRET_KEY=config.secret_key,

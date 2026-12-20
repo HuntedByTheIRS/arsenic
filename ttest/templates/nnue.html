@@ -5,15 +5,16 @@
 {% set state = view.state %}
 {% set manifest = view.manifest %}
 {% set validation_loss = manifest.validation_loss if manifest and manifest.validation_loss is defined and manifest.validation_loss is not none else (manifest.train_loss if manifest and manifest.train_loss is defined and manifest.train_loss is not none else none) %}
+{% set format_label = ('TROXNNUE v' ~ manifest.format_version) if manifest and manifest.format_version is defined and manifest.format_version is not none else 'TROXNNUE' %}
 <div class="page-head">
   <div>
     <p class="eyebrow">Neural network training</p>
     <h1>NNUE training</h1>
-    <p class="muted">Train Arsenic's evaluation network offline on self-play data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}">{{ view.public_url }}</a>; the current release manifest is <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}/manifest.json</a>.</p>
+    <p class="muted">Train Arsenic's evaluation network offline with Bullet on self-play data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}">{{ view.public_url }}</a>; the current release manifest is <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}/manifest.json</a>.</p>
   </div>
   <div class="page-actions">
     {% if view.trainer_available %}
-    <a class="btn btn-primary" href="{{ url_for('nnue.download_offline_nnue_tool') }}">Download standalone trainer</a>
+    <a class="btn btn-primary" href="{{ url_for('nnue.download_offline_nnue_helper') }}">Download offline helper</a>
     {% endif %}
     {% if current_user %}
     <a class="btn" href="{{ url_for('account.account') }}">Get a worker key</a>
@@ -27,14 +28,14 @@
 <div class="alert alert-error">Your account is {{ current_user.status }}. An administrator must approve it before you can submit a network.</div>
 {% endif %}
 {% if not view.trainer_available %}
-<div class="alert alert-error">Trainer downloads are unavailable because the server is missing <code>tools/nnue</code> assets. Use the copies from the Arsenic checkout.</div>
+<div class="alert alert-error">Offline helper downloads are unavailable because the server is missing <code>tools/nnue</code> assets. Use the copies from the Arsenic checkout.</div>
 {% endif %}
 
 <section class="stat-grid">
   <div class="stat-card">
     <div class="stat-label">Published version</div>
     <div class="stat-value">{{ manifest.version if manifest and manifest.version is defined and manifest.version is not none else '-' }}</div>
-    <div class="stat-note">TROXNNUE v2 · 768 inputs</div>
+    <div class="stat-note">{{ format_label }} · 768 inputs</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Hidden size</div>
@@ -72,8 +73,8 @@
     {% if manifest %}
     <dl class="config-list" style="margin-top: 0.8rem">
       <dt>Version</dt><dd>{{ manifest.version if manifest.version is defined else '-' }}</dd>
+      <dt>Format</dt><dd>{{ format_label }}</dd>
       <dt>Validation loss</dt><dd class="mono">{{ '%.6f'|format(validation_loss) if validation_loss is not none else '-' }}</dd>
-      <dt>Quantized loss</dt><dd class="mono">{{ '%.6f'|format(manifest.quantized_loss) if manifest.quantized_loss is defined and manifest.quantized_loss is not none else '-' }}</dd>
       <dt>Contributors</dt><dd>{{ manifest.contributors|join(', ') if manifest.contributors else '-' }}</dd>
       <dt>NNUE SHA-256</dt><dd class="mono">{{ manifest.sha256.nnue }}</dd>
     </dl>
@@ -86,12 +87,12 @@
   <section class="panel">
     <div class="panel-head">
       <h2>Offline workflow</h2>
-      <span class="muted small">GPU + CPU prefetch</span>
+      <span class="muted small">Bullet trainer</span>
     </div>
-    <p>Generate self-play games with Arsenic, train on the resulting positions, test the network against the embedded one, then submit the finished file for review. Training runs on the GPU by default with a CPU thread preparing batches. The optional <code>--cpu-fraction</code> split uses CPU gradients too and was measured slower than the default GPU path.</p>
+    <p>Generate self-play games with Arsenic, train a TROXNNUE v4 network with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets.</p>
     <dl class="config-list">
-      <dt>Requirements</dt><dd>Python 3, NumPy, PyTorch (CUDA optional for GPU training), and a built Arsenic binary</dd>
-      <dt>Data</dt><dd>Self-play games become one FEN per line with a result token; the tool deduplicates positions and writes <code>build/nnue/selfplay.txt</code></dd>
+      <dt>Requirements</dt><dd>Rust and Cargo with the CUDA toolkit for Bullet training, Python 3 with NumPy for self-play and submission, and a built Arsenic binary</dd>
+      <dt>Data</dt><dd>Self-play games become one FEN per line with a result token; the helper deduplicates positions and writes <code>build/nnue/selfplay.txt</code></dd>
       <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases. Track status on your account page.</dd>
     </dl>
   </section>
@@ -106,52 +107,65 @@
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h2>Build Arsenic</h2>
-        <div class="code-copy"><code>./build.sh --release --native arsenic</code></div>
-        <p>Run from the repository root. The build downloads the official network into the binary; python3 and curl or wget are needed unless <code>NNUE_FILE</code> names a local network.</p>
+        <h2>Build Arsenic and the Bullet trainer</h2>
+        <div class="code-copy"><code>./build.sh --release --native arsenic
+(cd tools/nnue/bullet && cargo build --release)</code></div>
+        <p>Run from the repository root. The Arsenic build downloads the official network into the binary; python3 and curl or wget are needed unless <code>NNUE_FILE</code> names a local network. The Bullet crate pins the trainer revision and enables CUDA by default.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-body">
-        <h2>Install the offline trainer dependencies</h2>
+        <h2>Install the Python helper dependencies</h2>
         <div class="code-copy"><code>python3 -m venv ~/.venvs/nnue
-~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
-~/.venvs/nnue/bin/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"</code></div>
-        <p>The check should print a PyTorch version and <code>True</code> for CUDA. If it prints <code>False</code>, install a CUDA PyTorch wheel for your driver from pytorch.org. The tool was tested with torch 2.14.1+cu130 and numpy 2.5.5. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are also served at <code>/worker/arsenic_nnue.py</code> and <code>/worker/nnue_requirements.txt</code>.</p>
+~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt</code></div>
+        <p>The Python requirements are only NumPy for the inspect helper. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are served at <code>/worker/arsenic_nnue.py</code> and <code>/worker/nnue_requirements.txt</code>. Training itself uses the Rust <code>arsenic-bullet</code> binary.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
         <h2>Generate self-play positions</h2>
-        <p>This small run is a smoke test, roughly 480 positions. It checks the pipeline and is not enough for a useful network.</p>
+        <p>This small run is a smoke test, roughly 480 positions. For usable data, run many more games at higher depth and sample more positions, for example <code>--games 500 --depth 6 --positions-per-game 64</code>. Serious runs need hundreds of thousands of positions.</p>
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic \
   --out build/nnue/selfplay.txt \
   --games 20 --depth 4 --max-plies 100 \
   --positions-per-game 24</code></div>
-        <p>For usable training data, run many more games at higher depth and sample more positions, for example <code>--games 500 --depth 6 --positions-per-game 64</code> yields up to 32,000 positions. Serious runs need hundreds of thousands of positions and take hours. Openings start with <code>--random-plies</code> random legal moves by default. Use <code>--openings tools/openings_random.txt</code> to reuse the opening file, <code>--append</code> to merge into an existing output file, and separate processes with different <code>--seed</code> values then combine their files. <code>--threads</code> sets engine threads and <code>--hash</code> sets the transposition table in MB.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">4</div>
       <div class="step-body">
-        <h2>Train the network</h2>
-        <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
-  --input build/nnue/selfplay.txt \
-  --out build/nnue/my-net.nnue \
-  --hidden 256 --epochs 20 --batch-size 1024</code></div>
-        <p>The default path trains on the GPU while a CPU thread prepares the next batch. <code>--cpu-fraction</code> above zero splits each batch between GPU and CPU gradients; leave it at zero for the fastest measured configuration. Use <code>--device cpu</code> on machines without CUDA. The trainer writes <code>my-net.nnue</code> and <code>my-net.nnue.json</code>, and warns when CUDA is unavailable.</p>
-        <p>To warm-start from the current official network:</p>
-        <div class="code-copy"><code>curl -fsSL -o build/nnue/arsenic.nnue {{ view.public_url }}/arsenic.nnue
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py train \
-  --input build/nnue/selfplay.txt --out build/nnue/my-net.nnue \
-  --init-net build/nnue/arsenic.nnue --hidden 256 --epochs 20</code></div>
+        <h2>Prepare data and train with Bullet</h2>
+        <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
+  build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
+tools/nnue/bullet/target/release/arsenic-bullet convert \
+  --input build/nnue/selfplay.bullet.txt \
+  --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet \
+  --data build/nnue/selfplay.data \
+  --out-dir build/nnue/bullet --net-id my-net \
+  --hidden 512 --superbatches 100 \
+  --batch-size 16384 --batches-per-superbatch 2 \
+  --lr 0.001 --final-lr 0.00001 --wdl 0.0 \
+  --eval-scale 271.5856</code></div>
+        <p><code>bullet_data.py</code> converts probabilities and result tokens into white-relative centipawn targets using the Arsenic WDL scale. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">5</div>
+      <div class="step-body">
+        <h2>Export the TROXNNUE v4 network</h2>
+        <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
+  build/nnue/bullet/my-net-100/quantised.bin \
+  build/nnue/my-net.nnue \
+  --hidden 512 --buckets 8 --eval-scale 271.5856</code></div>
+        <p>Use the same hidden size, buckets, and eval scale as the training run. The export writes a checksummed TROXNNUE v4 file with dual-perspective SCReLU evaluation and eight material output buckets.</p>
+      </div>
+    </div>
+    <div class="step">
+      <div class="step-num">6</div>
       <div class="step-body">
         <h2>Test before submitting</h2>
         <div class="code-copy"><code>python3 tools/match.py \
@@ -164,7 +178,7 @@
       </div>
     </div>
     <div class="step">
-      <div class="step-num">6</div>
+      <div class="step-num">7</div>
       <div class="step-body">
         <h2>Inspect and submit</h2>
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/my-net.nnue

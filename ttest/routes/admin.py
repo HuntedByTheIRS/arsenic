@@ -222,14 +222,9 @@ def nnue_page():
         "admin/nnue.html",
         view=view,
         state=view["state"],
-        tasks=view["tasks"],
-        rounds=view["rounds"],
-        trainers=view["trainers"],
-        trainer_counts=view["trainer_counts"],
         candidates=candidates,
         candidate_counts=candidate_counts,
         candidate_status=status,
-        distributed_enabled=svc.config.nnue_distributed_enabled,
     )
 
 
@@ -292,97 +287,4 @@ def nnue_candidate_promote(candidate_id: int):
             f"{manifest['version']}.",
             "success",
         )
-    return redirect(url_for("admin.nnue_page"))
-
-
-@bp.post("/nnue/configure")
-@admin_required
-def nnue_configure():
-    svc = service()
-    if not svc.config.nnue_distributed_enabled:
-        abort(404)
-    artifact = request.files.get("dataset")
-    if artifact is None or not artifact.filename:
-        flash("Choose a dataset file before starting training.", "error")
-        return redirect(url_for("admin.nnue_page"))
-    data = artifact.read(svc.config.nnue_upload_limit + 1)
-    if len(data) > svc.config.nnue_upload_limit:
-        flash("Dataset exceeds the upload limit.", "error")
-        return redirect(url_for("admin.nnue_page"))
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        flash("Dataset must be UTF-8 text, one FEN and result per line.", "error")
-        return redirect(url_for("admin.nnue_page"))
-    initial_artifact = request.files.get("initial_nnue")
-    initial_nnue = None
-    if initial_artifact is not None and initial_artifact.filename:
-        initial_limit = 3 * 1024 * 1024
-        initial_nnue = initial_artifact.read(initial_limit + 1)
-        if len(initial_nnue) > initial_limit:
-            flash("Initial NNUE file exceeds the upload limit.", "error")
-            return redirect(url_for("admin.nnue_page"))
-    options = {
-        "hidden": request.form.get("hidden", "256"),
-        "target_submissions": request.form.get("target_submissions", "2"),
-        "learning_rate": request.form.get("learning_rate", "0.001"),
-        "weight_decay": request.form.get("weight_decay", "0.0"),
-        "batch_size": request.form.get("batch_size", "1024"),
-        "epochs": request.form.get("epochs", "1"),
-        "seed": request.form.get("seed", "20261219"),
-    }
-    try:
-        state = svc.nnue_start_fresh(
-            text, options, g.user, client_ip(), initial_nnue=initial_nnue
-        )
-    except ServiceError as error:
-        flash(error.message, "error")
-    else:
-        flash(
-            f"Fresh NNUE run started at version {state['version']} with "
-            f"{state['dataset_positions']} positions and hidden size {state['hidden']}"
-            + (" from the uploaded network." if initial_nnue else "."),
-            "success",
-        )
-    return redirect(url_for("admin.nnue_page"))
-
-
-@bp.post("/nnue/<action>")
-@admin_required
-def nnue_control(action: str):
-    svc = service()
-    if not svc.config.nnue_distributed_enabled:
-        abort(404)
-    ip = client_ip()
-    try:
-        if action == "pause":
-            svc.nnue_pause(g.user, ip)
-            flash("NNUE training paused; active round submissions still finish.", "success")
-        elif action == "resume":
-            svc.nnue_resume(g.user, ip)
-            flash("NNUE training resumed.", "success")
-        else:
-            abort(404)
-    except ServiceError as error:
-        flash(error.message, "error")
-    return redirect(url_for("admin.nnue_page"))
-
-
-@bp.post("/nnue/trainers/<int:trainer_id>/<action>")
-@admin_required
-def nnue_trainer_action(trainer_id: int, action: str):
-    svc = service()
-    if not svc.config.nnue_distributed_enabled:
-        abort(404)
-    statuses = {"approve": "approved", "disable": "disabled", "enable": "approved"}
-    if action not in statuses:
-        abort(404)
-    try:
-        trainer = svc.set_nnue_trainer_status(
-            trainer_id, statuses[action], g.user, client_ip()
-        )
-    except ServiceError as error:
-        flash(error.message, "error")
-    else:
-        flash(f"Trainer {trainer['name']} set to {trainer['status']}.", "success")
     return redirect(url_for("admin.nnue_page"))

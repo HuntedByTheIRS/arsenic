@@ -1,20 +1,21 @@
-"""NNUE training state, weight aggregation, quantization, and publishing."""
+"""TROXNNUE validation, quantization, and publishing helpers."""
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import struct
 import tempfile
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 
 INPUTS = 768
-MAX_HIDDEN = 512
+MAX_HIDDEN = 1024
 WEIGHT_SCALE = 1024
 ACTIVATION_SHIFT = 5
 ACTIVATION_LIMIT = 127
@@ -27,7 +28,11 @@ MAX_OUTPUT_BIAS = 2**31 - 1
 MIN_OUTPUT_BIAS = -(2**31)
 MAGIC = b"TROXNNUE"
 FORMAT_VERSION = 2
-SUPPORTED_FORMAT_VERSIONS = (1, 2)
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 4)
+V4_ACTIVATION_LIMIT = 255
+V4_OUTPUT_WEIGHT_SCALE = 64
+V4_MAX_OUTPUT_BUCKETS = 8
+V4_EVAL_SCALE_Q8 = 400 * 256
 
 WEIGHT_KEYS = (
     "feature_weights",
@@ -35,108 +40,108 @@ WEIGHT_KEYS = (
     "output_weights",
     "output_bias",
 )
-PIECE_CHARS = set("PNBRQKpnbrqk")
-RESULT_TOKENS = {
-    "1-0": 1.0,
-    "0-1": 0.0,
-    "1/2-1/2": 0.5,
-    "draw": 0.5,
-}
+V4_WEIGHT_KEYS = (
+    "feature_weights",
+    "feature_bias",
+    "output_weights",
+    "output_biases",
+)
+SATURATION_KEYS = (
+    "feature_weights",
+    "feature_bias",
+    "output_weights",
+    "output_bias",
+    "output_biases",
+)
 
 
 class NnueError(ValueError):
     pass
 
 
-def parse_result(token: str) -> float:
-    key = token.strip().lower()
-    if key in RESULT_TOKENS:
-        return RESULT_TOKENS[key]
+def _metadata_int(arrays: dict[str, Any], key: str, default: int) -> int:
+    value = arrays.get(key)
+    if value is None:
+        return default
     try:
-        value = float(key)
-    except ValueError as error:
-        raise NnueError(f"invalid result '{token}'") from error
-    if not 0.0 <= value <= 1.0:
-        raise NnueError(f"result out of range '{token}'")
-    return value
+        return int(np.asarray(value).reshape(-1)[0])
+    except (IndexError, TypeError, ValueError) as error:
+        raise NnueError(f"{key} must be an integer") from error
 
 
-def split_line(line: str) -> tuple[str, str]:
-    if "|" in line:
-        fen, result = line.split("|", 1)
-        return fen.strip(), result.strip()
-    if "\t" in line:
-        fen, result = line.split("\t", 1)
-        return fen.strip(), result.strip()
-    fields = line.split()
-    if len(fields) < 7:
-        raise NnueError("expected a FEN followed by a result")
-    return " ".join(fields[:-1]), fields[-1]
+def network_format_version(weights: dict[str, Any]) -> int:
+    if "format_version" in weights:
+        version = _metadata_int(weights, "format_version", FORMAT_VERSION)
+    elif "output_biases" in weights:
+        version = 4
+    else:
+        version = FORMAT_VERSION
+    if version not in SUPPORTED_FORMAT_VERSIONS:
+        raise NnueError(f"unsupported TROXNNUE format version {version}")
+    return version
 
 
-def validate_fen(fen: str) -> None:
-    fields = fen.split()
-    if len(fields) < 2 or fields[1] not in ("w", "b"):
-        raise NnueError("FEN needs a board and side to move")
-    ranks = fields[0].split("/")
-    if len(ranks) != 8:
-        raise NnueError("FEN board needs eight ranks")
-    pieces = 0
-    for rank in ranks:
-        files = 0
-        for character in rank:
-            if character.isdigit():
-                value = int(character)
-                if value < 1 or value > 8:
-                    raise NnueError("invalid FEN rank digit")
-                files += value
-            elif character in PIECE_CHARS:
-                files += 1
-                pieces += 1
-            else:
-                raise NnueError(f"invalid FEN character '{character}'")
-        if files != 8:
-            raise NnueError("FEN rank does not cover eight files")
-    if pieces == 0:
-        raise NnueError("FEN board has no pieces")
-    if pieces > 32:
-        raise NnueError("FEN board has more than 32 pieces")
+def weights_hidden(weights: dict[str, np.ndarray]) -> int:
+    return int(weights["feature_weights"].shape[1])
 
 
-def validate_dataset_line(line: str) -> str:
-    text = line.strip()
-    if not text or text.startswith("#"):
-        raise NnueError("empty or comment line")
-    fen, result_token = split_line(text)
-    validate_fen(fen)
-    parse_result(result_token)
-    return text
+def network_output_buckets(weights: dict[str, Any]) -> int:
+    if network_format_version(weights) == 4:
+        default = (
+            int(np.asarray(weights["output_weights"]).shape[0])
+            if np.asarray(weights["output_weights"]).ndim == 2
+            else 1
+        )
+        return _metadata_int(weights, "output_buckets", default)
+    return 1
 
 
-def clean_dataset(text: str, max_positions: int | None = None) -> list[str]:
-    lines: list[str] = []
-    for line_number, raw in enumerate(text.splitlines(), 1):
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        try:
-            lines.append(validate_dataset_line(stripped))
-        except NnueError as error:
-            raise NnueError(f"line {line_number}: {error}") from error
-        if max_positions is not None and len(lines) >= max_positions:
-            break
-    return lines
+def network_eval_scale_q8(weights: dict[str, Any]) -> int:
+    if network_format_version(weights) != 4:
+        return V4_EVAL_SCALE_Q8
+    return _metadata_int(weights, "eval_scale_q8", V4_EVAL_SCALE_Q8)
 
 
-def init_weights(hidden: int, seed: int) -> dict[str, np.ndarray]:
+def init_weights(
+    hidden: int,
+    seed: int,
+    *,
+    version: int = 2,
+    output_buckets: int = V4_MAX_OUTPUT_BUCKETS,
+    eval_scale_q8: int = V4_EVAL_SCALE_Q8,
+) -> dict[str, np.ndarray]:
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden must be between 1 and {MAX_HIDDEN}")
+    if version not in SUPPORTED_FORMAT_VERSIONS:
+        raise NnueError(f"unsupported TROXNNUE format version {version}")
     rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
     feature_weights = rng.normal(
         0.0, 1.0 / math.sqrt(INPUTS), size=(INPUTS, hidden)
     ).astype(np.float32)
     feature_bias = np.zeros(hidden, dtype=np.float32)
     bound = 1.0 / math.sqrt(hidden)
+    if version == 4:
+        if not 1 <= output_buckets <= V4_MAX_OUTPUT_BUCKETS:
+            raise NnueError(
+                f"output buckets must be between 1 and {V4_MAX_OUTPUT_BUCKETS}"
+            )
+        if eval_scale_q8 <= 0:
+            raise NnueError("eval_scale_q8 must be positive")
+        output_weights = rng.uniform(
+            -bound, bound, size=(output_buckets, 2 * hidden)
+        ).astype(np.float32)
+        output_biases = np.zeros(output_buckets, dtype=np.float32)
+        return validate_weights(
+            {
+                "feature_weights": feature_weights,
+                "feature_bias": feature_bias,
+                "output_weights": output_weights,
+                "output_biases": output_biases,
+                "format_version": np.array(4, dtype=np.int32),
+                "output_buckets": np.array(output_buckets, dtype=np.int32),
+                "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
+            }
+        )
     output_weights = rng.uniform(-bound, bound, size=(hidden,)).astype(np.float32)
     output_bias = np.zeros(1, dtype=np.float32)
     return validate_weights(
@@ -145,6 +150,7 @@ def init_weights(hidden: int, seed: int) -> dict[str, np.ndarray]:
             "feature_bias": feature_bias,
             "output_weights": output_weights,
             "output_bias": output_bias,
+            "format_version": np.array(version, dtype=np.int32),
         }
     )
 
@@ -152,7 +158,9 @@ def init_weights(hidden: int, seed: int) -> dict[str, np.ndarray]:
 def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
     if not isinstance(arrays, dict):
         raise NnueError("weights must be an array mapping")
-    for key in WEIGHT_KEYS:
+    version = network_format_version(arrays)
+    keys = V4_WEIGHT_KEYS if version == 4 else WEIGHT_KEYS
+    for key in keys:
         if key not in arrays:
             raise NnueError(f"weights are missing {key}")
     feature_weights = np.asarray(arrays["feature_weights"])
@@ -162,28 +170,58 @@ def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden must be between 1 and {MAX_HIDDEN}")
     feature_bias = np.asarray(arrays["feature_bias"]).reshape(-1)
-    output_weights = np.asarray(arrays["output_weights"]).reshape(-1)
-    output_bias = np.asarray(arrays["output_bias"]).reshape(-1)
     if feature_bias.shape != (hidden,):
         raise NnueError("feature_bias has the wrong shape")
-    if output_weights.shape != (hidden,):
-        raise NnueError("output_weights has the wrong shape")
-    if output_bias.shape != (1,):
-        raise NnueError("output_bias has the wrong shape")
-    result = {
+    result: dict[str, np.ndarray] = {
         "feature_weights": np.ascontiguousarray(feature_weights, dtype=np.float32),
         "feature_bias": np.ascontiguousarray(feature_bias, dtype=np.float32),
-        "output_weights": np.ascontiguousarray(output_weights, dtype=np.float32),
-        "output_bias": np.ascontiguousarray(output_bias, dtype=np.float32),
+        "format_version": np.array(version, dtype=np.int32),
     }
-    for key, value in result.items():
-        if not np.all(np.isfinite(value)):
+    if version == 4:
+        buckets = network_output_buckets(arrays)
+        if not 1 <= buckets <= V4_MAX_OUTPUT_BUCKETS:
+            raise NnueError(
+                f"output buckets must be between 1 and {V4_MAX_OUTPUT_BUCKETS}"
+            )
+        eval_scale_q8 = network_eval_scale_q8(arrays)
+        if eval_scale_q8 <= 0:
+            raise NnueError("eval_scale_q8 must be positive")
+        output_weights = np.asarray(arrays["output_weights"])
+        if output_weights.shape != (buckets, 2 * hidden):
+            raise NnueError("output_weights has the wrong shape")
+        output_biases = np.asarray(arrays["output_biases"]).reshape(-1)
+        if output_biases.shape != (buckets,):
+            raise NnueError("output_biases has the wrong shape")
+        result.update(
+            {
+                "output_weights": np.ascontiguousarray(output_weights, dtype=np.float32),
+                "output_biases": np.ascontiguousarray(output_biases, dtype=np.float32),
+                "output_buckets": np.array(buckets, dtype=np.int32),
+                "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
+            }
+        )
+    else:
+        output_weights = np.asarray(arrays["output_weights"]).reshape(-1)
+        output_bias = np.asarray(arrays["output_bias"]).reshape(-1)
+        if output_weights.shape != (hidden,):
+            raise NnueError("output_weights has the wrong shape")
+        if output_bias.shape != (1,):
+            raise NnueError("output_bias has the wrong shape")
+        result.update(
+            {
+                "output_weights": np.ascontiguousarray(output_weights, dtype=np.float32),
+                "output_bias": np.ascontiguousarray(output_bias, dtype=np.float32),
+            }
+        )
+    for key in ("feature_weights", "feature_bias", "output_weights"):
+        if not np.all(np.isfinite(result[key])):
             raise NnueError(f"{key} contains a non-finite value")
+    if version == 4:
+        if not np.all(np.isfinite(result["output_biases"])):
+            raise NnueError("output_biases contains a non-finite value")
+    elif not np.all(np.isfinite(result["output_bias"])):
+        raise NnueError("output_bias contains a non-finite value")
     return result
-
-
-def weights_hidden(weights: dict[str, np.ndarray]) -> int:
-    return int(weights["feature_weights"].shape[1])
 
 
 def save_weights(path: Path, weights: dict[str, np.ndarray]) -> str:
@@ -213,8 +251,6 @@ def load_weights(path: Path) -> dict[str, np.ndarray]:
 
 
 def load_weights_bytes(data: bytes) -> dict[str, np.ndarray]:
-    import io
-
     try:
         with np.load(io.BytesIO(data), allow_pickle=False) as archive:
             arrays = {key: archive[key] for key in archive.files}
@@ -223,65 +259,14 @@ def load_weights_bytes(data: bytes) -> dict[str, np.ndarray]:
     return validate_weights(arrays)
 
 
-def average_weights(
-    entries: Iterable[tuple[dict[str, np.ndarray], float]]
-) -> dict[str, np.ndarray]:
-    total = 0.0
-    accumulators: dict[str, np.ndarray] | None = None
-    hidden: int | None = None
-    for weights, weight in entries:
-        value = float(weight)
-        if value <= 0 or not math.isfinite(value):
-            continue
-        if hidden is None:
-            hidden = weights_hidden(weights)
-            accumulators = {
-                key: np.zeros_like(weights[key], dtype=np.float64)
-                for key in WEIGHT_KEYS
-            }
-        elif weights_hidden(weights) != hidden:
-            raise NnueError("submission hidden sizes do not match")
-        assert accumulators is not None
-        for key in WEIGHT_KEYS:
-            accumulators[key] += weights[key].astype(np.float64) * value
-        total += value
-    if accumulators is None or total <= 0:
-        raise NnueError("no weights to average")
-    return validate_weights(
-        {key: accumulators[key] / total for key in WEIGHT_KEYS}
-    )
-
-
-def quantize_weights(
-    weights: dict[str, np.ndarray]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, dict[str, int]]:
-    normalized = validate_weights(weights)
-
-    def quantize_array(values: np.ndarray) -> tuple[np.ndarray, int]:
-        scaled = np.rint(values.astype(np.float64) * WEIGHT_SCALE)
-        clipped = np.clip(scaled, MIN_WEIGHT, MAX_WEIGHT)
-        saturated = int(np.count_nonzero(scaled != clipped))
-        return clipped.astype(np.int16), saturated
-
-    w1_q, sat_w1 = quantize_array(normalized["feature_weights"])
-    b1_q, sat_b1 = quantize_array(normalized["feature_bias"])
-    w2_q, sat_w2 = quantize_array(normalized["output_weights"])
-    b2 = float(normalized["output_bias"][0])
-    b2_scaled = float(np.rint(b2 * ACTIVATION_SCALE * WEIGHT_SCALE))
-    b2_q = int(np.clip(b2_scaled, MIN_OUTPUT_BIAS, MAX_OUTPUT_BIAS))
-    sat_b2 = int(b2_scaled != b2_q)
-    return (
-        w1_q,
-        b1_q,
-        w2_q,
-        b2_q,
-        {
-            "feature_weights": sat_w1,
-            "feature_bias": sat_b1,
-            "output_weights": sat_w2,
-            "output_bias": sat_b2,
-        },
-    )
+def _quantize(
+    values: np.ndarray, scale: float, low: int, high: int
+) -> tuple[np.ndarray, int]:
+    scaled = np.rint(np.asarray(values, dtype=np.float64) * scale)
+    clipped = np.clip(scaled, low, high)
+    saturated = int(np.count_nonzero(scaled != clipped))
+    dtype = np.int16 if low >= -32768 and high <= 32767 else np.int32
+    return clipped.astype(dtype), saturated
 
 
 def fnv1a32(data: bytes) -> int:
@@ -292,9 +277,62 @@ def fnv1a32(data: bytes) -> int:
 
 
 def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int]]:
-    w1_q, b1_q, w2_q, b2_q, saturation = quantize_weights(weights)
-    hidden = int(w1_q.shape[1])
-    header = MAGIC + struct.pack("<III", FORMAT_VERSION, INPUTS, hidden)
+    normalized = validate_weights(weights)
+    version = network_format_version(normalized)
+    hidden = weights_hidden(normalized)
+    if version == 4:
+        buckets = network_output_buckets(normalized)
+        eval_scale_q8 = network_eval_scale_q8(normalized)
+        w1_q, sat_w1 = _quantize(
+            normalized["feature_weights"], V4_ACTIVATION_LIMIT, MIN_WEIGHT, MAX_WEIGHT
+        )
+        b1_q, sat_b1 = _quantize(
+            normalized["feature_bias"], V4_ACTIVATION_LIMIT, MIN_WEIGHT, MAX_WEIGHT
+        )
+        w2_q, sat_w2 = _quantize(
+            normalized["output_weights"],
+            V4_OUTPUT_WEIGHT_SCALE,
+            MIN_WEIGHT,
+            MAX_WEIGHT,
+        )
+        b2_q, sat_b2 = _quantize(
+            normalized["output_biases"],
+            V4_ACTIVATION_LIMIT * V4_OUTPUT_WEIGHT_SCALE,
+            MIN_OUTPUT_BIAS,
+            MAX_OUTPUT_BIAS,
+        )
+        header = MAGIC + struct.pack(
+            "<IIIII", 4, INPUTS, hidden, buckets, eval_scale_q8
+        )
+        payload = (
+            header
+            + w1_q.astype("<i2").tobytes(order="C")
+            + b1_q.astype("<i2").tobytes(order="C")
+            + w2_q.astype("<i2").tobytes(order="C")
+            + b2_q.astype("<i4").tobytes(order="C")
+        )
+        saturation = {
+            "feature_weights": sat_w1,
+            "feature_bias": sat_b1,
+            "output_weights": sat_w2,
+            "output_biases": sat_b2,
+        }
+        return payload + struct.pack("<I", fnv1a32(payload)), saturation
+    w1_q, sat_w1 = _quantize(
+        normalized["feature_weights"], WEIGHT_SCALE, MIN_WEIGHT, MAX_WEIGHT
+    )
+    b1_q, sat_b1 = _quantize(
+        normalized["feature_bias"], WEIGHT_SCALE, MIN_WEIGHT, MAX_WEIGHT
+    )
+    w2_q, sat_w2 = _quantize(
+        normalized["output_weights"], WEIGHT_SCALE, MIN_WEIGHT, MAX_WEIGHT
+    )
+    b2_scaled = float(
+        np.rint(float(normalized["output_bias"][0]) * ACTIVATION_SCALE * WEIGHT_SCALE)
+    )
+    b2_q = int(np.clip(b2_scaled, MIN_OUTPUT_BIAS, MAX_OUTPUT_BIAS))
+    sat_b2 = int(b2_scaled != b2_q)
+    header = MAGIC + struct.pack("<III", version, INPUTS, hidden)
     payload = (
         header
         + w1_q.astype("<i2").tobytes(order="C")
@@ -302,10 +340,16 @@ def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int
         + w2_q.astype("<i2").tobytes(order="C")
         + struct.pack("<i", b2_q)
     )
+    saturation = {
+        "feature_weights": sat_w1,
+        "feature_bias": sat_b1,
+        "output_weights": sat_w2,
+        "output_bias": sat_b2,
+    }
     return payload + struct.pack("<I", fnv1a32(payload)), saturation
 
 
-def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
+def _network_header(data: bytes) -> tuple[int, int, int, int]:
     if len(data) < 28 or data[:8] != MAGIC:
         raise NnueError("file is not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
@@ -315,12 +359,78 @@ def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
         raise NnueError(f"network has {inputs} inputs, expected {INPUTS}")
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden size must be between 1 and {MAX_HIDDEN}")
-    expected = 28 + 2 * hidden * (INPUTS + 2)
+    if version == 4:
+        if len(data) < 32:
+            raise NnueError("network header is truncated")
+        buckets, eval_scale_q8 = struct.unpack_from("<II", data, 20)
+        if not 1 <= buckets <= V4_MAX_OUTPUT_BUCKETS:
+            raise NnueError(
+                f"output buckets must be between 1 and {V4_MAX_OUTPUT_BUCKETS}"
+            )
+        if eval_scale_q8 <= 0:
+            raise NnueError("eval scale must be positive")
+        expected = (
+            28
+            + 2 * hidden * INPUTS
+            + 2 * hidden
+            + 4 * buckets * hidden
+            + 4 * buckets
+            + 4
+        )
+    else:
+        buckets = 1
+        eval_scale_q8 = V4_EVAL_SCALE_Q8
+        expected = 28 + 2 * hidden * (INPUTS + 2)
     if len(data) != expected:
         raise NnueError(f"network size {len(data)} does not match hidden size {hidden}")
     checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
     if checksum != fnv1a32(data[:-4]):
         raise NnueError("network checksum does not match")
+    return version, hidden, buckets, eval_scale_q8
+
+
+def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
+    version, hidden, buckets, eval_scale_q8 = _network_header(data)
+    if version == 4:
+        offset = 28
+        w1 = (
+            np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
+            .reshape((INPUTS, hidden))
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT)
+        )
+        offset += INPUTS * hidden * 2
+        b1 = (
+            np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT)
+        )
+        offset += hidden * 2
+        w2 = (
+            np.frombuffer(
+                data, dtype="<i2", count=buckets * 2 * hidden, offset=offset
+            )
+            .reshape((buckets, 2 * hidden))
+            .astype(np.float32)
+            / float(V4_OUTPUT_WEIGHT_SCALE)
+        )
+        offset += buckets * 2 * hidden * 2
+        b2 = (
+            np.frombuffer(data, dtype="<i4", count=buckets, offset=offset)
+            .astype(np.float32)
+            / float(V4_ACTIVATION_LIMIT * V4_OUTPUT_WEIGHT_SCALE)
+        )
+        return validate_weights(
+            {
+                "feature_weights": w1,
+                "feature_bias": b1,
+                "output_weights": w2,
+                "output_biases": b2,
+                "format_version": np.array(4, dtype=np.int32),
+                "output_buckets": np.array(buckets, dtype=np.int32),
+                "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
+            }
+        )
     offset = 20
     w1 = (
         np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
@@ -351,6 +461,7 @@ def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
             "feature_bias": b1,
             "output_weights": w2,
             "output_bias": b2,
+            "format_version": np.array(version, dtype=np.int32),
         }
     )
 
@@ -421,11 +532,14 @@ def build_manifest(
     quantized_loss: float | None = None,
     source_submission: int | None = None,
     promoted_by: str | None = None,
+    format_version: int = FORMAT_VERSION,
+    output_buckets: int | None = None,
+    eval_scale_q8: int | None = None,
 ) -> dict[str, Any]:
     base = public_url.rstrip("/")
     manifest: dict[str, Any] = {
         "format": "TROXNNUE",
-        "format_version": FORMAT_VERSION,
+        "format_version": int(format_version),
         "version": int(version),
         "hidden": int(hidden),
         "dataset_positions": int(dataset_positions),
@@ -451,6 +565,10 @@ def build_manifest(
             "weights": int(weights_size),
         },
     }
+    if output_buckets is not None:
+        manifest["output_buckets"] = int(output_buckets)
+    if eval_scale_q8 is not None:
+        manifest["eval_scale_q8"] = int(eval_scale_q8)
     if validation_loss is not None:
         manifest["validation_loss"] = validation_loss
     if quantized_loss is not None:

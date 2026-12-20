@@ -751,638 +751,12 @@ class TTestService:
         }
 
     # ------------------------------------------------------------------
-    # NNUE remote training
+    # NNUE publishing and submissions
     # ------------------------------------------------------------------
     def _nnue_root(self) -> Path:
         root = self.config.data_dir / "nnue"
         root.mkdir(parents=True, exist_ok=True)
         return root
-
-    def register_nnue_trainer(
-        self, payload: dict[str, Any], ip: str, now: float | None = None
-    ) -> dict[str, Any]:
-        now = now if now is not None else now_ts()
-        name = " ".join(str(payload.get("name", "")).split())[:64] or "nnue-trainer"
-        device = str(payload.get("device", "auto")).strip().lower()
-        if device not in ("auto", "cuda", "cpu"):
-            device = "auto"
-        gpu_name = str(payload.get("gpu_name", ""))[:128]
-        version = str(payload.get("version", ""))[:32]
-        key = str(payload.get("key") or payload.get("invite") or "").strip()
-        if not key:
-            raise ServiceError(403, "a worker key is required; create one in your account page")
-        token = self.db.worker_token_by_hash(token_hash(key))
-        if token is None or token["revoked_at"] is not None:
-            raise ServiceError(403, "worker key is invalid or revoked")
-        owner = self.db.user_by_id(int(token["user_id"]))
-        if owner is None or owner["status"] != "active":
-            raise ServiceError(403, "the account owning this worker key is not active")
-        self.db.touch_worker_token(int(token["id"]), now)
-        secret = secrets.token_urlsafe(32)
-        status = "approved" if self.config.auto_approve_trainers else "pending"
-        trainer_id = self.db.create_nnue_trainer(
-            int(owner["id"]), name, token_hash(secret), device, gpu_name,
-            version, ip, status, now,
-        )
-        self.audit(
-            owner["username"], "nnue_trainer.register",
-            f"trainer #{trainer_id} {name} ({device}{' ' + gpu_name if gpu_name else ''}) {status}",
-            ip, int(owner["id"]), now,
-        )
-        return {
-            "trainer_id": trainer_id,
-            "secret": secret,
-            "status": status,
-            "heartbeat_seconds": self.config.heartbeat_seconds,
-            "server_time": now,
-        }
-
-    def nnue_trainer_for_token(self, secret: str) -> dict[str, Any] | None:
-        if not secret:
-            return None
-        return self.db.nnue_trainer_by_secret_hash(token_hash(secret))
-
-    def nnue_trainer_heartbeat(
-        self, trainer: dict[str, Any], ip: str, now: float | None = None
-    ) -> dict[str, Any]:
-        now = now if now is not None else now_ts()
-        self.db.touch_nnue_trainer(int(trainer["id"]), now, ip)
-        if trainer["status"] == "disabled" or trainer["owner_status"] != "active":
-            raise ServiceError(403, "trainer disabled")
-        return {
-            "ok": True,
-            "trainer_status": trainer["status"],
-            "heartbeat_seconds": self.config.heartbeat_seconds,
-            "lease_seconds": self.config.lease_seconds,
-            "server_time": now,
-        }
-
-    def claim_for_nnue_trainer(self, trainer: dict[str, Any]) -> dict[str, Any]:
-        if trainer["owner_status"] != "active":
-            raise ServiceError(403, "account is not active")
-        if trainer["status"] == "pending":
-            raise ServiceError(403, "trainer pending approval")
-        if trainer["status"] != "approved":
-            raise ServiceError(403, "trainer disabled")
-        state = self.db.get_nnue_state()
-        if state["status"] != "running":
-            return {
-                "task": None,
-                "retry_after_seconds": 10,
-                "state_status": state["status"],
-                "trainer_status": trainer["status"],
-            }
-        now = now_ts()
-        task = self.db.claim_nnue_task(
-            int(trainer["id"]), self.config.lease_seconds, now
-        )
-        if task is None:
-            return {
-                "task": None,
-                "retry_after_seconds": 5 if state.get("round_id") else 10,
-                "state_status": state["status"],
-                "trainer_status": trainer["status"],
-            }
-        if state["status"] != "running":
-            self.db.fail_nnue_task(
-                int(task["id"]), int(trainer["id"]), "training paused", now
-            )
-            return {"task": None, "retry_after_seconds": 10, "state_status": state["status"]}
-        return {
-            "task": {
-                "id": task["id"],
-                "round_id": task["round_id"],
-                "round_version": task["round_version"],
-                "base_version": task["version"],
-                "start_line": task["start_line"],
-                "end_line": task["end_line"],
-                "positions": task["positions"],
-            },
-            "weights": {
-                "path": f"/api/nnue/weights/{task['version']}",
-                "sha256": state["weights_sha256"],
-                "hidden": state["hidden"],
-            },
-            "dataset": {"path": f"/api/nnue/tasks/{task['id']}/data"},
-            "config": {
-                "hidden": state["hidden"],
-                "learning_rate": state["learning_rate"],
-                "weight_decay": state["weight_decay"],
-                "batch_size": state["batch_size"],
-                "epochs": state["epochs"],
-                "seed": int(state["seed"]) + int(task["id"]),
-            },
-            "lease_seconds": self.config.lease_seconds,
-            "trainer_status": trainer["status"],
-        }
-
-    def nnue_task_heartbeat(
-        self, trainer: dict[str, Any], task_id: int, now: float | None = None
-    ) -> dict[str, Any]:
-        if trainer["owner_status"] != "active" or trainer["status"] != "approved":
-            raise ServiceError(403, "trainer is not approved")
-        now = now if now is not None else now_ts()
-        self.db.touch_nnue_trainer(int(trainer["id"]), now)
-        result = self.db.heartbeat_nnue_task(
-            task_id, int(trainer["id"]), self.config.lease_seconds, now
-        )
-        status = int(result.pop("http", 200))
-        if status != 200:
-            raise ServiceError(status, str(result.get("error", "task error")))
-        return result
-
-    def nnue_task_fail(
-        self, trainer: dict[str, Any], task_id: int, error: str,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        if trainer["owner_status"] != "active" or trainer["status"] != "approved":
-            raise ServiceError(403, "trainer is not approved")
-        result = self.db.fail_nnue_task(
-            task_id, int(trainer["id"]), error,
-            now if now is not None else now_ts(),
-        )
-        status = int(result.pop("http", 200))
-        if status != 200:
-            raise ServiceError(status, str(result.get("error", "task error")))
-        return result
-
-    def nnue_weights_file(self, version: int) -> Path:
-        path = self._nnue_root() / f"weights-v{int(version)}.npz"
-        if not path.is_file():
-            raise ServiceError(404, "weights version not found")
-        return path
-
-    def nnue_dataset_slice(
-        self, trainer: dict[str, Any], task_id: int
-    ) -> tuple[str, int]:
-        if trainer["owner_status"] != "active" or trainer["status"] != "approved":
-            raise ServiceError(403, "trainer is not approved")
-        task = self.db.nnue_task_by_id(task_id)
-        if task is None:
-            raise ServiceError(404, "task not found")
-        if task["trainer_id"] != int(trainer["id"]):
-            raise ServiceError(409, "task belongs to another trainer")
-        if task["status"] != "leased":
-            raise ServiceError(409, "task is not leased")
-        state = self.db.get_nnue_state()
-        if not state["dataset_path"]:
-            raise ServiceError(404, "dataset is not configured")
-        path = self.config.data_dir / state["dataset_path"]
-        if not path.is_file():
-            raise ServiceError(404, "dataset file is missing")
-        lines = path.read_text(encoding="utf-8").splitlines()
-        start = int(task["start_line"])
-        end = int(task["end_line"])
-        if start < 0 or end > len(lines) or start >= end:
-            raise ServiceError(500, "task range is outside the dataset")
-        return "\n".join(lines[start:end]) + "\n", end - start
-
-    def submit_nnue_result(
-        self, trainer: dict[str, Any], task_id: int, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        if trainer["owner_status"] != "active" or trainer["status"] != "approved":
-            raise ServiceError(403, "trainer is not approved")
-        now = now_ts()
-        task = self.db.nnue_task_by_id(task_id)
-        if task is None:
-            raise ServiceError(404, "task not found")
-        if task["trainer_id"] != int(trainer["id"]):
-            raise ServiceError(409, "task belongs to another trainer")
-        if task["status"] == "cancelled":
-            return {"ok": True, "accepted": False, "reason": "cancelled"}
-        if task["status"] == "done":
-            raise ServiceError(409, "task already finished")
-        if task["status"] != "leased":
-            raise ServiceError(409, "task is not leased to this trainer")
-        state = self.db.get_nnue_state()
-        try:
-            positions = int(payload.get("positions", task["positions"]))
-            train_loss = float(payload.get("train_loss"))
-            seconds = float(payload.get("seconds"))
-        except (TypeError, ValueError) as error:
-            raise ServiceError(400, "positions, train_loss, and seconds must be numbers") from error
-        if positions != int(task["positions"]):
-            raise ServiceError(
-                400, f"expected {task['positions']} positions, got {positions}"
-            )
-        if not math.isfinite(train_loss) or train_loss < 0:
-            raise ServiceError(400, "train_loss must be a finite non-negative number")
-        if not math.isfinite(seconds) or seconds <= 0:
-            raise ServiceError(400, "seconds must be a positive number")
-        device = str(payload.get("device", "unknown"))[:32]
-        gpu_name = str(payload.get("gpu_name", ""))[:128]
-        encoded = payload.get("weights_npz_b64")
-        if not isinstance(encoded, str) or not encoded:
-            raise ServiceError(400, "weights_npz_b64 is required")
-        if len(encoded) > self.config.nnue_result_limit:
-            raise ServiceError(413, "weight payload exceeds the upload limit")
-        try:
-            raw = base64.b64decode(encoded.encode("ascii"), validate=True)
-        except (binascii.Error, ValueError, UnicodeEncodeError) as error:
-            raise ServiceError(400, "weights_npz_b64 is not valid base64") from error
-        if len(raw) > self.config.nnue_result_limit:
-            raise ServiceError(413, "weight archive exceeds the upload limit")
-        try:
-            weights = nnue.load_weights_bytes(raw)
-        except nnue.NnueError as error:
-            raise ServiceError(400, str(error)) from error
-        if nnue.weights_hidden(weights) != int(state["hidden"]):
-            raise ServiceError(
-                400,
-                f"weights hidden size {nnue.weights_hidden(weights)} does not match "
-                f"model hidden size {state['hidden']}",
-            )
-        relative = (
-            Path("nnue") / "submissions" / f"round-{task['round_id']}"
-            / f"task-{task_id}.npz"
-        )
-        weights_path = self.config.data_dir / relative
-        nnue.save_weights(weights_path, weights)
-        try:
-            result = self.db.complete_nnue_task(
-                task_id, int(trainer["id"]), positions, train_loss, seconds,
-                device, gpu_name, relative.as_posix(), now,
-            )
-        except Exception:
-            weights_path.unlink(missing_ok=True)
-            raise
-        status = int(result.pop("http", 200))
-        if status != 200 or not result.get("ok"):
-            weights_path.unlink(missing_ok=True)
-            raise ServiceError(status, str(result.get("error", "could not record result")))
-        if not result.get("accepted"):
-            weights_path.unlink(missing_ok=True)
-            return result
-        round_completed = False
-        if result.get("ready_to_finalize"):
-            try:
-                self._finalize_nnue_round(int(task["round_id"]), now)
-                round_completed = True
-            except Exception as error:  # noqa: BLE001
-                self.db.update_nnue_round(
-                    int(task["round_id"]), {"status": "error", "metadata_json": json.dumps({"error": str(error)})}
-                )
-                self.db.update_nnue_state(
-                    {"last_error": f"round finalize failed: {error}"}, now
-                )
-                self.note(f"NNUE round finalization failed: {error}")
-        updated_state = self.db.get_nnue_state()
-        updated_round = self.db.get_nnue_round(int(task["round_id"]))
-        return {
-            "ok": True,
-            "accepted": True,
-            "task_id": task_id,
-            "round_completed": round_completed,
-            "version": updated_state["version"],
-            "state_status": updated_state["status"],
-            "round": self._nnue_round_view(updated_round) if updated_round else None,
-        }
-
-    def _split_nnue_shards(self, positions: int, target: int) -> list[tuple[int, int]]:
-        base, remainder = divmod(int(positions), int(target))
-        shards: list[tuple[int, int]] = []
-        start = 0
-        for index in range(int(target)):
-            count = base + (1 if index < remainder else 0)
-            end = start + count
-            shards.append((start, end))
-            start = end
-        return shards
-
-    def _start_nnue_round(self, state: dict[str, Any], now: float) -> dict[str, Any]:
-        version = int(state["version"]) + 1
-        positions = int(state["dataset_positions"])
-        target = int(state["target_submissions"])
-        if positions < 2 or target < 1 or target > positions:
-            raise ServiceError(
-                400, "dataset must have at least two positions and at least one shard per position"
-            )
-        round_id = self.db.create_nnue_round(
-            version, int(state["version"]), target, positions, now
-        )
-        shards = self._split_nnue_shards(positions, target)
-        self.db.create_nnue_tasks(round_id, int(state["version"]), shards, now)
-        updated = self.db.update_nnue_state({"round_id": round_id}, now)
-        return updated
-
-    def nnue_start_fresh(
-        self, dataset_text: str, options: dict[str, Any],
-        actor: dict[str, Any], ip: str = "",
-        initial_nnue: bytes | None = None,
-    ) -> dict[str, Any]:
-        try:
-            hidden = int(options.get("hidden", 256))
-            target = int(options.get("target_submissions", 2))
-            learning_rate = float(options.get("learning_rate", 0.001))
-            weight_decay = float(options.get("weight_decay", 0.0))
-            batch_size = int(options.get("batch_size", 1024))
-            epochs = int(options.get("epochs", 1))
-            seed = int(options.get("seed", 20261219))
-        except (TypeError, ValueError) as error:
-            raise ServiceError(400, "training settings must be numbers") from error
-        uploaded_weights = None
-        if initial_nnue is not None:
-            try:
-                uploaded_weights = nnue.parse_nnue_bytes(initial_nnue)
-            except nnue.NnueError as error:
-                raise ServiceError(400, f"invalid initial NNUE file: {error}") from error
-            hidden = nnue.weights_hidden(uploaded_weights)
-        if not 1 <= hidden <= nnue.MAX_HIDDEN:
-            raise ServiceError(400, f"hidden must be between 1 and {nnue.MAX_HIDDEN}")
-        if not 1 <= target <= 64:
-            raise ServiceError(400, "target_submissions must be between 1 and 64")
-        if not 0.0 < learning_rate <= 1.0:
-            raise ServiceError(400, "learning_rate must be in (0, 1]")
-        if not 0.0 <= weight_decay <= 1.0:
-            raise ServiceError(400, "weight_decay must be in [0, 1]")
-        if not 2 <= batch_size <= 65536:
-            raise ServiceError(400, "batch_size must be between 2 and 65536")
-        if not 1 <= epochs <= 100:
-            raise ServiceError(400, "epochs must be between 1 and 100")
-        try:
-            lines = nnue.clean_dataset(dataset_text)
-        except nnue.NnueError as error:
-            raise ServiceError(400, str(error)) from error
-        if len(lines) < 2:
-            raise ServiceError(400, "dataset needs at least two positions")
-        if target > len(lines):
-            raise ServiceError(
-                400, f"target_submissions ({target}) cannot exceed dataset positions ({len(lines)})"
-            )
-        now = now_ts()
-        root = self._nnue_root()
-        dataset_relative = Path("nnue") / "dataset.txt"
-        dataset_path = self.config.data_dir / dataset_relative
-        nnue.write_text_atomic(dataset_path, "\n".join(lines) + "\n")
-        self.db.cancel_nnue_rounds(now)
-        weights_relative = Path("nnue") / "weights-v0.npz"
-        weights_path = self.config.data_dir / weights_relative
-        publish_error = ""
-        local_published = root / "published"
-        if uploaded_weights is not None:
-            weights = uploaded_weights
-            weights_sha = nnue.save_weights(weights_path, weights)
-            assert initial_nnue is not None
-            nnue.write_bytes_atomic(local_published / "arsenic-v0.nnue", initial_nnue)
-            nnue.write_bytes_atomic(local_published / "arsenic.nnue", initial_nnue)
-            weights_blob = weights_path.read_bytes()
-            nnue.write_bytes_atomic(local_published / "weights-v0.npz", weights_blob)
-            nnue_sha = hashlib.sha256(initial_nnue).hexdigest()
-            manifest = nnue.build_manifest(
-                version=0,
-                hidden=hidden,
-                dataset_positions=len(lines),
-                submissions=0,
-                train_loss=None,
-                avg_seconds=None,
-                nnue_sha256=nnue_sha,
-                nnue_size=len(initial_nnue),
-                weights_sha256=weights_sha,
-                weights_size=len(weights_blob),
-                saturation=nnue.quantize_weights(weights)[4],
-                contributors=["uploaded initial network"],
-                created_at=now,
-                public_url=self.config.nnue_public_url,
-                status="uploaded",
-            )
-            manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-            nnue.write_text_atomic(local_published / "manifest.json", manifest_text)
-            try:
-                self.config.nnue_publish_dir.mkdir(parents=True, exist_ok=True)
-                nnue.write_bytes_atomic(
-                    self.config.nnue_publish_dir / "arsenic-v0.nnue", initial_nnue
-                )
-                nnue.write_bytes_atomic(
-                    self.config.nnue_publish_dir / "arsenic.nnue", initial_nnue
-                )
-                nnue.write_bytes_atomic(
-                    self.config.nnue_publish_dir / "weights-v0.npz", weights_blob
-                )
-                nnue.write_text_atomic(
-                    self.config.nnue_publish_dir / "manifest.json", manifest_text
-                )
-            except OSError as error:
-                publish_error = f"cannot publish initial network to {self.config.nnue_publish_dir}: {error}"
-                self.note(f"NNUE publish failed: {error}")
-        else:
-            weights = nnue.init_weights(hidden, seed)
-            weights_sha = nnue.save_weights(weights_path, weights)
-        initial_fields: dict[str, Any] = {
-            "nnue_path": "",
-            "manifest_path": "",
-            "published_url": "",
-            "last_error": publish_error,
-        }
-        if uploaded_weights is not None:
-            initial_fields = {
-                "nnue_path": (local_published / "arsenic.nnue").relative_to(
-                    self.config.data_dir
-                ).as_posix(),
-                "manifest_path": (local_published / "manifest.json").relative_to(
-                    self.config.data_dir
-                ).as_posix(),
-                "published_url": self.config.nnue_public_url,
-                "last_error": publish_error,
-            }
-        state = self.db.update_nnue_state(
-            {
-                "status": "running",
-                "hidden": hidden,
-                "version": 0,
-                "round_id": None,
-                "dataset_path": dataset_relative.as_posix(),
-                "dataset_positions": len(lines),
-                "target_submissions": target,
-                "learning_rate": learning_rate,
-                "weight_decay": weight_decay,
-                "batch_size": batch_size,
-                "epochs": epochs,
-                "seed": seed,
-                "weights_path": weights_relative.as_posix(),
-                "weights_sha256": weights_sha,
-                **initial_fields,
-            },
-            now,
-        )
-        state = self._start_nnue_round(state, now)
-        self.audit(
-            actor["username"], "nnue.start",
-            f"fresh run hidden={hidden} target={target} positions={len(lines)} "
-            f"lr={learning_rate} batch={batch_size} epochs={epochs} seed={seed} "
-            f"initial={'uploaded' if uploaded_weights is not None else 'random'}",
-            ip, int(actor["id"]), now,
-        )
-        return state
-
-    def nnue_pause(
-        self, actor: dict[str, Any], ip: str = ""
-    ) -> dict[str, Any]:
-        state = self.db.get_nnue_state()
-        if state["status"] == "disabled":
-            raise ServiceError(400, "training is not configured")
-        now = now_ts()
-        updated = self.db.update_nnue_state(
-            {"status": "paused", "last_error": ""}, now
-        )
-        self.audit(
-            actor["username"], "nnue.pause",
-            f"paused at version {state['version']}", ip, int(actor["id"]), now,
-        )
-        return updated
-
-    def nnue_resume(
-        self, actor: dict[str, Any], ip: str = ""
-    ) -> dict[str, Any]:
-        state = self.db.get_nnue_state()
-        if state["status"] == "disabled" or not state["dataset_path"]:
-            raise ServiceError(400, "start training with a dataset first")
-        now = now_ts()
-        collecting = False
-        if state["round_id"] is not None:
-            round_row = self.db.get_nnue_round(int(state["round_id"]))
-            collecting = bool(round_row and round_row["status"] == "collecting")
-        if not collecting:
-            state = self._start_nnue_round(state, now)
-        updated = self.db.update_nnue_state(
-            {"status": "running", "last_error": ""}, now
-        )
-        self.audit(
-            actor["username"], "nnue.resume",
-            f"resumed at version {updated['version']}", ip, int(actor["id"]), now,
-        )
-        return updated
-
-    def set_nnue_trainer_status(
-        self, trainer_id: int, status: str, actor: dict[str, Any], ip: str = ""
-    ) -> dict[str, Any]:
-        if status not in ("approved", "disabled", "pending"):
-            raise ServiceError(400, "invalid trainer status")
-        trainer = self.db.nnue_trainer_by_id(trainer_id)
-        if trainer is None:
-            raise ServiceError(404, "trainer not found")
-        self.db.set_nnue_trainer_status(trainer_id, status)
-        self.audit(
-            actor["username"], f"nnue_trainer.{status}",
-            f"trainer #{trainer_id} {trainer['name']} ({trainer['owner']}) -> {status}",
-            ip, int(actor["id"]),
-        )
-        updated = self.db.nnue_trainer_by_id(trainer_id)
-        assert updated is not None
-        return updated
-
-    def _finalize_nnue_round(self, round_id: int, now: float) -> None:
-        round_row = self.db.get_nnue_round(round_id)
-        if round_row is None:
-            raise ServiceError(404, "round not found")
-        submissions = self.db.nnue_round_submissions(round_id)
-        if not submissions:
-            raise ServiceError(500, "round has no submissions")
-        state = self.db.get_nnue_state()
-        entries: list[tuple[dict[str, Any], float]] = []
-        total_positions = 0
-        weighted_loss = 0.0
-        weighted_seconds = 0.0
-        contributors: list[str] = []
-        for submission in submissions:
-            path = self.config.data_dir / submission["weights_path"]
-            weights = nnue.load_weights(path)
-            if nnue.weights_hidden(weights) != int(state["hidden"]):
-                raise ServiceError(500, "submitted weights do not match the model hidden size")
-            positions_value = float(submission["positions"])
-            entries.append((weights, positions_value))
-            total_positions += int(submission["positions"])
-            weighted_loss += float(submission["train_loss"]) * positions_value
-            weighted_seconds += float(submission["seconds"])
-            label = f"{submission['owner']}/{submission['trainer_name']}"
-            if label not in contributors:
-                contributors.append(label)
-        averaged = nnue.average_weights(entries)
-        for submission in submissions:
-            try:
-                (self.config.data_dir / submission["weights_path"]).unlink(missing_ok=True)
-            except OSError:
-                pass
-        version = int(round_row["version"])
-        root = self._nnue_root()
-        weights_relative = Path("nnue") / f"weights-v{version}.npz"
-        weights_path = self.config.data_dir / weights_relative
-        weights_sha = nnue.save_weights(weights_path, averaged)
-        nnue_bytes, saturation = nnue.serialize_nnue(averaged)
-        weights_blob = weights_path.read_bytes()
-        nnue_sha = hashlib.sha256(nnue_bytes).hexdigest()
-        train_loss = weighted_loss / max(total_positions, 1)
-        avg_seconds = weighted_seconds / len(submissions)
-        manifest = nnue.build_manifest(
-            version=version,
-            hidden=int(state["hidden"]),
-            dataset_positions=int(state["dataset_positions"]),
-            submissions=len(submissions),
-            train_loss=train_loss,
-            avg_seconds=avg_seconds,
-            nnue_sha256=nnue_sha,
-            nnue_size=len(nnue_bytes),
-            weights_sha256=weights_sha,
-            weights_size=len(weights_blob),
-            saturation=saturation,
-            contributors=contributors,
-            created_at=now,
-            public_url=self.config.nnue_public_url,
-            status="published",
-        )
-        manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
-        publish_error = self._write_nnue_artifacts(
-            version, nnue_bytes, weights_blob, manifest_text
-        )
-        local_published = root / "published"
-        self.db.update_nnue_round(
-            round_id,
-            {
-                "status": "completed",
-                "positions": total_positions,
-                "train_loss": train_loss,
-                "avg_seconds": avg_seconds,
-                "weights_path": weights_relative.as_posix(),
-                "nnue_sha256": nnue_sha,
-                "weights_sha256": weights_sha,
-                "metadata_json": json.dumps(
-                    {
-                        "manifest": manifest,
-                        "publish_error": publish_error,
-                    },
-                    sort_keys=True,
-                ),
-                "completed_at": now,
-            },
-        )
-        next_round_id: int | None = None
-        updated_state = self.db.update_nnue_state(
-            {
-                "version": version,
-                "weights_path": weights_relative.as_posix(),
-                "weights_sha256": weights_sha,
-                "nnue_path": (local_published / "arsenic.nnue").relative_to(
-                    self.config.data_dir
-                ).as_posix(),
-                "manifest_path": (local_published / "manifest.json").relative_to(
-                    self.config.data_dir
-                ).as_posix(),
-                "published_url": self.config.nnue_public_url,
-                "last_error": publish_error,
-            },
-            now,
-        )
-        if updated_state["status"] == "running":
-            updated_state = self._start_nnue_round(updated_state, now)
-            next_round_id = updated_state["round_id"]
-        else:
-            updated_state = self.db.update_nnue_state({"round_id": None}, now)
-        self.audit(
-            "system", "nnue.round",
-            f"version {version} published with {len(submissions)} submissions "
-            f"from {total_positions} positions (loss {train_loss:.6f})"
-            + (f"; next round #{next_round_id}" if next_round_id else ""),
-            "", None, now,
-        )
 
     def _write_nnue_artifacts(
         self, version: int, nnue_bytes: bytes, weights_blob: bytes,
@@ -1433,49 +807,21 @@ class TTestService:
                 except OSError:
                     pass
 
-    def _nnue_round_view(self, round_row: dict[str, Any] | None) -> dict[str, Any] | None:
-        if round_row is None:
-            return None
-        view = dict(round_row)
-        try:
-            view["metadata"] = json.loads(view.get("metadata_json") or "{}")
-        except ValueError:
-            view["metadata"] = {}
-        return view
-
     def nnue_state_view(self) -> dict[str, Any]:
         state = self.db.get_nnue_state()
-        round_row = None
-        if state.get("round_id") is not None:
-            round_row = self.db.get_nnue_round(int(state["round_id"]))
-        counts = self.db.nnue_trainer_counts()
-        trainers = self.db.list_nnue_trainers()
-        now = now_ts()
-        window = self.online_window()
-        for trainer in trainers:
-            trainer["online"] = (now - float(trainer["last_seen"])) < window
-        rounds = [self._nnue_round_view(row) for row in self.db.list_nnue_rounds(30)]
         manifest: dict[str, Any] = {}
         if state.get("manifest_path"):
             manifest = nnue.parse_manifest(self.config.data_dir / state["manifest_path"])
-        tasks: list[dict[str, Any]] = []
-        if state.get("round_id") is not None:
-            tasks = self.db.list_nnue_tasks(round_id=int(state["round_id"]))
         nnue_exists = bool(state.get("nnue_path")) and (
             self.config.data_dir / state["nnue_path"]
         ).is_file()
-        trainer_assets = (
-            self.config.nnue_train_script.is_file()
+        helper_assets = (
+            self.config.nnue_helper_script.is_file()
             and self.config.nnue_requirements_path.is_file()
         )
         return {
-            "trainer_available": trainer_assets,
+            "trainer_available": helper_assets,
             "state": state,
-            "round": self._nnue_round_view(round_row),
-            "rounds": [row for row in rounds if row],
-            "trainers": trainers,
-            "trainer_counts": counts,
-            "tasks": tasks,
             "manifest": manifest,
             "nnue_exists": nnue_exists,
             "publish_dir": str(self.config.nnue_publish_dir),
@@ -1519,7 +865,7 @@ class TTestService:
             blob = base64.b64decode(encoded, validate=True)
         except (binascii.Error, ValueError) as error:
             raise ServiceError(400, "nnue_b64 is not valid base64") from error
-        limit = min(self.config.nnue_result_limit, 4 * 1024 * 1024)
+        limit = self.config.nnue_upload_limit
         if len(blob) > limit:
             raise ServiceError(413, "NNUE network exceeds the upload limit")
         try:
@@ -1539,7 +885,7 @@ class TTestService:
             raise ServiceError(400, "metadata must be a JSON object")
         sha = hashlib.sha256(blob).hexdigest()
         notes = str(payload.get("notes") or metadata.get("notes", ""))[:2000]
-        normalized = self.normalize_nnue_metadata(metadata, hidden, sha, len(blob))
+        normalized = self.normalize_nnue_metadata(metadata, weights, sha, len(blob))
         normalized["notes"] = notes
         metadata_json = json.dumps(normalized, sort_keys=True)
         if len(metadata_json) > 32 * 1024:
@@ -1661,7 +1007,7 @@ class TTestService:
         if not isinstance(stored_metadata, dict):
             stored_metadata = {}
         metadata = self.normalize_nnue_metadata(
-            stored_metadata, hidden, sha, len(blob)
+            stored_metadata, weights, sha, len(blob)
         )
         note = str(note or row.get("review_note") or "").strip()[:1000]
         now = now_ts()
@@ -1697,6 +1043,17 @@ class TTestService:
             quantized_loss=metadata.get("quantized_loss"),
             source_submission=int(row["id"]),
             promoted_by=str(actor["username"]),
+            format_version=nnue.network_format_version(weights),
+            output_buckets=(
+                nnue.network_output_buckets(weights)
+                if nnue.network_format_version(weights) == 4
+                else None
+            ),
+            eval_scale_q8=(
+                nnue.network_eval_scale_q8(weights)
+                if nnue.network_format_version(weights) == 4
+                else None
+            ),
         )
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         publish_error = self._write_nnue_artifacts(
@@ -1753,8 +1110,10 @@ class TTestService:
         return int(number) if integer else number
 
     def normalize_nnue_metadata(
-        self, metadata: dict[str, Any], hidden: int, sha256: str, size: int
+        self, metadata: dict[str, Any], weights: dict[str, Any], sha256: str, size: int
     ) -> dict[str, Any]:
+        hidden = nnue.weights_hidden(weights)
+        format_version = nnue.network_format_version(weights)
         validation = metadata.get("validation_loss", metadata.get("train_loss"))
         dataset_raw = metadata.get("dataset")
         if isinstance(dataset_raw, dict):
@@ -1779,7 +1138,7 @@ class TTestService:
         saturation_raw = metadata.get("saturation")
         saturation: dict[str, int] = {}
         if isinstance(saturation_raw, dict):
-            for key in nnue.WEIGHT_KEYS:
+            for key in nnue.SATURATION_KEYS:
                 number = self._metadata_number(saturation_raw.get(key), integer=True)
                 if number is not None:
                     saturation[key] = int(number)
@@ -1787,9 +1146,9 @@ class TTestService:
             metadata.get("positions", metadata.get("dataset_positions")),
             integer=True,
         ) or 0
-        return {
+        normalized: dict[str, Any] = {
             "format": "TROXNNUE",
-            "format_version": nnue.FORMAT_VERSION,
+            "format_version": format_version,
             "inputs": nnue.INPUTS,
             "hidden": int(hidden),
             "sha256": sha256,
@@ -1819,6 +1178,17 @@ class TTestService:
             "created_at": str(metadata.get("created_at", ""))[:64],
             "notes": str(metadata.get("notes", ""))[:2000],
         }
+        if format_version == 4:
+            normalized["output_buckets"] = nnue.network_output_buckets(weights)
+            normalized["eval_scale_q8"] = nnue.network_eval_scale_q8(weights)
+            normalized["wdl"] = self._metadata_number(metadata.get("wdl"))
+            normalized["superbatches"] = self._metadata_number(
+                metadata.get("superbatches"), integer=True
+            )
+            normalized["batches_per_superbatch"] = self._metadata_number(
+                metadata.get("batches_per_superbatch"), integer=True
+            )
+        return normalized
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()

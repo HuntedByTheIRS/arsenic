@@ -81,25 +81,9 @@ class Config:
     request_body_limit: int = 1_000_000
     result_body_limit: int = 6_000_000
     build_upload_limit: int = 64 * 1024 * 1024
-    nnue_upload_limit: int = 64 * 1024 * 1024
-    nnue_result_limit: int = 16 * 1024 * 1024
+    nnue_upload_limit: int = 4 * 1024 * 1024
     nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
     nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
-    nnue_distributed_enabled: bool = False
-
-    @property
-    def nnue_potential_dir(self) -> Path:
-        return self.nnue_publish_dir / "potential"
-
-    @property
-    def nnue_requirements_path(self) -> Path:
-        folder = self.match_script.parent / "nnue"
-        candidate = folder / "requirements.txt"
-        if candidate.is_file():
-            return candidate.resolve()
-        return (SOURCE_ROOT / "tools" / "nnue" / "requirements.txt").resolve()
-
-    auto_approve_trainers: bool = False
     nnue_keep_versions: int = 10
     rate_limit_per_minute: int = 180
     registration_limit_per_hour: int = 12
@@ -120,12 +104,23 @@ class Config:
         return (host_target(),)
 
     @property
-    def nnue_train_script(self) -> Path:
+    def nnue_potential_dir(self) -> Path:
+        return self.nnue_publish_dir / "potential"
+
+    @property
+    def nnue_requirements_path(self) -> Path:
         folder = self.match_script.parent / "nnue"
-        for name in ("arsenic_nnue.py", "train.py"):
-            candidate = folder / name
-            if candidate.is_file():
-                return candidate.resolve()
+        candidate = folder / "requirements.txt"
+        if candidate.is_file():
+            return candidate.resolve()
+        return (SOURCE_ROOT / "tools" / "nnue" / "requirements.txt").resolve()
+
+    @property
+    def nnue_helper_script(self) -> Path:
+        folder = self.match_script.parent / "nnue"
+        candidate = folder / "arsenic_nnue.py"
+        if candidate.is_file():
+            return candidate.resolve()
         return (SOURCE_ROOT / "tools" / "nnue" / "arsenic_nnue.py").resolve()
 
 
@@ -218,7 +213,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-secure-cookies", action="store_true")
     parser.add_argument("--auto-approve-users", action="store_true")
     parser.add_argument("--auto-approve-workers", action="store_true")
-    parser.add_argument("--auto-approve-trainers", action="store_true")
     parser.add_argument("--no-build-thread", action="store_true")
     return parser
 
@@ -267,15 +261,8 @@ def config_from_env(argv: list[str] | None = None) -> Config:
             args.auto_approve_workers
             or _bool_env(env.get("TTEST_AUTO_APPROVE_WORKERS"), False)
         ),
-        auto_approve_trainers=(
-            args.auto_approve_trainers
-            or _bool_env(env.get("TTEST_AUTO_APPROVE_TRAINERS"), False)
-        ),
         nnue_publish_dir=args.nnue_publish_dir,
         nnue_public_url=args.nnue_public_url.rstrip("/"),
-        nnue_distributed_enabled=_bool_env(
-            env.get("TTEST_NNUE_DISTRIBUTED"), False
-        ),
         nnue_keep_versions=int(env.get("TTEST_NNUE_KEEP_VERSIONS", "10")),
         secure_cookies=(
             not args.no_secure_cookies
