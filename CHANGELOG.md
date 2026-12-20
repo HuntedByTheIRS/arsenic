@@ -30,6 +30,8 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - The README now lists measured search speed, peak depth, estimated Elo, NNUE size and training positions, latest Elo gain, and multithreading results in an At a glance table near the top (`624278e`).
 - Runtime SIMD dispatch for NNUE accumulator and output kernels with scalar, SSE4.1, AVX2, and NEON backends selected from detected CPU features, plus a `TRIOXIDE_SIMD_ISA` override (`30a2c57`).
 - NNUE evaluation keeps two perspective accumulators warm across calls through `trioxide::nnue::IncrementalEvaluator`; Arsenic binds a per-thread evaluator to the active network and increments it through board diffs, roughly doubling default-NNUE bench speed with node-identical search (`5590872`).
+- TROXNNUE v4 adds Bullet's dual-perspective SCReLU layout with eight material output buckets, scalar, SSE4.1, and AVX2 dual output kernels, incremental evaluation, and serialization and evaluation tests (`5df963d`).
+- The pinned Bullet trainer crate in `tools/nnue/bullet`, `FEN | probability` data conversion, and quantised checkpoint export to TROXNNUE v4 train and package dual-perspective networks (`d287310`).
 
 ### Fixed
 
