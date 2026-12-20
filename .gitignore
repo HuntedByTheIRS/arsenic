@@ -2,6 +2,7 @@
 /.omh/
 /tools/lichess-bot/
 /tools/lichess-config.yml
+/tools/nnue/bullet/target/
 
 __pycache__/
 *.pyc

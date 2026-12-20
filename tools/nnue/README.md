@@ -7,7 +7,7 @@
 - `inspect` validates a `.nnue` file and prints its metadata.
 - `submit` uploads a finished network to Trioxide Test for review.
 
-The exported TROXNNUE v2 file is evaluated by `trioxide::nnue` in libtrioxide and loaded by Arsenic through `EvalFile`. Version 1 networks remain loadable with the original absolute-color feature layout. `train.py` is a compatibility wrapper around the same tool for older commands.
+The exported TROXNNUE v2 file is evaluated by `trioxide::nnue` in libtrioxide and loaded by Arsenic through `EvalFile`. Version 1 networks remain loadable with the original absolute-color feature layout. TROXNNUE v4 networks use Bullet's dual-perspective SCReLU layout with eight material output buckets, and Bullet training exports them through `tools/nnue/bullet_export.py`. `train.py` is a compatibility wrapper around the same tool for older commands.
 
 ## Setup
 
@@ -82,6 +82,34 @@ The export quantizes feature weights, biases, and output weights to int16 with s
 
 This validates the header and checksum and prints the hidden size, file size, SHA-256, and all manifest metrics when the sidecar exists.
 
+## Bullet training
+
+The `tools/nnue/bullet` crate trains TROXNNUE v4 networks with [Bullet](https://github.com/jw1912/bullet). The network is `(768 -> hidden) x2 -> 1` with SCReLU, shared feature weights across both perspectives, and eight material output buckets. Bullet trains these networks much faster than the Python trainer and exports a quantised checkpoint that `bullet_export.py` converts into TROXNNUE v4.
+
+Build the trainer and Bullet's data converter:
+
+```bash
+(cd tools/nnue/bullet && cargo build --release)
+(cd /path/to/bullet && cargo build --release -p bullet-utils)
+```
+
+Convert `FEN | probability` data to Bullet text, then to BulletFormat. The probability is white-relative and the score conversion uses the Arsenic WDL scale (`0.00368208`), so pass the reciprocal (`271.5856`) as `--eval-scale` to training and export:
+
+```bash
+python3 tools/nnue/bullet_data.py positions.txt build/nnue/positions.txt
+bullet-utils convert --from text --input build/nnue/positions.txt --output build/nnue/positions.data
+tools/nnue/bullet/target/release/arsenic-bullet \
+  --data build/nnue/positions.data --out-dir build/nnue/bullet \
+  --net-id v4_512 --hidden 512 --superbatches 100 \
+  --batch-size 16384 --batches-per-superbatch 1000 \
+  --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 271.5856
+python3 tools/nnue/bullet_export.py \
+  build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
+  --hidden 512 --buckets 8 --eval-scale 271.5856
+```
+
+Bullet's text converter only accepts `1.0`, `0.5`, and `0.0` for the result field, and `bullet_data.py` normalizes decimal results to those tokens. Train with `--wdl 0.0` when the dataset contains static score labels; for scored or WDL game data, use a non-zero WDL blend and keep the eval scale consistent across training, export, and evaluation. The Bullet trainer pins revision `d8a6bee2654fa47c2ac826a5562d72287d703016`, enables CUDA by default, and builds without CUDA with `cargo build --release --no-default-features`.
+
 ## Testing before submitting
 
 Validation loss depends on the training dataset and validation split, so it is not comparable across different submissions. Compare the candidate against the embedded network with a match at the same depth or time control:
@@ -113,7 +141,7 @@ Distributed shard training through TTest is disabled by default. `ttest/nnue_wor
 
 ## File format
 
-TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fields for format version, inputs (768), and hidden size, then `int16` feature weights in `[768][hidden]` row-major order, `int16` feature bias, `int16` output weights, an `int32` scaled output bias, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 uses absolute piece colors with mirrored squares for Black. Version 2 maps pieces to color-relative own and opponent types before mirroring squares for Black, so both colors share feature rows and train from twice the effective data. `inspect` reports the file version.
+TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then three `uint32` fields for format version, inputs (768), and hidden size, then `int16` feature weights in `[768][hidden]` row-major order, `int16` feature bias, `int16` output weights, an `int32` scaled output bias, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 uses absolute piece colors with mirrored squares for Black. Version 2 maps pieces to color-relative own and opponent types before mirroring squares for Black, so both colors share feature rows and train from twice the effective data. Version 4 extends the header with `output_buckets` and a Q8 fixed-point `eval_scale`, stores `[768][hidden]` feature weights at scale 255, stores `[output_buckets][2 * hidden]` output weights at scale 64 with the side-to-move half first, and stores `int32` output biases per bucket at scale `255 * 64`. Its hidden activation is SCReLU and output bucket selection matches Bullet's `MaterialCount` layout. `inspect` reports the file version for v1 and v2 networks; v4 networks are produced by `bullet_export.py`.
 
 ## Using the network
 
