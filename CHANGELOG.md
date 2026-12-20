@@ -27,6 +27,11 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - `selfplay` supports `--openings` and `--append`, `inspect` prints every manifest field, training warns when CUDA is unavailable, and `submit` accepts `--match-result` plus prints the account review URL; trainer requirements are bounded to NumPy and PyTorch major versions with tested versions noted (`10d5078`).
 - Trioxide Test keeps pending and rejected NNUE submissions private until acceptance, returns a distinct 403 for pending accounts, lists a user's submissions with review status on `/account`, normalizes run configuration and match evidence, filters admin submissions by status, shows full metrics, requires a match-test confirmation to promote, and uses shared manifest and publish helpers that write weights and prune old versions for offline promotions; startup warns when `tools/nnue` assets are missing (`14bda92`).
 - NNUE documentation now uses consistent checkout and standalone paths, labels the 20-game run as a smoke test, gives realistic data guidance, documents `tools/match.py` testing before submission, explains `NNUE_FILE` still needs python3, and adds `tools/` and `ttest/` to `CONTRIBUTING.md`, and fixes the stale Ratsbane description (`0c33f88`).
+- The README now lists measured search speed, peak depth, estimated Elo, NNUE size and training positions, latest Elo gain, and multithreading results in an At a glance table near the top (`624278e`).
+
+### Fixed
+
+- The NNUE trainer uses AdamW and defaults `--weight-decay` to 0, preventing the coupled L2 penalty from collapsing feature weights under the small WDL gradients at initialization; the previous default produced a constant-predictor network (`d09b6db`).
 
 ## 0.4.1
 
