@@ -357,6 +357,38 @@ void emit_info(const search::Info& info, bool show_wdl,
   emit(line);
 }
 
+std::string stats_text(const search::Stats& stats) {
+  return "nodes " + std::to_string(stats.nodes) + " quiescence_nodes " +
+         std::to_string(stats.quiescence_nodes) + " tt_probes " +
+         std::to_string(stats.tt_probes) + " tt_hits " +
+         std::to_string(stats.tt_hits) + " tt_cutoffs " +
+         std::to_string(stats.tt_cutoffs) + " cutoffs " +
+         std::to_string(stats.cutoffs) + " first_move_cutoffs " +
+         std::to_string(stats.first_move_cutoffs) + " null_move_attempts " +
+         std::to_string(stats.null_move_attempts) + " null_move_successes " +
+         std::to_string(stats.null_move_successes) +
+         " reverse_futility_attempts " +
+         std::to_string(stats.reverse_futility_attempts) +
+         " reverse_futility_successes " +
+         std::to_string(stats.reverse_futility_successes) + " probcut_attempts " +
+         std::to_string(stats.probcut_attempts) + " probcut_successes " +
+         std::to_string(stats.probcut_successes) +
+         " late_move_pruning_attempts " +
+         std::to_string(stats.late_move_pruning_attempts) +
+         " late_move_pruning_successes " +
+         std::to_string(stats.late_move_pruning_successes) +
+         " futility_attempts " + std::to_string(stats.futility_attempts) +
+         " futility_successes " + std::to_string(stats.futility_successes) +
+         " lmr_reductions " + std::to_string(stats.lmr_reductions) +
+         " lmr_researches " + std::to_string(stats.lmr_researches) +
+         " qsearch_stand_pat_cutoffs " +
+         std::to_string(stats.qsearch_stand_pat_cutoffs) +
+         " qsearch_delta_prunes " +
+         std::to_string(stats.qsearch_delta_prunes) + " singular_attempts " +
+         std::to_string(stats.singular_attempts) + " singular_successes " +
+         std::to_string(stats.singular_successes);
+}
+
 void run_perft(const position::Position& position, int depth,
                const EmitFunction& emit) {
   std::uint64_t total = 0;
@@ -412,6 +444,33 @@ void run_bench(int depth, const EmitFunction& emit, search::Evaluator eval,
        " depth " + std::to_string(depth) + " nodes " +
        std::to_string(total_nodes) + " time_ms " + std::to_string(total_ms) +
        " nps " + std::to_string(nps));
+  search::clear_tables();
+}
+
+void run_benchstats(int depth, const EmitFunction& emit,
+                    search::Evaluator eval, int threads) {
+  search::clear_tables();
+  search::Stats total;
+  std::size_t index = 0;
+  for (const std::string_view fen_text : kBenchPositions) {
+    const auto parsed = fen::parse_fen(fen_text);
+    if (!parsed.has_value()) {
+      continue;
+    }
+    ++index;
+    search::Limits limits;
+    limits.max_depth = static_cast<types::Depth>(depth);
+    limits.threads = threads;
+    search::Stats stats;
+    limits.stats = &stats;
+    const auto result = search::search(*parsed, limits, eval);
+    total.add(stats);
+    emit("info string benchstats " + std::to_string(index) + "/" +
+         std::to_string(kBenchPositionCount) + " depth " +
+         std::to_string(result.depth) + " " + stats_text(stats));
+  }
+  emit("info string benchstats summary positions " + std::to_string(index) +
+       " depth " + std::to_string(depth) + " " + stats_text(total));
   search::clear_tables();
 }
 
@@ -813,6 +872,21 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
         }
       }
       run_bench(static_cast<int>(depth), emit, evaluator, options.threads);
+    } else if (command == "benchstats") {
+      stop_search();
+      stop_requested.store(false, std::memory_order_relaxed);
+      ponderhit_requested.store(false, std::memory_order_relaxed);
+      std::uint32_t depth = kDefaultBenchDepth;
+      if (fields.size() >= 2) {
+        if (!util::parse_unsigned(fields[1], 1, depth)) {
+          emit("info string invalid benchstats depth");
+          continue;
+        }
+        if (depth > kMaxBenchDepth) {
+          depth = kMaxBenchDepth;
+        }
+      }
+      run_benchstats(static_cast<int>(depth), emit, evaluator, options.threads);
     } else if (command == "go") {
       settle_search();
       if (fields.size() >= 2 && fields[1] == "perft") {

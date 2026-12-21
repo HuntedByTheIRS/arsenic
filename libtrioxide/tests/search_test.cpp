@@ -633,6 +633,49 @@ int main() {
           "stronger correction history search returns a legal move");
   }
 
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    Limits limits{.max_depth = 3};
+    const auto plain = search(start, limits);
+    Stats stats;
+    stats.nodes = 999;
+    Limits stats_limits{.max_depth = 3};
+    stats_limits.stats = &stats;
+    clear_tables();
+    const auto instrumented = search(start, stats_limits);
+    check(instrumented.nodes == plain.nodes &&
+              instrumented.best_move == plain.best_move &&
+              instrumented.score == plain.score,
+          "stats collection leaves search results unchanged");
+    check(stats.nodes == instrumented.nodes,
+          "stats node count matches result nodes");
+    check(stats.quiescence_nodes > 0 && stats.nodes >= stats.quiescence_nodes,
+          "stats count quiescence nodes within total nodes");
+    check(stats.tt_probes > 0 && stats.tt_hits > 0,
+          "stats count table probes and hits");
+    check(stats.cutoffs > 0 && stats.first_move_cutoffs <= stats.cutoffs,
+          "stats count cutoffs and first move cutoffs");
+    check(stats.reverse_futility_attempts > 0 ||
+              stats.null_move_attempts > 0 ||
+              stats.late_move_pruning_attempts > 0,
+          "stats count search pruning attempts");
+  }
+
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    Stats stats;
+    Limits limits{.max_depth = 3};
+    limits.stats = &stats;
+    limits.threads = 4;
+    const auto result = search(start, limits);
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "multithreaded stats search returns a legal move");
+    check(stats.nodes == result.nodes,
+          "multithreaded stats merge into total node count");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

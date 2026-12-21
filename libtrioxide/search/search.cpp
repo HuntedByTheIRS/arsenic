@@ -416,7 +416,7 @@ class Searcher {
            int root_ordering_bonus = 0,
            const std::vector<move::Move>& root_extended_moves = {},
            const Tuning& tuning = Tuning{},
-           EvalFunction skeleton_eval = nullptr)
+           EvalFunction skeleton_eval = nullptr, Stats* stats = nullptr)
       : eval_(eval),
         max_nodes_(max_nodes),
         max_time_ms_(max_time_ms),
@@ -433,7 +433,8 @@ class Searcher {
         root_ordering_bonus_(root_ordering_bonus),
         root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()),
         tuning_(tuning),
-        lmr_table_(make_lmr_table(tuning.lmr_scale)) {
+        lmr_table_(make_lmr_table(tuning.lmr_scale)),
+        stats_(stats) {
     if (tuning_.continuation_history_weight != 0) {
       continuation_history_.assign(kContinuationHistorySize, 0);
     }
@@ -537,6 +538,7 @@ class Searcher {
     const types::Key key = position.key();
     path_keys_[0] = key;
     const tt::Probe entry = tt::probe(key);
+    record_tt_probe(entry.found);
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
     auto& moves = move_buffers_[0];
@@ -735,8 +737,26 @@ class Searcher {
     return std::binary_search(history_keys_.begin(), history_keys_.end(), key);
   }
 
+  void record_tt_probe(bool found) noexcept {
+    if (stats_ != nullptr) {
+      ++stats_->tt_probes;
+      if (found) {
+        ++stats_->tt_hits;
+      }
+    }
+  }
+
+  void record_tt_cutoff() noexcept {
+    if (stats_ != nullptr) {
+      ++stats_->tt_cutoffs;
+    }
+  }
+
   void count_node() noexcept {
     ++nodes_;
+    if (stats_ != nullptr) {
+      ++stats_->nodes;
+    }
     refresh_ponder_state();
     if (stop_requested()) {
       stopped_ = true;
@@ -1296,6 +1316,9 @@ class Searcher {
   Score quiescence(const position::Position& position, Score alpha, Score beta,
                    int ply) {
     count_node();
+    if (stats_ != nullptr) {
+      ++stats_->quiescence_nodes;
+    }
     if (stopped_) {
       return 0;
     }
@@ -1324,6 +1347,9 @@ class Searcher {
         stand_pat += correction_value(position, correction_bucket(position));
       }
       if (stand_pat >= beta) {
+        if (stats_ != nullptr) {
+          ++stats_->qsearch_stand_pat_cutoffs;
+        }
         return stand_pat;
       }
       if (stand_pat > alpha) {
@@ -1360,6 +1386,9 @@ class Searcher {
         }
         const Score gain = static_cast<Score>(victim_value(position, move));
         if (stand_pat + gain + kDeltaMargin <= alpha) {
+          if (stats_ != nullptr) {
+            ++stats_->qsearch_delta_prunes;
+          }
           continue;
         }
       }
@@ -1456,16 +1485,20 @@ class Searcher {
     path_keys_[static_cast<std::size_t>(ply)] = key;
     const bool pv_node = (beta - alpha) > 1;
     const tt::Probe entry = tt::probe(key);
+    record_tt_probe(entry.found);
     if (entry.found) {
       const Score tt_score = score_from_tt(entry.score, ply);
       if (entry.depth >= depth) {
         if (entry.bound == tt::Bound::Exact) {
+          record_tt_cutoff();
           return tt_score;
         }
         if (entry.bound == tt::Bound::Lower && tt_score >= beta) {
+          record_tt_cutoff();
           return tt_score;
         }
         if (entry.bound == tt::Bound::Upper && tt_score <= alpha) {
+          record_tt_cutoff();
           return tt_score;
         }
       }
@@ -1545,11 +1578,17 @@ class Searcher {
     if (!in_check && !pv_node && depth >= 3 && depth <= tuning_.rfp_max_depth &&
         beta < kMateBound && beta > -kMateBound &&
         !(tuning_.eval_gap_prune != 0 && eval_gap_high)) {
+      if (stats_ != nullptr) {
+        ++stats_->reverse_futility_attempts;
+      }
       const Score eval_score = ensure_static_eval();
       const int margin = defense_margin(
           (improving ? tuning_.rfp_improving_margin : tuning_.rfp_margin) -
           (opponent_declining ? tuning_.rfp_declining_bonus : 0));
       if (eval_score - static_cast<Score>(margin * depth) >= beta) {
+        if (stats_ != nullptr) {
+          ++stats_->reverse_futility_successes;
+        }
         return eval_score;
       }
     }
@@ -1560,6 +1599,9 @@ class Searcher {
       const Score null_threshold =
           beta + (improving ? 0 : tuning_.null_non_improving_margin);
       if (eval_score >= null_threshold) {
+        if (stats_ != nullptr) {
+          ++stats_->null_move_attempts;
+        }
         const Depth reduction =
             tuning_.null_reduction_base +
             (depth >= tuning_.null_extra_reduction_depth ? 1 : 0);
@@ -1576,6 +1618,9 @@ class Searcher {
           return 0;
         }
         if (null_score >= beta) {
+          if (stats_ != nullptr) {
+            ++stats_->null_move_successes;
+          }
           return null_score >= kMateBound ? beta : null_score;
         }
       }
@@ -1589,6 +1634,9 @@ class Searcher {
 
     if (!in_check && !pv_node && depth >= tuning_.probcut_depth &&
         beta > -kMateBound && beta < kMateBound) {
+      if (stats_ != nullptr) {
+        ++stats_->probcut_attempts;
+      }
       order_moves(position, moves, scored_buffers_[ply], tt_move, ply);
       const auto& ordered = scored_buffers_[ply];
       const Score prob_beta = beta + tuning_.probcut_margin;
@@ -1621,6 +1669,9 @@ class Searcher {
           }
         }
         if (score >= prob_beta) {
+          if (stats_ != nullptr) {
+            ++stats_->probcut_successes;
+          }
           tt::store(key, depth - 3, score_to_tt(score, ply),
                     tt::Bound::Lower, move, raw_static_eval, false, true);
           return score;
@@ -1653,6 +1704,9 @@ class Searcher {
           tt_score - static_cast<Score>(tuning_.singular_margin * depth);
       const Depth singular_depth = (depth - 1) / 2;
       if (singular_depth >= 1) {
+        if (stats_ != nullptr) {
+          ++stats_->singular_attempts;
+        }
         bool singular = true;
         skip_singular_ = true;
         init_picker(position, moves, tt_move, ply);
@@ -1689,6 +1743,9 @@ class Searcher {
           return 0;
         }
         tt_move_singular = singular;
+        if (singular && stats_ != nullptr) {
+          ++stats_->singular_successes;
+        }
       }
     }
 
@@ -1721,6 +1778,9 @@ class Searcher {
           !in_check && !pv_node && depth <= tuning_.lmp_max_depth && quiet &&
           move_index >= lmp_limit &&
           !(tuning_.eval_gap_prune != 0 && eval_gap_high);
+      if (lmp_candidate && stats_ != nullptr) {
+        ++stats_->late_move_pruning_attempts;
+      }
       // Late quiet moves are only pruned when static eval is already well
       // below alpha, and never when the move gives check.
 
@@ -1737,6 +1797,9 @@ class Searcher {
       const bool futility_candidate =
           futility_allowed && quiet && move_index > 0 &&
           futility_eval + futility_margin <= alpha;
+      if (futility_candidate && stats_ != nullptr) {
+        ++stats_->futility_attempts;
+      }
       bool gives_check = false;
       if ((futility_candidate || lmp_candidate) && !in_check) {
         gives_check = attack::is_in_check(next, next.side_to_move());
@@ -1746,10 +1809,16 @@ class Searcher {
         const int late_margin =
             defense_margin(tuning_.late_move_margin);
         if (eval_score + static_cast<Score>(late_margin * depth) <= alpha) {
+          if (stats_ != nullptr) {
+            ++stats_->late_move_pruning_successes;
+          }
           continue;
         }
       }
       if (futility_candidate && !gives_check) {
+        if (stats_ != nullptr) {
+          ++stats_->futility_successes;
+        }
         continue;
       }
 
@@ -1781,6 +1850,9 @@ class Searcher {
         if (reduction > max_reduction) {
           reduction = max_reduction;
         }
+        if (reduction > 0 && stats_ != nullptr) {
+          ++stats_->lmr_reductions;
+        }
       }
       const Depth child_depth = base_child_depth - reduction;
       move_stack_[static_cast<std::size_t>(ply)] = move;
@@ -1792,6 +1864,9 @@ class Searcher {
       } else {
         score = -negamax(next, child_depth, -alpha - 1, -alpha, ply + 1, true);
         if (!stopped_ && score > alpha && child_depth < base_child_depth) {
+          if (stats_ != nullptr) {
+            ++stats_->lmr_researches;
+          }
           score = -negamax(next, base_child_depth, -alpha - 1, -alpha,
                            ply + 1, true);
         }
@@ -1820,6 +1895,12 @@ class Searcher {
         record_pv(ply, move);
       }
       if (alpha >= beta) {
+        if (stats_ != nullptr) {
+          ++stats_->cutoffs;
+          if (move_index == 0) {
+            ++stats_->first_move_cutoffs;
+          }
+        }
         if (quiet) {
           update_quiet_stats(position.side_to_move(), move, depth, ply);
           if (tuning_.history_malus != 0) {
@@ -1907,19 +1988,21 @@ class Searcher {
   std::vector<std::int16_t> continuation_history_;
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
+  Stats* stats_ = nullptr;
 };
 
 Result run_deepening(const position::Position& position, const Limits& limits,
                      Evaluator eval, const std::atomic<bool>* shared_stop,
                      int variant, move::Move fallback_best,
                      const InfoCallback& info, bool report_info,
-                     std::atomic<std::uint64_t>* shared_nodes = nullptr) {
+                     std::atomic<std::uint64_t>* shared_nodes = nullptr,
+                     Stats* stats = nullptr) {
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
                     limits.search_moves, limits.history_keys, shared_stop,
                     variant, shared_nodes, limits.root_bonus_moves,
                     limits.root_ordering_bonus, limits.root_extended_moves,
-                    limits.tuning, limits.skeleton_eval);
+                    limits.tuning, limits.skeleton_eval, stats);
   EvalNodeGuard root_guard(eval, position);
   Result result;
   result.best_move = fallback_best;
@@ -2045,6 +2128,9 @@ std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
 static Result search_impl(const position::Position& position,
                           const Limits& limits, Evaluator eval,
                           const InfoCallback& info) {
+  if (limits.stats != nullptr) {
+    *limits.stats = Stats{};
+  }
   std::vector<move::Move> legal;
   legal.reserve(kMoveBufferCapacity);
   movegen::generate_legal(position, legal);
@@ -2082,6 +2168,11 @@ static Result search_impl(const position::Position& position,
   bool use_smp = thread_count > 1 && limits.ponderhit_flag == nullptr;
   std::atomic<bool> smp_stop{false};
   std::atomic<std::uint64_t> shared_nodes{0};
+  std::vector<Stats> worker_stats;
+  if (limits.stats != nullptr) {
+    worker_stats.resize(use_smp ? static_cast<std::size_t>(thread_count)
+                                : std::size_t{1});
+  }
   const auto search_start = std::chrono::steady_clock::now();
   std::vector<std::thread> workers;
   if (use_smp) {
@@ -2089,10 +2180,13 @@ static Result search_impl(const position::Position& position,
     try {
       for (int index = 1; index < thread_count; ++index) {
         workers.emplace_back([&position, &limits, eval, &smp_stop,
-                              &shared_nodes, index]() {
-          run_deepening(position, limits, eval, &smp_stop, index,
-                        move::Move::none(), InfoCallback{}, false,
-                        &shared_nodes);
+                              &shared_nodes, &worker_stats, index]() {
+          run_deepening(
+              position, limits, eval, &smp_stop, index, move::Move::none(),
+              InfoCallback{}, false, &shared_nodes,
+              limits.stats != nullptr
+                  ? &worker_stats[static_cast<std::size_t>(index)]
+                  : nullptr);
         });
       }
     } catch (...) {
@@ -2108,7 +2202,8 @@ static Result search_impl(const position::Position& position,
   }
   Result result = run_deepening(
       position, limits, eval, use_smp ? &smp_stop : nullptr, 0, legal.front(),
-      info, true, use_smp ? &shared_nodes : nullptr);
+      info, true, use_smp ? &shared_nodes : nullptr,
+      limits.stats != nullptr ? &worker_stats[0] : nullptr);
   if (use_smp) {
     smp_stop.store(true, std::memory_order_relaxed);
     for (std::thread& worker : workers) {
@@ -2122,6 +2217,14 @@ static Result search_impl(const position::Position& position,
             .count());
     result.nodes = total_nodes;
     result.nps = total_nodes * 1000 / (total_ms > 0 ? total_ms : 1);
+  }
+  if (limits.stats != nullptr) {
+    limits.stats->add(worker_stats[0]);
+    if (use_smp) {
+      for (std::size_t index = 1; index < worker_stats.size(); ++index) {
+        limits.stats->add(worker_stats[index]);
+      }
+    }
   }
   return result;
 }
