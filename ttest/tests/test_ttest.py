@@ -1854,6 +1854,7 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["positions"], 0)
         self.assertEqual(manifest["shards_count"], 0)
         self.assertEqual(manifest["recipe"]["label_depth"], 6)
+        self.assertEqual(manifest["recipe"]["random_move_permille"], 20)
         empty = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
         self.assertEqual(empty.status_code, 200)
         self.assertEqual(gzip.decompress(empty.data), b"")
@@ -1879,6 +1880,8 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(claim["games"], 5)
         self.assertEqual(claim["recipe"]["depth"], 4)
         self.assertEqual(claim["recipe"]["positions_per_game"], 32)
+        self.assertEqual(claim["recipe"]["random_plies"], 8)
+        self.assertEqual(claim["recipe"]["random_move_permille"], 20)
         self.assertIn("/api/selfplay/submit", claim["submit_url"])
         batch_id = claim["batch_id"]
 

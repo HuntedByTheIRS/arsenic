@@ -78,7 +78,7 @@
     </div>
     <dl class="config-list" style="margin-top: 0.9rem">
       <dt>Format</dt><dd><code>FEN | score | result</code> gzip text or 32-byte BulletFormat records, gzip binary</dd>
-      <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game</dd>
+      <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}</dd>
       <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
       <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
       <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>

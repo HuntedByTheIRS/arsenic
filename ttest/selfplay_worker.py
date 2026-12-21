@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.2"
+VERSION = "1.3"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -488,6 +488,9 @@ def generate_batch(
         "--label-depth", str(int(recipe.get("label_depth", 6))),
         "--label-interval", str(int(recipe.get("label_interval", 1))),
         "--positions-per-game", str(int(recipe.get("positions_per_game", 32))),
+        "--skip-plies", str(int(recipe.get("skip_plies", 8))),
+        "--random-plies", str(int(recipe.get("random_plies", 8))),
+        "--random-move-permille", str(int(recipe.get("random_move_permille", 0))),
         "--workers", str(workers),
         "--seed", str(seed),
         "--eval", str(recipe.get("eval", "handcrafted")),
