@@ -101,41 +101,38 @@ The user-facing guide is at `/worker`. Workers register once, save credentials i
 
 Training is offline. The Bullet crate in `tools/nnue/bullet` trains a TROXNNUE v4 network (`(768 -> hidden) x2 -> 1`, SCReLU, eight material output buckets) or a v5 mirrored king-bucket network (`--format v5 --king-buckets 8` or `16`) from self-play data, and `tools/nnue/bullet_export.py` converts its quantised checkpoint into a `.nnue` file. The server validates TROXNNUE v1, v2, and v4 submissions, stores pending files privately, and lets administrators review and promote accepted networks. Version 5 networks load in Arsenic directly; server-side validation and promotion metadata are not updated for v5 yet. Distributed NNUE training is not part of Trioxide Test.
 
-Contributors work from an Arsenic checkout:
+Contributors work from an Arsenic checkout. The primary training dataset is the monolithic public self-play dataset served by Trioxide Test:
 
 ```bash
-./build.sh --release --native arsenic datagen
+./build.sh --release --native arsenic
 python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 (cd tools/nnue/bullet && cargo build --release)
-build/datagen/datagen --out build/nnue/selfplay.txt \
-  --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
-  --workers 16 --eval handcrafted --openings tools/openings_random.txt
-~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
-  build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
-tools/nnue/bullet/target/release/arsenic-bullet convert \
-  --input build/nnue/selfplay.bullet.txt \
-  --output build/nnue/selfplay.data
+./build.sh net
 tools/nnue/bullet/target/release/arsenic-bullet shuffle \
-  --input build/nnue/selfplay.data \
-  --output build/nnue/selfplay.shuf.data --seed 1
+  --input build/nnue/public-selfplay.data \
+  --output build/nnue/public-selfplay.shuf.data --seed 1
+POSITIONS=$(( $(wc -c < build/nnue/public-selfplay.shuf.data) / 32 ))
+BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.shuf.data \
+  --data build/nnue/public-selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 50 \
-  --batch-size 16384 --batches-per-superbatch 6 \
+  --hidden 512 --superbatches 1 \
+  --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-50/quantised.bin \
+  build/nnue/bullet/my-net-1/quantised.bin \
   build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect \
   --net build/nnue/my-net.nnue
 ```
 
-The Python helper handles inspection and submission, and still has a `selfplay` command, but the native `datagen` build is faster and supports deeper label search; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The tuned recipe uses `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and sets `batches-per-superbatch` to the position count divided by `batch-size` so total training positions stay around 10M to 20M. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
+`./build.sh net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
 
-The 20-game example on `/nnue` is a smoke test, not a useful training set. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the tuning tables, self-play options, dataset format, manifest fields, and match command. `validate.py` gives a comparable loss on a fixed held-out dataset; raw validation loss is not comparable across different datasets.
+The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and chooses `superbatches` so total training positions stay around 10M to 20M; with the current dataset one epoch is roughly one superbatch. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
+
+Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the tuning tables, self-play options, dataset format, manifest fields, and match command. `validate.py` gives a comparable loss on a fixed held-out dataset; raw validation loss is not comparable across different datasets.
 
 Contributors create a worker key in `/account` and submit the network with `arsenic_nnue.py submit`. The account must be active; pending accounts get a 403 error until an administrator approves them. The server validates the TROXNNUE header and checksum, stores the file privately under the data directory, and records a pending submission. Pending and rejected networks are not published. Accepted networks appear for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Submission status and reviewer notes are listed under "My NNUE submissions" on `/account`.
 
