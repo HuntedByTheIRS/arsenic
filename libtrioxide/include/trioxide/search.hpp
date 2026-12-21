@@ -69,6 +69,13 @@ struct Tuning {
   // the stored correction at full strength. Updates resize the stored
   // correction toward search score minus raw static evaluation.
   int correction_history_weight = 0;
+  // Continuation correction history weight. Adds a second correction table
+  // keyed by side to move, structural evaluation bucket, and the previous move
+  // piece and from/to squares. Zero disables it; 64 applies the stored
+  // correction at full strength and values up to 128 scale it. Entries update
+  // from search score minus raw static evaluation with the same depth-scaled
+  // rate and bounded clamp as structural correction.
+  int continuation_correction_weight = 0;
   // Internal iterative reduction. At a node with no transposition move and no
   // check, depth is reduced by one once it reaches this threshold. Zero
   // disables the reduction.
@@ -96,6 +103,13 @@ struct Tuning {
   // root-to-leaf path, tracked by a per-ply stack. Zero disables the
   // experiment.
   int multi_extension_budget = 0;
+  // Fixed-point fractional late move reduction weight from 0 to 128. Zero
+  // disables it. The unused hundredths of a ply from the LMR schedule
+  // accumulate along the search path, and each full hundred adds one extra
+  // ply of reduction to the current late move while keeping the remainder for
+  // the child path. 64 uses the full schedule remainder and 128 doubles it.
+  // The added ply obeys the normal LMR maximum reduction.
+  int lmr_fractional_weight = 0;
 };
 
 // Optional search telemetry. A search fills these counters only when

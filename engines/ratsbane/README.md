@@ -49,9 +49,13 @@ Setting an option stops any active search before updating the parameters. Invali
 
 The search policy options mirror the `search::Tuning` fields in libtrioxide. Their defaults reproduce the shared search behavior, so an experiment can vary one knob without rebuilding. `Correction History` adds a per-side structural correction to static evaluation and quiescence stand pat. Its table is keyed by pawn and piece placement and updated from search score minus raw static evaluation; zero disables the correction.
 
+`Continuation Correction` adds a second correction table keyed by side to move, structural evaluation bucket, and the previous move piece and from/to squares. It applies to static evaluation and quiescence stand pat, updates from search score minus raw static evaluation with the same depth-scaled rate and 256 centipawn clamp as structural correction, and uses the same 0 to 128 strength scale where 64 applies the stored value at full strength. Zero disables it.
+
 Three default-off experiments adjust search reductions. `IIR Min Depth` reduces a node by one ply when it has no transposition move and no check and its depth reaches the threshold; zero disables it. `Null Adaptive Margin` adds one ply of null-move reduction for each full multiple of the margin by which static evaluation exceeds beta, capped at two plies and at the remaining depth; zero disables it. `TT LMR Weight` adjusts late quiet reductions when a transposition entry at depth at least one less than the current depth holds a move, adding the weight for exact or lower bounds and subtracting it for upper bounds; zero disables it.
 
 Two default-off experiments add pawn-conditioned history and bounded multi-ply extensions. `Pawn History` keeps an int16 quiet history table indexed by pawn structure. The structure hash mixes the white and black pawn bitboards with the correction-history mixer, keeps the low 8 bits as one of 256 buckets, and indexes `((bucket * 2 + side) * 64 + from) * 64 + to`; quiet ordering adds `stored * weight / 64`, and quiet cutoffs or history malus add or subtract `depth * depth`, clamped to +/-16384. The table is allocated only when the weight is nonzero and holds 2,097,152 entries, 4 MiB per searcher. `Multi Extension Cap` and `Multi Extension Budget` extend forcing moves by up to the cap and by at most the remaining budget on a per-ply extension stack. The forcing count is one each for being in check, giving check, having a single legal move at the node, and matching a singular transposition move. A cap of 2 allows double extensions and 3 allows triple extensions; both options must be positive, and zero disables the experiment.
+
+`LMR Fractional Weight` keeps the unused hundredths of a ply from the LMR schedule as a fixed-point fraction. For each late quiet move that receives a reduction, the fraction is scaled by the weight, divided by 64, and added to an accumulator carried along the search path. Each full hundred in the accumulator adds one extra ply of reduction to that move, and the remainder stays on the path for the child. The result obeys the normal maximum reduction. Each root move starts with a zero accumulator, so the behavior is deterministic for a given node and path. Zero disables it, 64 uses the full schedule remainder, and 128 doubles it.
 
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |
@@ -77,12 +81,14 @@ Two default-off experiments add pawn-conditioned history and bounded multi-ply e
 | `Root Ordering`            | 0       | 0-1     | Order root moves by previous iteration scores |
 | `Continuation History`     | 0       | 0-128   | Continuation history weight for quiet moves   |
 | `Correction History`       | 0       | 0-128   | Structural eval correction weight; 64 full    |
+| `Continuation Correction`  | 0       | 0-128   | Continuation-keyed eval correction; 64 full   |
 | `IIR Min Depth`            | 0       | 0-12    | Minimum depth for one-ply iterative reduction |
 | `Null Adaptive Margin`     | 0       | 0-400   | Eval margin over beta for extra null reduction |
 | `TT LMR Weight`            | 0       | 0-2     | TT-informed late quiet LMR shift              |
 | `Pawn History`             | 0       | 0-128   | Pawn-conditioned quiet history weight; 64 full |
 | `Multi Extension Cap`      | 0       | 0-3     | Maximum extension plies for one forcing move  |
 | `Multi Extension Budget`   | 0       | 0-24    | Total extension plies along one path          |
+| `LMR Fractional Weight`    | 0       | 0-128   | Fixed-point LMR fractional reduction; 64 full |
 | `See Prune Depth`          | 0       | 0-10    | Maximum depth for SEE capture pruning         |
 | `See Prune Margin`         | 0       | 0-500   | SEE pruning margin per depth                  |
 | `History Malus`            | 0       | 0-1     | Penalize quiets that failed to cause a cutoff |
