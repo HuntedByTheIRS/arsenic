@@ -1084,7 +1084,7 @@ struct PawnCacheEntry {
   Score scores[2] = {0, 0};
 };
 
-thread_local std::array<PawnCacheEntry, 4096> pawn_cache{};
+thread_local std::array<PawnCacheEntry, 16384> pawn_cache{};
 
 std::uint64_t pawn_parameters_hash(const Parameters& parameters) noexcept {
   std::uint64_t hash = 1469598103934665603ULL;
