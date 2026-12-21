@@ -15,7 +15,7 @@ use bullet_lib::{
         save::SavedFormat,
         schedule::{
             TrainingSchedule, TrainingSteps,
-            lr::{CosineDecayLR, LrScheduler, StepLR},
+            lr::{LrScheduler, StepLR},
             wdl::{self, WdlScheduler},
         },
         settings::LocalSettings,
@@ -110,8 +110,41 @@ enum LrScheduleKind {
 
 #[derive(Clone, Debug)]
 enum LrSchedule {
-    Cosine(CosineDecayLR),
+    Cosine(BatchCosineLR),
     Step(StepLR),
+}
+
+// Cosine decay over every batch in the run. Bullet's CosineDecayLR only
+// changes the rate between superbatches, so --superbatches 1 trained the
+// whole run at the final learning rate.
+#[derive(Clone, Debug)]
+struct BatchCosineLR {
+    initial_lr: f32,
+    final_lr: f32,
+    batches_per_superbatch: usize,
+    total_batches: usize,
+}
+
+impl LrScheduler for BatchCosineLR {
+    fn lr(&self, batch: usize, superbatch: usize) -> f32 {
+        if self.total_batches <= 1 {
+            return self.initial_lr;
+        }
+        let step = superbatch.saturating_sub(1) * self.batches_per_superbatch + batch;
+        let progress =
+            (step as f32 / (self.total_batches - 1) as f32).clamp(0.0, 1.0);
+        let lambda = 0.5 * (1.0 - (std::f32::consts::PI * progress).cos());
+        self.initial_lr + lambda * (self.final_lr - self.initial_lr)
+    }
+
+    fn colourful(&self) -> String {
+        format!(
+            "start at {} and cosine decay to {} over {} batches",
+            self.initial_lr,
+            self.final_lr,
+            self.total_batches,
+        )
+    }
 }
 
 impl LrScheduler for LrSchedule {
@@ -521,10 +554,11 @@ where
         (None, Some(_)) => panic!("--wdl-end requires --wdl START"),
     };
     let lr_scheduler = match cfg.lr_schedule {
-        LrScheduleKind::Cosine => LrSchedule::Cosine(CosineDecayLR {
+        LrScheduleKind::Cosine => LrSchedule::Cosine(BatchCosineLR {
             initial_lr: cfg.lr,
             final_lr: cfg.final_lr,
-            final_superbatch: cfg.superbatches,
+            batches_per_superbatch: cfg.batches_per_superbatch,
+            total_batches: cfg.superbatches.saturating_mul(cfg.batches_per_superbatch),
         }),
         LrScheduleKind::Step => {
             let step = cfg.lr_step.unwrap_or((cfg.superbatches / 3).max(1));
