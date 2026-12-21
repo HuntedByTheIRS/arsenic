@@ -5,7 +5,9 @@ The ``selfplay`` command runs Arsenic against itself and writes one FEN per
 line with a result token. The ``inspect`` command validates TROXNNUE v1, v2,
 v4, and v5 files and prints their metadata. The ``submit`` command uploads a
 finished network to Trioxide Test. The ``dataset`` command downloads the
-public distributed self-play dataset from Trioxide Test as plain text lines.
+public distributed self-play dataset from Trioxide Test as plain text lines or
+compact 32-byte BulletFormat records, either from the combined file or
+incrementally shard by shard.
 
 Training lives in the Bullet crate under ``tools/nnue/bullet``; see
 ``tools/nnue/README.md`` for the full data preparation, training, export, and

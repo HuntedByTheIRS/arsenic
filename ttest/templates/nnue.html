@@ -126,7 +126,7 @@
       <div class="step-num">3</div>
       <div class="step-body">
         <h2>Generate self-play positions</h2>
-        <p>This small run is a smoke test, roughly 600 positions. For usable data, scale the games up and keep shallow play with a deeper label search; the tuned recipe uses depth 4 play, depth 6 labels, the handcrafted evaluator, and 32 positions per game. Serious runs need hundreds of thousands to millions of positions. To train on the continuously growing public dataset instead, download it with <code>arsenic_nnue.py dataset --out build/nnue/public-selfplay.txt</code> and use that file from step 4; contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
+        <p>This small run is a smoke test, roughly 600 positions. For usable data, scale the games up and keep shallow play with a deeper label search; the tuned recipe uses depth 4 play, depth 6 labels, the handcrafted evaluator, and 32 positions per game. Serious runs need hundreds of thousands to millions of positions. To train on the continuously growing public dataset instead, download it incrementally with <code>arsenic_nnue.py dataset --incremental --out build/nnue/public-selfplay.txt</code> (or add <code>--format bullet</code> for compact 32-byte BulletFormat records ready for <code>arsenic-bullet --data</code>) and use that file from step 4; contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
         <div class="code-copy"><code>build/datagen/datagen --out build/nnue/selfplay.txt \
   --games 20 --depth 4 --label-depth 6 --positions-per-game 32 \
   --workers 4 --eval handcrafted --openings tools/openings_random.txt</code></div>

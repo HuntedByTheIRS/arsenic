@@ -169,16 +169,30 @@ Other settings, measured on the 99,547-position pool unless noted:
 
 ## Training on the public self-play dataset
 
-Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. Download the current combined dataset as plain text lines with:
+Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. Download the dataset incrementally as plain text lines with:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
   --server https://ttest.spectoria.dev \
+  --incremental \
   --out build/nnue/public-selfplay.txt \
   --manifest build/nnue/public-selfplay.manifest.json
 ```
 
-The command fetches the manifest from Trioxide Test, streams the combined gzip dataset from the manifest's `download_url` on the files server, decompresses all shards, and checks that the line count matches the manifest. Feed the resulting file to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, and 32 positions per game. The dataset updates as contributors upload new batches, so re-download before a fresh training run and record the manifest version and shard hashes with the trained network.
+`--incremental` reads the manifest's immutable shard list, verifies each shard's SHA-256, and appends only shards missing from the local state file (`OUT.state.json`, or `--state PATH`). Rerunning after a contributor upload downloads only the new shards, and an interrupted append is truncated back to the last committed shard before retrying. If the state file is missing or does not match the manifest shard prefix, the output is rebuilt from scratch. Without `--incremental` the helper streams the combined gzip dataset in one request and checks the total position count. Both paths verify the manifest counts. Feed the text output to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, and 32 positions per game.
+
+For large datasets, request the compact binary format instead:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+  --server https://ttest.spectoria.dev \
+  --incremental --format bullet \
+  --out build/nnue/public-selfplay.data
+```
+
+The binary output is a sequence of 32-byte BulletFormat `ChessBoard` records, the same bytes produced by `bullet_data.py` followed by `arsenic-bullet convert`, with scores clipped to ±10000 and results mapped to 0, 0.5, or 1. It is separate from the text lines (FEN castling, en passant, and move clocks are not part of the BulletFormat record) and can be passed directly to `arsenic-bullet --data` or its `shuffle` subcommand. The manifest lists `shards[].binary_url`, `binary_sha256`, and `binary_bytes` for incremental binary downloads, plus the combined `binary_download_url`; 32 bytes per position keeps raw files and per-record indexing manageable as position counts grow into the high millions and billions.
+
+The dataset updates as contributors upload new batches, so rerun the helper before a fresh training run and record the manifest version and shard hashes with the trained network.
 
 ## Larger runs in the background
 

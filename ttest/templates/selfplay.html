@@ -60,17 +60,21 @@
       <h2>Download the dataset</h2>
       <span class="tag tag-accent">live</span>
     </div>
-    <p class="muted small">The combined download is a single gzip stream containing every accepted shard in order. The manifest lists per-shard counts and SHA-256 hashes, the current recipe, and contributor totals.</p>
+    <p class="muted small">The combined download is a single gzip stream containing every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer. The manifest lists per-shard counts, text and binary SHA-256 hashes, URLs, the current recipe, and contributor totals for incremental downloads.</p>
     <div class="code-copy">
       <code>{{ manifest.download_url }}</code>
-      <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Download .txt.gz</a>
+    </div>
+    <div class="code-copy">
+      <code>{{ manifest.binary_download_url }}</code>
     </div>
     <div class="form-actions">
+      <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Download .txt.gz</a>
+      <a class="btn btn-sm" href="{{ url_for('selfplay.download_binary_dataset') }}">Download .data.gz</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
       <a class="btn btn-sm" href="{{ manifest.download_url }}" target="_blank" rel="noopener">Direct dataset URL</a>
     </div>
     <dl class="config-list" style="margin-top: 0.9rem">
-      <dt>Format</dt><dd><code>FEN | score | result</code> per line, gzip text</dd>
+      <dt>Format</dt><dd><code>FEN | score | result</code> gzip text or 32-byte BulletFormat records, gzip binary</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game</dd>
       <dt>Dataset hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
       <dt>Openings</dt><dd><a href="{{ manifest.openings_url }}">openings_random.txt</a></dd>
@@ -82,17 +86,14 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Use the public dataset directly as Bullet training input. The helper downloads the current combined dataset, verifies the manifest, and writes plain text lines ready for conversion.</p>
-    <div class="code-copy"><code>./build.sh --release --native arsenic datagen
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+    <p>Use the public dataset directly as Bullet training input. The helper verifies the manifest and each immutable shard, then downloads only shards missing from the local state file. Pass <code>--format bullet</code> for compact 32-byte records ready for <code>arsenic-bullet --data</code>, or omit it for plain text lines for <code>bullet_data.py</code>.</p>
+    <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
   --server {{ config.public_url }} \
-  --out build/nnue/public-selfplay.txt
-~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
-  build/nnue/public-selfplay.txt build/nnue/public-selfplay.bullet.txt
-tools/nnue/bullet/target/release/arsenic-bullet convert \
-  --input build/nnue/public-selfplay.bullet.txt \
-  --output build/nnue/public-selfplay.data</code></div>
-    <p class="muted small">The dataset keeps growing while contributors run the script. Re-download the manifest or dataset before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow.</p>
+  --incremental --format bullet \
+  --out build/nnue/public-selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet \
+  --data build/nnue/public-selfplay.data</code></div>
+    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun the incremental helper before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow.</p>
   </section>
 </div>
 
