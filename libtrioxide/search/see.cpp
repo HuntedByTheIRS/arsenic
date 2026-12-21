@@ -22,24 +22,10 @@ using types::Square;
 
 constexpr int kKingValue = 20000;
 constexpr int kMaxSeeSteps = 32;
+constexpr int kPieceValues[7] = {100, 320, 330, 500, 900, kKingValue, 0};
 
 int piece_value(PieceType type) noexcept {
-  switch (type) {
-    case PieceType::Pawn:
-      return 100;
-    case PieceType::Knight:
-      return 320;
-    case PieceType::Bishop:
-      return 330;
-    case PieceType::Rook:
-      return 500;
-    case PieceType::Queen:
-      return 900;
-    case PieceType::King:
-      return kKingValue;
-    default:
-      return 0;
-  }
+  return kPieceValues[static_cast<int>(type)];
 }
 
 int color_index(Color color) noexcept {
@@ -47,8 +33,8 @@ int color_index(Color color) noexcept {
 }
 
 struct BoardState {
-  Bitboard pieces[2][6]{};
-  Bitboard occupied = 0;
+  Bitboard pieces[2][6];
+  Bitboard occupied;
 };
 
 Bitboard attackers_to(Square square, Color by,
@@ -139,8 +125,8 @@ Score evaluate_exchange(const position::Position& position,
   board.pieces[color_index(us)][static_cast<int>(target_type)] |= to_bb;
   board.occupied |= to_bb;
 
-  std::array<int, kMaxSeeSteps> total{};
-  std::array<int, kMaxSeeSteps> moved{};
+  std::array<int, kMaxSeeSteps> total;
+  std::array<int, kMaxSeeSteps> moved;
   total[0] = victim + promotion_delta;
   moved[0] = piece_value(target_type);
 
