@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.4.0 and 0.4.1 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety. Unreleased 0.4.4 work adds shared NNUE inference in libtrioxide, Arsenic's `EvalFile` option, TROXNNUE v4 dual-perspective SCReLU networks with material output buckets, TROXNNUE v5 mirrored king buckets with Finny accumulator caches, search-aligned accumulator stacks, the Lizard SCReLU output kernel, a guarded 16-bit accumulator path, hidden sizes up to 1024, the Bullet trainer in `tools/nnue/bullet`, native NNUE datagen, search telemetry and `benchstats`, structural and continuation correction history, pawn-conditioned history, multi-ply extensions, fractional LMR reductions, plan-conditioned search experiments, and Trioxide Test testing enhancements.
+Current state: 0.4.0 and 0.4.1 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety. Unreleased 0.4.5 work adds shared NNUE inference in libtrioxide, Arsenic's `EvalFile` option, TROXNNUE v4 dual-perspective SCReLU networks with material output buckets, TROXNNUE v5 mirrored king buckets with Finny accumulator caches, search-aligned accumulator stacks, the Lizard SCReLU output kernel, a guarded 16-bit accumulator path, hidden sizes up to 1024, the Bullet trainer in `tools/nnue/bullet`, native NNUE datagen, search telemetry and `benchstats`, structural and continuation correction history, pawn-conditioned history, multi-ply extensions, fractional LMR reductions, plan-conditioned search experiments, Trioxide Test testing enhancements, and the 512/768/1024 hidden-size benchmark.
 
 ## 0.1 — Basic functioning usable engine
 
@@ -58,6 +58,7 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 - 0.4.2 NNUE and search foundation: add search telemetry and `benchstats`, native NNUE datagen, a guarded 16-bit NNUE accumulator path with 32-bit fallback, structural correction history, and default-off experimental search reductions.
 - 0.4.3 Search policy experiments: add continuation correction history, pawn-conditioned history, bounded multi-ply extensions, fixed-point fractional LMR, and plan-conditioned reductions, all default-off with Ratsbane controls, tests, and documentation.
 - 0.4.4 Testing infrastructure: add Trioxide Test pentanomial statistics, network lineage, telemetry comparison, ordered STC and LTC stages, automatic regression bisection, Elo progression output, hardware-normalized metrics, and automatic NNUE tournaments, and write the 0.5 roadmap.
+- 0.4.5 NNUE width benchmark: train 512, 768, and 1024 hidden v4 networks on the same 1,039,874 self-play positions and compare them in depth and clock matches. No wider hidden size showed a reliable gain, so keep the 1024 cap and direct further work to training data and network quality.
 
 ## 0.5 — Competitive strength
 

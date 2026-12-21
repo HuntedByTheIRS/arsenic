@@ -2,7 +2,7 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.4.4)
+## Unreleased (0.4.5)
 
 ### Added
 
@@ -55,6 +55,10 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Optional pawn-conditioned move history and bounded multi-ply extensions in shared search, exposed as `Pawn History`, `Multi Extension Cap`, and `Multi Extension Budget` on Ratsbane, with tuning, legality, and parity tests, SPSA entries, and documented hash and budget formulas (`6922b4e`).
 - Optional continuation correction history keyed by side, structural bucket, and previous move context, and fixed-point fractional late move reductions that accumulate unused hundredths of a ply along the search path, exposed as `Continuation Correction` and `LMR Fractional Weight` on Ratsbane, with tuning tests, search parity and determinism tests, and SPSA entries (`da09601`, `2693d6c`).
 - Native C++ NNUE datagen executable under `tools/datagen/` linked against libtrioxide, with seeded self-play from startpos or opening files, depth and node budgets, quiet filtering, white-relative score and result output, first-four-FEN-field deduplication, text and binary formats, append merging, and worker threads; `build.sh` gains a `datagen` target and datagen tests (`86fb949`).
+
+### Changed
+
+- Kept the NNUE hidden-size cap at 1024 after training 512, 768, and 1024 hidden networks on 1,039,874 depth-4 self-play positions. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, with every confidence interval crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M.
 
 ### Removed
 
