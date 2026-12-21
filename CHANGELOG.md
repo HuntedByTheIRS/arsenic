@@ -2,7 +2,7 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.4.2)
+## Unreleased (0.4.3)
 
 ### Added
 
