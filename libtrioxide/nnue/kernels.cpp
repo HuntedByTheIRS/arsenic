@@ -759,6 +759,8 @@ __attribute__((target("avx2"))) Score evaluate_dual_avx2_fast(
   const std::size_t hidden = static_cast<std::size_t>(network.hidden);
   const __m256i zero = _mm256_setzero_si256();
   const __m256i limit = _mm256_set1_epi32(kDualActivationLimit);
+  // Each int32 lane sums at most 256 terms of |weight| * 255^2 with
+  // |weight| <= 127, which stays below INT32_MAX for hidden <= kMaxHidden.
   __m256i sum = _mm256_setzero_si256();
   std::size_t index = 0;
   for (; index + 16 <= hidden; index += 16) {
@@ -782,15 +784,15 @@ __attribute__((target("avx2"))) Score evaluate_dual_avx2_fast(
       const __m256i products =
           _mm256_mullo_epi16(packed_weights, activations);
       const __m256i pairs = _mm256_madd_epi16(products, activations);
-      sum = _mm256_add_epi64(
-          sum, _mm256_cvtepi32_epi64(_mm256_castsi256_si128(pairs)));
-      sum = _mm256_add_epi64(
-          sum, _mm256_cvtepi32_epi64(_mm256_extracti128_si256(pairs, 1)));
+      sum = _mm256_add_epi32(sum, pairs);
     }
   }
-  alignas(32) std::int64_t lanes[4];
+  alignas(32) std::int32_t lanes[8];
   _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
-  std::int64_t total = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+  std::int64_t total = 0;
+  for (const std::int32_t lane : lanes) {
+    total += lane;
+  }
   for (; index < hidden; ++index) {
     total += static_cast<std::int64_t>(activate_dual(stm.values[index])) *
              weights[index];
@@ -985,6 +987,8 @@ __attribute__((target("avx2"))) Score evaluate_dual16_avx2(
   if (network.output_weights_fit_int8) {
     const __m256i zero = _mm256_setzero_si256();
     const __m256i limit = _mm256_set1_epi16(kDualActivationLimit);
+    // Each int32 lane sums at most 256 terms of |weight| * 255^2 with
+    // |weight| <= 127, which stays below INT32_MAX for hidden <= kMaxHidden.
     __m256i sum = _mm256_setzero_si256();
     std::size_t index = 0;
     for (; index + 16 <= hidden; index += 16) {
@@ -1001,15 +1005,15 @@ __attribute__((target("avx2"))) Score evaluate_dual16_avx2(
         const __m256i products =
             _mm256_mullo_epi16(packed_weights, activations);
         const __m256i pairs = _mm256_madd_epi16(products, activations);
-        sum = _mm256_add_epi64(
-            sum, _mm256_cvtepi32_epi64(_mm256_castsi256_si128(pairs)));
-        sum = _mm256_add_epi64(
-            sum, _mm256_cvtepi32_epi64(_mm256_extracti128_si256(pairs, 1)));
+        sum = _mm256_add_epi32(sum, pairs);
       }
     }
-    alignas(32) std::int64_t lanes[4];
+    alignas(32) std::int32_t lanes[8];
     _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
-    std::int64_t total = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+    std::int64_t total = 0;
+    for (const std::int32_t lane : lanes) {
+      total += lane;
+    }
     for (; index < hidden; ++index) {
       total += static_cast<std::int64_t>(
                    activate_dual(stm.values[index])) *
