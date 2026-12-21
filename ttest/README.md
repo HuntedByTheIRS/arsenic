@@ -191,7 +191,13 @@ The server validates every line, deduplicates positions by their first four FEN 
 
 The manifest lists position counts, byte sizes, duplicate counts, the recipe, contributor totals, combined archive SHA-256 hashes and sizes, per-batch recipe/opening/worker provenance, and per-shard text and binary URLs, SHA-256 hashes, and raw byte counts. `arsenic_nnue.py dataset --incremental` uses the immutable shard list and a local state file to download and append only new shards, with text or compact binary output (`--format bullet`); the combined download still works without `--incremental`. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
 
-Offline NNUE training can consume the public dataset directly with the helper:
+Offline NNUE training should use the monolithic public dataset downloaded from an Arsenic checkout with `./build.sh net`:
+
+```bash
+./build.sh net
+```
+
+The helper verifies each immutable shard's SHA-256 and downloads only shards missing from `build/nnue/public-selfplay.data.state.json`, truncating any unfinished append before retrying. `--format bullet` writes 32-byte BulletFormat records ready for `arsenic-bullet --data`; `NET_FORMAT=text` selects text lines for `bullet_data.py`. The direct helper form is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
@@ -200,7 +206,7 @@ Offline NNUE training can consume the public dataset directly with the helper:
   --out build/nnue/public-selfplay.data
 ```
 
-`--incremental` verifies each immutable shard's SHA-256 and downloads only shards missing from `OUT.state.json` (or `--state PATH`), truncating any unfinished append before retrying; `--format bullet` writes 32-byte BulletFormat records ready for `arsenic-bullet --data`, while omitting it writes text lines for `bullet_data.py`. Without `--incremental` the helper streams the combined gzip dataset and checks the total position count against the manifest. Configuration variables are `TTEST_SELFPLAY_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-dataset`), `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`), `TTEST_SELFPLAY_UPLOAD_LIMIT` (compressed upload bytes, default 32 MiB), `TTEST_SELFPLAY_TEXT_LIMIT` (decompressed bytes, default 256 MiB), `TTEST_SELFPLAY_BATCH_GAMES` (default 2000), and `TTEST_SELFPLAY_MAX_BATCH_GAMES` (default 10000).
+Without `--incremental` the helper streams the combined gzip dataset and checks the total position count against the manifest. Configuration variables are `TTEST_SELFPLAY_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-dataset`), `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`), `TTEST_SELFPLAY_UPLOAD_LIMIT` (compressed upload bytes, default 32 MiB), `TTEST_SELFPLAY_TEXT_LIMIT` (decompressed bytes, default 256 MiB), `TTEST_SELFPLAY_BATCH_GAMES` (default 2000), and `TTEST_SELFPLAY_MAX_BATCH_GAMES` (default 10000).
 
 ## Test statistics and testing tools
 
