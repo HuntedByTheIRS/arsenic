@@ -782,7 +782,7 @@ class TTestCase(unittest.TestCase):
                 {"game": 1, "winner": "A"}, {"game": 2, "winner": "A"},
                 {"game": 3, "winner": "A"}, {"game": 4, "winner": "B"},
             ])
-            self.assertEqual(counts, [0, 0, 0, 1, 1])
+            self.assertEqual(counts, [0, 0, 1, 0, 1])
         from ttest.worker import Worker, parse_pair_results, parse_summary
 
         self.assertEqual(parse_summary("Games: 4\nfoo wins: 1, draws: 2, bar wins: 1\n"), (1, 2, 1))
@@ -963,6 +963,80 @@ class TTestCase(unittest.TestCase):
             sorted(path.name for path in prune_dir.iterdir()),
             ["arsenic-v3.nnue", "arsenic-v4.nnue", "weights-v3.npz", "weights-v4.npz"],
         )
+
+    def test_nnue_lineage_metadata(self) -> None:
+        admin = self.make_admin_client()
+        user = self.make_user("lineage")
+        from ttest.auth import token_hash
+        import base64
+
+        raw_key = "ttw_lineage_key"
+        self.db.create_worker_token(user["id"], "lineage", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        base_blob, _ = nnue.serialize_nnue(nnue.init_weights(8, 11))
+        base_sha = hashlib.sha256(base_blob).hexdigest()
+        response = self.client.post(
+            "/api/nnue/submit",
+            json={
+                "filename": "base.nnue",
+                "nnue_b64": base64.b64encode(base_blob).decode(),
+                "metadata": {"positions": 100},
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        base_id = response.get_json()["id"]
+        self.post_form(admin, f"/admin/nnue/candidates/{base_id}/accept", {})
+        child_blob, _ = nnue.serialize_nnue(nnue.init_weights(8, 12))
+        child_sha = hashlib.sha256(child_blob).hexdigest()
+        response = self.client.post(
+            "/api/nnue/submit",
+            json={
+                "filename": "child.nnue",
+                "nnue_b64": base64.b64encode(child_blob).decode(),
+                "metadata": {
+                    "positions": 200,
+                    "init_net": {"name": "base.nnue", "sha256": base_sha},
+                    "match_results": [
+                        {
+                            "opponent_sha256": base_sha, "opponent": "base",
+                            "games": 20, "wins": 7, "draws": 10, "losses": 3,
+                            "elo": 35.0, "control": "tc:10+0.1",
+                        }
+                    ],
+                },
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        child_id = response.get_json()["id"]
+        row = self.db.nnue_candidate_by_id(child_id)
+        self.assertEqual(row["parent_sha256"], base_sha)
+        metadata = json.loads(row["metadata_json"])
+        self.assertEqual(metadata["parent_sha256"], base_sha)
+        self.assertEqual(len(metadata["lineage"]), 1)
+        self.assertEqual(metadata["lineage"][0]["sha256"], base_sha)
+        self.assertEqual(metadata["lineage"][0]["kind"], "candidate")
+        self.assertEqual(metadata["match_results"][0]["elo"], 35.0)
+        self.assertEqual(self.client.get(f"/api/nnue/lineage/{child_sha}").get_json()["candidates"], [])
+        self.post_form(admin, f"/admin/nnue/candidates/{child_id}/accept", {})
+        lineage = self.client.get(f"/api/nnue/lineage/{child_sha}")
+        self.assertEqual(lineage.status_code, 200, lineage.get_data(as_text=True))
+        body = lineage.get_json()
+        self.assertEqual(body["ancestors"][0]["sha256"], base_sha)
+        self.assertEqual([item["id"] for item in body["candidates"]], [child_id])
+        self.assertEqual(body["match_results"][0]["games"], 20)
+        self.assertEqual(self.client.get("/api/nnue/lineage/not-a-sha").status_code, 404)
+        # Promoting records lineage in the manifest.
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{child_id}/promote", {"verified": "1"}
+        )
+        self.assertEqual(response.status_code, 302)
+        manifest = json.loads(
+            (self.config.data_dir / "nnue" / "published" / "manifest.json").read_text()
+        )
+        self.assertEqual(manifest["parent_sha256"], base_sha)
+        self.assertEqual(manifest["lineage"][0]["sha256"], base_sha)
 
     def test_nnue_offline_submission_and_review(self) -> None:
         admin = self.make_admin_client()

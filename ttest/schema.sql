@@ -156,6 +156,8 @@ CREATE TABLE IF NOT EXISTS nnue_candidates (
   metadata_json TEXT NOT NULL DEFAULT '{}',
   notes TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending',
+  parent_sha256 TEXT NOT NULL DEFAULT '',
+  lineage_json TEXT NOT NULL DEFAULT '[]',
   reviewer TEXT NOT NULL DEFAULT '',
   review_note TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,

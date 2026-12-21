@@ -100,6 +100,11 @@
             <div class="muted tiny"><a href="{{ view.public_url }}/{{ candidate.public_path }}" target="_blank" rel="noopener">potential/{{ candidate.public_path.split('/')[-1] }}</a></div>
             {% endif %}
             {% if candidate.notes %}<div class="muted small">{{ candidate.notes }}</div>{% endif %}
+            {% if candidate.lineage %}
+            <div class="muted tiny">ancestors:
+              {% for ancestor in candidate.lineage %}<span class="mono" title="{{ ancestor.sha256 }}">{{ ancestor.sha256[:10] }}</span>{{ ', ' if not loop.last }}{% endfor %}
+            </div>
+            {% endif %}
           </td>
           <td>
             {% if meta.validation_loss is defined and meta.validation_loss is not none %}

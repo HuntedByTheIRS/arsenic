@@ -936,6 +936,10 @@ class TTestService:
         notes = str(payload.get("notes") or metadata.get("notes", ""))[:2000]
         normalized = self.normalize_nnue_metadata(metadata, weights, sha, len(blob))
         normalized["notes"] = notes
+        parent_sha = normalized.get("parent_sha256") or ""
+        lineage = self.resolve_nnue_lineage(parent_sha) if parent_sha else []
+        normalized["parent_sha256"] = parent_sha
+        normalized["lineage"] = lineage
         metadata_json = json.dumps(normalized, sort_keys=True)
         if len(metadata_json) > 32 * 1024:
             raise ServiceError(400, "metadata is too large")
@@ -958,6 +962,8 @@ class TTestService:
                 int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
                 hidden, relative.as_posix(), public_relative.as_posix(),
                 metadata_json, notes, now,
+                parent_sha256=parent_sha,
+                lineage_json=json.dumps(lineage),
             )
         except OSError as error:
             internal_target.unlink(missing_ok=True)
@@ -982,6 +988,12 @@ class TTestService:
                 row["metadata"] = json.loads(row.get("metadata_json") or "{}")
             except ValueError:
                 row["metadata"] = {}
+            try:
+                row["lineage"] = json.loads(row.get("lineage_json") or "[]")
+            except ValueError:
+                row["lineage"] = []
+            if not row["lineage"] and isinstance(row["metadata"], dict):
+                row["lineage"] = row["metadata"].get("lineage", []) or []
         return rows
 
     def nnue_candidate_path(self, candidate_id: int) -> Path | None:
@@ -1058,6 +1070,7 @@ class TTestService:
         metadata = self.normalize_nnue_metadata(
             stored_metadata, weights, sha, len(blob)
         )
+        metadata["lineage"] = stored_metadata.get("lineage", []) or []
         note = str(note or row.get("review_note") or "").strip()[:1000]
         now = now_ts()
         state = self.db.get_nnue_state()
@@ -1103,6 +1116,8 @@ class TTestService:
                 if nnue.network_format_version(weights) == 4
                 else None
             ),
+            parent_sha256=str(metadata.get("parent_sha256") or ""),
+            lineage=metadata.get("lineage") or None,
         )
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         publish_error = self._write_nnue_artifacts(
@@ -1184,6 +1199,14 @@ class TTestService:
             init_net = {"name": init_raw[:128], "sha256": ""}
         else:
             init_net = None
+        parent_sha = self._normalize_sha(
+            metadata.get("parent_sha256")
+            or metadata.get("parent_net")
+            or (init_net or {}).get("sha256", "")
+        )
+        match_results = self._normalize_match_results(
+            metadata.get("match_results", metadata.get("matches"))
+        )
         saturation_raw = metadata.get("saturation")
         saturation: dict[str, int] = {}
         if isinstance(saturation_raw, dict):
@@ -1221,6 +1244,9 @@ class TTestService:
             "positions_per_s": self._metadata_number(metadata.get("positions_per_s")),
             "dataset": dataset,
             "init_net": init_net,
+            "parent_sha256": parent_sha,
+            "lineage": [],
+            "match_results": match_results,
             "saturation": saturation,
             "match_evidence": str(metadata.get("match_evidence", ""))[:2000],
             "tool": str(metadata.get("tool", ""))[:64],
@@ -1238,6 +1264,156 @@ class TTestService:
                 metadata.get("batches_per_superbatch"), integer=True
             )
         return normalized
+
+    @staticmethod
+    def _normalize_sha(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if len(text) == 64 and all(char in "0123456789abcdef" for char in text):
+            return text
+        return ""
+
+    def _normalize_match_results(self, raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        results: list[dict[str, Any]] = []
+        for item in raw[:20]:
+            if not isinstance(item, dict):
+                continue
+            wins = self._metadata_number(item.get("wins"), integer=True) or 0
+            draws = self._metadata_number(item.get("draws"), integer=True) or 0
+            losses = self._metadata_number(item.get("losses"), integer=True) or 0
+            games = self._metadata_number(item.get("games"), integer=True)
+            if games is None:
+                games = wins + draws + losses
+            entry = {
+                "opponent_sha256": self._normalize_sha(
+                    item.get("opponent_sha256", item.get("opponent_net", ""))
+                ),
+                "opponent": str(item.get("opponent", item.get("opponent_name", "")))[:128],
+                "games": int(games),
+                "wins": int(wins),
+                "draws": int(draws),
+                "losses": int(losses),
+                "elo": self._metadata_number(item.get("elo")),
+                "score": self._metadata_number(item.get("score")),
+                "control": str(item.get("control", ""))[:64],
+                "notes": str(item.get("notes", ""))[:500],
+            }
+            if entry["games"] < 0 or min(entry["wins"], entry["draws"], entry["losses"]) < 0:
+                continue
+            results.append(entry)
+        return results
+
+    def official_nnue_sha256(self) -> str:
+        state = self.db.get_nnue_state()
+        if state.get("manifest_path"):
+            manifest = nnue.parse_manifest(self.config.data_dir / state["manifest_path"])
+            sha = self._normalize_sha(manifest.get("sha256", {}).get("nnue", ""))
+            if sha:
+                return sha
+        if state.get("nnue_path"):
+            path = self.config.data_dir / state["nnue_path"]
+            if path.is_file():
+                return nnue.sha256_file(path)
+        return ""
+
+    def resolve_nnue_lineage(self, parent_sha256: str) -> list[dict[str, Any]]:
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        current = self._normalize_sha(parent_sha256)
+        official_sha = self.official_nnue_sha256()
+        while current and current not in seen and len(chain) < 50:
+            seen.add(current)
+            row = self.db.nnue_candidate_by_sha(current)
+            is_official = current == official_sha
+            if row is not None:
+                entry: dict[str, Any] = {
+                    "sha256": current,
+                    "kind": "official" if is_official else "candidate",
+                    "id": int(row["id"]),
+                    "username": str(row.get("username", "")),
+                    "filename": str(row.get("filename", "")),
+                    "status": str(row.get("status", "")),
+                }
+                next_sha = str(row.get("parent_sha256") or "")
+                if not next_sha:
+                    try:
+                        stored = json.loads(row.get("metadata_json") or "{}")
+                    except ValueError:
+                        stored = {}
+                    next_sha = str(stored.get("parent_sha256") or "") if isinstance(stored, dict) else ""
+            elif is_official:
+                entry = {
+                    "sha256": current,
+                    "kind": "official",
+                    "id": None,
+                    "username": "",
+                    "filename": "arsenic.nnue",
+                    "status": "official",
+                }
+                next_sha = ""
+            else:
+                entry = {
+                    "sha256": current,
+                    "kind": "unknown",
+                    "id": None,
+                    "username": "",
+                    "filename": "",
+                    "status": "unknown",
+                }
+                next_sha = ""
+            chain.append(entry)
+            current = self._normalize_sha(next_sha)
+        chain.reverse()
+        return chain
+
+    def nnue_lineage_view(self, sha256: str) -> dict[str, Any] | None:
+        sha = self._normalize_sha(sha256)
+        if not sha:
+            return None
+        rows = self.db.nnue_candidates_by_sha(sha)
+        if not rows and sha != self.official_nnue_sha256():
+            return None
+        candidates = []
+        match_results: list[dict[str, Any]] = []
+        ancestors: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                metadata = json.loads(row.get("metadata_json") or "{}")
+            except ValueError:
+                metadata = {}
+            try:
+                lineage = json.loads(row.get("lineage_json") or "[]")
+            except ValueError:
+                lineage = []
+            if not lineage and isinstance(metadata, dict):
+                lineage = metadata.get("lineage", []) or []
+            candidates.append(
+                {
+                    "id": int(row["id"]),
+                    "sha256": row["sha256"],
+                    "filename": row["filename"],
+                    "username": row["username"],
+                    "status": row["status"],
+                    "parent_sha256": row.get("parent_sha256", ""),
+                    "lineage": lineage,
+                }
+            )
+            if not ancestors and lineage:
+                ancestors = lineage
+            if isinstance(metadata, dict):
+                match_results.extend(metadata.get("match_results", []) or [])
+        if not ancestors:
+            ancestors = self.resolve_nnue_lineage(
+                str(rows[-1].get("parent_sha256") or "") if rows else ""
+            )
+        return {
+            "sha256": sha,
+            "official": sha == self.official_nnue_sha256(),
+            "ancestors": ancestors,
+            "candidates": candidates,
+            "match_results": match_results,
+        }
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()

@@ -42,6 +42,14 @@ class Database:
                 "chunks", "pair_counts_json",
                 "ALTER TABLE chunks ADD COLUMN pair_counts_json TEXT NOT NULL DEFAULT ''",
             )
+            self._ensure_column(
+                "nnue_candidates", "parent_sha256",
+                "ALTER TABLE nnue_candidates ADD COLUMN parent_sha256 TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "nnue_candidates", "lineage_json",
+                "ALTER TABLE nnue_candidates ADD COLUMN lineage_json TEXT NOT NULL DEFAULT '[]'",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -989,16 +997,18 @@ class Database:
         self, user_id: int, username: str, filename: str, sha256: str,
         size: int, hidden: int, path: str, public_path: str,
         metadata_json: str, notes: str, now: float,
+        parent_sha256: str = "", lineage_json: str = "[]",
     ) -> int:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "INSERT INTO nnue_candidates(user_id, username, filename, "
                 "sha256, size, hidden, path, public_path, metadata_json, notes, "
-                "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "'pending', ?)",
+                "status, created_at, parent_sha256, lineage_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
                 (
                     user_id, username, filename, sha256, size, hidden, path,
-                    public_path, metadata_json, notes, now,
+                    public_path, metadata_json, notes, now, parent_sha256,
+                    lineage_json,
                 ),
             )
             assert cursor.lastrowid is not None
@@ -1010,6 +1020,18 @@ class Database:
                 "SELECT * FROM nnue_candidates WHERE id = ?", (candidate_id,)
             ).fetchone()
             return self._dict(row)
+
+    def nnue_candidates_by_sha(self, sha256: str) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_candidates WHERE sha256 = ? ORDER BY id",
+                (sha256,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def nnue_candidate_by_sha(self, sha256: str) -> dict[str, Any] | None:
+        rows = self.nnue_candidates_by_sha(sha256)
+        return rows[-1] if rows else None
 
     def list_nnue_candidates(
         self, limit: int = 100, status: str | None = None,

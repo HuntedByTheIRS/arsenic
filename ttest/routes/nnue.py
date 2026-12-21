@@ -85,6 +85,26 @@ def download_nnue_requirements():
     )
 
 
+@nnue_api_bp.get("/lineage/<sha256>")
+def network_lineage(sha256: str) -> Any:
+    view = service().nnue_lineage_view(sha256)
+    if view is None:
+        return jsonify({"error": "network not found"}), 404
+    public_statuses = {"accepted", "promoted", "official"}
+    view["candidates"] = [
+        candidate for candidate in view["candidates"]
+        if candidate["status"] in public_statuses
+    ]
+    view["ancestors"] = [
+        {
+            "sha256": entry.get("sha256", ""),
+            "kind": entry.get("kind", "unknown"),
+        }
+        for entry in view["ancestors"]
+    ]
+    return jsonify(view)
+
+
 @nnue_api_bp.post("/submit")
 def submit_offline_network() -> Any:
     svc = service()
