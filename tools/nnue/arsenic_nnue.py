@@ -894,6 +894,11 @@ def inspect_network(args: argparse.Namespace) -> int:
     return 0
 
 
+DATASET_USER_AGENT = "ArsenicNNUEDataset/1.1"
+DATASET_BINARY_FORMAT = "bullet-chessboard-v1"
+DATASET_BINARY_RECORD_BYTES = 32
+
+
 def build_dataset_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arsenic_nnue.py dataset",
@@ -902,69 +907,366 @@ def build_dataset_parser() -> argparse.ArgumentParser:
     parser.add_argument("--server", default="https://ttest.spectoria.dev")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument(
+        "--format",
+        choices=("text", "bullet"),
+        default="text",
+        help="text: FEN | score | result lines; bullet: 32-byte BulletFormat records",
+    )
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="download only new immutable shards and append them to an existing output",
+    )
+    parser.add_argument(
+        "--state",
+        type=Path,
+        default=None,
+        help="incremental state file (default: OUT.state.json)",
+    )
     parser.add_argument("--timeout", type=float, default=300.0)
     return parser
 
 
-def download_public_dataset(args: argparse.Namespace) -> int:
-    server = args.server.rstrip("/")
+def _fetch_dataset_manifest(server: str, timeout: float) -> dict[str, Any]:
     manifest_url = server + "/selfplay/manifest.json"
     request = urllib.request.Request(
-        manifest_url, headers={"User-Agent": "ArsenicNNUEDataset/1.0"}
+        manifest_url, headers={"User-Agent": DATASET_USER_AGENT}
     )
-    try:
-        with urllib.request.urlopen(request, timeout=min(args.timeout, 60.0)) as response:
-            manifest = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, ValueError, OSError) as error:
-        print(f"cannot fetch dataset manifest: {error}", file=sys.stderr)
-        return 1
+    with urllib.request.urlopen(request, timeout=min(timeout, 60.0)) as response:
+        manifest = json.loads(response.read().decode("utf-8"))
     if not isinstance(manifest, dict):
-        print("dataset manifest is not a JSON object", file=sys.stderr)
-        return 1
-    download_url = str(manifest.get("download_url") or "")
-    if not download_url.startswith(("http://", "https://")):
-        download_url = server + "/selfplay/arsenic-selfplay.txt.gz"
+        raise ValueError("dataset manifest is not a JSON object")
+    return manifest
+
+
+def _select_dataset_shards(
+    manifest: dict[str, Any], fmt: str, server: str
+) -> tuple[list[dict[str, Any]], int]:
     expected_positions = int(manifest.get("positions") or 0)
-    version = manifest.get("version", "?")
-    out_path: Path = args.out
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
-    request = urllib.request.Request(
-        download_url, headers={"User-Agent": "ArsenicNNUEDataset/1.0"}
+    if fmt == "bullet":
+        if manifest.get("binary_format") != DATASET_BINARY_FORMAT:
+            raise ValueError("dataset manifest does not offer the compact binary format")
+        if int(manifest.get("binary_record_bytes") or 0) != DATASET_BINARY_RECORD_BYTES:
+            raise ValueError("unexpected compact binary record size in manifest")
+    raw_entries = manifest.get("shards")
+    if not isinstance(raw_entries, list):
+        raise ValueError("dataset manifest has no shard list")
+    shards: list[dict[str, Any]] = []
+    for raw in raw_entries:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid shard entry in manifest")
+        batch_id = int(raw.get("id") or 0)
+        positions = int(raw.get("positions") or 0)
+        if batch_id <= 0 or positions <= 0:
+            raise ValueError("invalid shard id or position count in manifest")
+        if fmt == "bullet":
+            url = str(raw.get("binary_url") or "")
+            sha256 = str(raw.get("binary_sha256") or "")
+            raw_bytes = int(raw.get("binary_bytes") or 0)
+            if raw_bytes != positions * DATASET_BINARY_RECORD_BYTES:
+                raise ValueError(f"shard {batch_id} has inconsistent binary byte count")
+            if not url:
+                url = f"{server}/selfplay/shards/{batch_id}.data.gz"
+        else:
+            url = str(raw.get("url") or "")
+            sha256 = str(raw.get("sha256") or "")
+            raw_bytes = int(raw.get("bytes") or 0)
+            if not url:
+                url = f"{server}/selfplay/shards/{batch_id}.txt.gz"
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"shard {batch_id} URL is not HTTP(S)")
+        if len(sha256) != 64:
+            raise ValueError(f"shard {batch_id} has an invalid SHA-256")
+        shards.append({
+            "id": batch_id,
+            "url": url,
+            "sha256": sha256,
+            "positions": positions,
+            "raw_bytes": raw_bytes,
+        })
+    total_positions = sum(entry["positions"] for entry in shards)
+    if total_positions != expected_positions:
+        raise ValueError(
+            f"manifest position total {total_positions} does not match {expected_positions}"
+        )
+    total_bytes = sum(entry["raw_bytes"] for entry in shards)
+    manifest_bytes = (
+        int(manifest.get("binary_bytes") or 0)
+        if fmt == "bullet" else int(manifest.get("bytes") or 0)
     )
+    if shards and manifest_bytes and total_bytes != manifest_bytes:
+        raise ValueError(
+            f"manifest byte total {total_bytes} does not match {manifest_bytes}"
+        )
+    return shards, expected_positions
+
+
+def _write_dataset_state(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _load_dataset_state(path: Path, fmt: str) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get("state_version") != 1:
+        return None
+    if state.get("format") != fmt or not isinstance(state.get("shards"), list):
+        return None
+    return state
+
+
+def _state_matches_prefix(
+    state: dict[str, Any], shards: list[dict[str, Any]], out_path: Path
+) -> bool:
+    old_shards = state["shards"]
+    if len(old_shards) > len(shards) or not out_path.is_file():
+        return False
+    for index, old in enumerate(old_shards):
+        current = shards[index]
+        try:
+            if int(old.get("id") or 0) != current["id"]:
+                return False
+            if int(old.get("positions") or 0) != current["positions"]:
+                return False
+            if int(old.get("raw_bytes") or 0) != current["raw_bytes"]:
+                return False
+        except (AttributeError, TypeError, ValueError):
+            return False
+        if str(old.get("sha256") or "") != current["sha256"]:
+            return False
+    expected_size = sum(int(old["raw_bytes"]) for old in old_shards)
+    return out_path.stat().st_size >= expected_size
+
+
+def _append_dataset_shard(
+    entry: dict[str, Any], target_path: Path, fmt: str, timeout: float
+) -> tuple[int, int]:
+    temporary = target_path.with_name(
+        f".{target_path.name}.shard.{os.getpid()}.tmp"
+    )
+    hasher = hashlib.sha256()
+    try:
+        request = urllib.request.Request(
+            entry["url"], headers={"User-Agent": DATASET_USER_AGENT}
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response, \
+                temporary.open("wb") as handle:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                hasher.update(block)
+                handle.write(block)
+        if hasher.hexdigest() != entry["sha256"]:
+            raise ValueError(f"shard {entry['id']} SHA-256 mismatch")
+        written = 0
+        lines = 0
+        with gzip.GzipFile(temporary, mode="rb") as archive, \
+                target_path.open("ab") as target:
+            while True:
+                block = archive.read(1024 * 1024)
+                if not block:
+                    break
+                written += len(block)
+                if fmt == "text":
+                    lines += block.count(b"\n")
+                target.write(block)
+        if written != entry["raw_bytes"]:
+            raise ValueError(
+                f"shard {entry['id']} wrote {written} raw bytes, expected {entry['raw_bytes']}"
+            )
+        if fmt == "text" and lines != entry["positions"]:
+            raise ValueError(
+                f"shard {entry['id']} has {lines} positions, expected {entry['positions']}"
+            )
+        return written, lines
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _download_combined_dataset(
+    server: str,
+    manifest: dict[str, Any],
+    out_path: Path,
+    fmt: str,
+    timeout: float,
+) -> tuple[int, int]:
+    expected_positions = int(manifest.get("positions") or 0)
+    if fmt == "bullet":
+        if manifest.get("binary_format") != DATASET_BINARY_FORMAT:
+            raise ValueError("dataset manifest does not offer the compact binary format")
+        expected_raw = expected_positions * DATASET_BINARY_RECORD_BYTES
+        if int(manifest.get("binary_bytes") or 0) not in (0, expected_raw):
+            raise ValueError("manifest binary byte count does not match position count")
+        download_url = str(manifest.get("binary_download_url") or "")
+        if not download_url.startswith(("http://", "https://")):
+            download_url = server + "/selfplay/arsenic-selfplay.data.gz"
+    else:
+        expected_raw = -1
+        download_url = str(manifest.get("download_url") or "")
+        if not download_url.startswith(("http://", "https://")):
+            download_url = server + "/selfplay/arsenic-selfplay.txt.gz"
+    temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
     written = 0
     try:
-        with urllib.request.urlopen(request, timeout=args.timeout) as response:
+        request = urllib.request.Request(
+            download_url, headers={"User-Agent": DATASET_USER_AGENT}
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             with gzip.GzipFile(fileobj=response, mode="rb") as archive, \
                     temporary.open("wb") as target:
                 while True:
                     block = archive.read(1024 * 1024)
                     if not block:
                         break
-                    written += block.count(b"\n")
+                    written += len(block) if fmt == "bullet" else block.count(b"\n")
                     target.write(block)
-        if written != expected_positions:
-            raise ValueError(
-                f"downloaded {written} positions, manifest says {expected_positions}"
-            )
+        if fmt == "bullet":
+            if written != expected_raw:
+                raise ValueError(
+                    f"downloaded {written} raw bytes, manifest says {expected_raw}"
+                )
+            positions = written // DATASET_BINARY_RECORD_BYTES
+        else:
+            positions = written
+            if positions != expected_positions:
+                raise ValueError(
+                    f"downloaded {positions} positions, manifest says {expected_positions}"
+                )
         os.replace(temporary, out_path)
-    except (urllib.error.URLError, ValueError, gzip.BadGzipFile, OSError, EOFError) as error:
+        return positions, written
+    except Exception:
         temporary.unlink(missing_ok=True)
+        raise
+
+
+def download_public_dataset(args: argparse.Namespace) -> int:
+    server = args.server.rstrip("/")
+    out_path: Path = args.out
+    fmt = args.format
+    try:
+        manifest = _fetch_dataset_manifest(server, args.timeout)
+        version = manifest.get("version", "?")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if args.incremental:
+            shards, expected_positions = _select_dataset_shards(manifest, fmt, server)
+            state_path = args.state or out_path.with_name(out_path.name + ".state.json")
+            state: dict[str, Any] | None = _load_dataset_state(state_path, fmt)
+            if state is not None and not _state_matches_prefix(state, shards, out_path):
+                state = None
+            if state is None:
+                if out_path.exists() and out_path.stat().st_size > 0:
+                    print(
+                        f"rebuilding {out_path}: no usable incremental state",
+                        file=sys.stderr,
+                    )
+                with out_path.open("wb"):
+                    pass
+                state = {
+                    "state_version": 1,
+                    "format": fmt,
+                    "server": server,
+                    "version": 0,
+                    "shards": [],
+                    "output_bytes": 0,
+                    "output_positions": 0,
+                }
+                _write_dataset_state(state_path, state)
+            state_shards = state["shards"]
+            old_count = len(state_shards)
+            expected_size = sum(int(old["raw_bytes"]) for old in state_shards)
+            if out_path.stat().st_size > expected_size:
+                with out_path.open("r+b") as handle:
+                    handle.truncate(expected_size)
+            expected_total = sum(entry["raw_bytes"] for entry in shards)
+            if state_shards:
+                print(
+                    f"resuming {out_path} at {old_count} shards, "
+                    f"{state['output_positions']} positions"
+                )
+            for index in range(old_count, len(shards)):
+                entry = shards[index]
+                before = out_path.stat().st_size
+                try:
+                    written, _ = _append_dataset_shard(
+                        entry, out_path, fmt, args.timeout
+                    )
+                except Exception:
+                    with out_path.open("r+b") as handle:
+                        handle.truncate(before)
+                    raise
+                if out_path.stat().st_size != before + written:
+                    raise ValueError(f"unexpected output size after shard {entry['id']}")
+                state_shards.append({
+                    "id": entry["id"],
+                    "sha256": entry["sha256"],
+                    "positions": entry["positions"],
+                    "raw_bytes": entry["raw_bytes"],
+                })
+                state["output_bytes"] = before + written
+                state["output_positions"] += entry["positions"]
+                state["version"] = int(manifest.get("version") or 0)
+                state["updated_at"] = manifest.get("updated_at")
+                _write_dataset_state(state_path, state)
+                print(
+                    f"fetched shard {entry['id']} "
+                    f"({state['output_positions']}/{expected_positions} positions, "
+                    f"{state['output_bytes']}/{expected_total} raw bytes)",
+                    flush=True,
+                )
+            if state["output_bytes"] != expected_total:
+                raise ValueError(
+                    f"incremental output is {state['output_bytes']} bytes, expected {expected_total}"
+                )
+            if state["output_positions"] != expected_positions:
+                raise ValueError(
+                    f"incremental output has {state['output_positions']} positions, "
+                    f"expected {expected_positions}"
+                )
+            state["version"] = int(manifest.get("version") or 0)
+            state["updated_at"] = manifest.get("updated_at")
+            _write_dataset_state(state_path, state)
+            added = len(shards) - old_count
+            if added == 0:
+                print(
+                    f"dataset v{version} already up to date in {out_path} "
+                    f"({expected_positions} positions, {len(shards)} shards)"
+                )
+            else:
+                print(
+                    f"appended {added} new shards to {out_path} "
+                    f"({expected_positions} positions, format={fmt}, dataset v{version})"
+                )
+        else:
+            positions, written = _download_combined_dataset(
+                server, manifest, out_path, fmt, args.timeout
+            )
+            print(
+                f"wrote {positions} positions from dataset v{version} to {out_path} "
+                f"(format={fmt}, shards={manifest.get('shards_count', 0)}, "
+                f"bytes={written}, updated={manifest.get('updated_at')})"
+            )
+        if args.manifest is not None:
+            args.manifest.parent.mkdir(parents=True, exist_ok=True)
+            temporary_manifest = args.manifest.with_name(
+                args.manifest.name + f".tmp.{os.getpid()}"
+            )
+            temporary_manifest.write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+            os.replace(temporary_manifest, args.manifest)
+        return 0
+    except (urllib.error.URLError, ValueError, gzip.BadGzipFile, OSError, EOFError) as error:
         print(f"dataset download failed: {error}", file=sys.stderr)
         return 1
-    if args.manifest is not None:
-        args.manifest.parent.mkdir(parents=True, exist_ok=True)
-        temporary_manifest = args.manifest.with_name(
-            args.manifest.name + f".tmp.{os.getpid()}"
-        )
-        temporary_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary_manifest, args.manifest)
-    print(
-        f"wrote {written} positions from dataset v{version} to {out_path} "
-        f"(shards={manifest.get('shards_count', 0)}, "
-        f"updated={manifest.get('updated_at')})"
-    )
-    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:

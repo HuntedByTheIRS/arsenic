@@ -2065,6 +2065,218 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"My self-play contributions", account_page.data)
         self.assertIn(b"contributor", account_page.data)
 
+    def test_selfplay_incremental_shards_and_binary_download_helper(self) -> None:
+        import gzip
+        import http.server
+        import subprocess
+        import threading
+
+        from ttest import selfplay as sp
+
+        all_lines = [
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0",
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3 | -12 | 1/2-1/2",
+            "8/p5p1/3k4/2n1r3/3KB3/2P5/P7/4R3 w - - 5 45 | 0 | 0-1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 10 | 1/2-1/2",
+        ]
+        shard_lines = [all_lines[:2], all_lines[2:3], all_lines[3:4]]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work = Path(tmpdir)
+            files: dict[str, bytes] = {}
+            entries: list[dict[str, Any]] = []
+            for batch_id, lines in enumerate(shard_lines, 1):
+                text_rel = f"shards/shard-{batch_id:06d}.txt.gz"
+                binary_rel = f"shards/shard-{batch_id:06d}.data.gz"
+                text_path = work / text_rel
+                binary_path = work / binary_rel
+                sp.write_shard_gzip(text_path, lines)
+                sp.write_bullet_shard_gzip(binary_path, lines)
+                text_blob = text_path.read_bytes()
+                binary_blob = binary_path.read_bytes()
+                files["/" + text_rel] = text_blob
+                files["/" + binary_rel] = binary_blob
+                entries.append({
+                    "id": batch_id,
+                    "positions": len(lines),
+                    "bytes": sum(len((line + "\n").encode()) for line in lines),
+                    "sha256": hashlib.sha256(text_blob).hexdigest(),
+                    "binary_sha256": hashlib.sha256(binary_blob).hexdigest(),
+                    "binary_bytes": len(lines) * 32,
+                    "text_path": "/" + text_rel,
+                    "binary_path": "/" + binary_rel,
+                })
+            all_binary = b"".join(sp.encode_bullet_record(line) for line in all_lines)
+            files["/arsenic-selfplay.data.gz"] = gzip.compress(all_binary, mtime=0)
+            files["/arsenic-selfplay.txt.gz"] = gzip.compress(
+                "".join(line + "\n" for line in all_lines).encode(), mtime=0
+            )
+            base_url = ""
+
+            def make_manifest(count: int) -> dict[str, Any]:
+                selected = entries[:count]
+                text_bytes = sum(item["bytes"] for item in selected)
+                binary_bytes = sum(item["binary_bytes"] for item in selected)
+                return {
+                    "format": "ARSELFPLAY",
+                    "format_version": 1,
+                    "version": count,
+                    "positions": sum(item["positions"] for item in selected),
+                    "bytes": text_bytes,
+                    "shards_count": count,
+                    "batches": count,
+                    "games": count,
+                    "duplicates": 0,
+                    "created_at": 1.0,
+                    "updated_at": 2.0,
+                    "download_url": base_url + "/arsenic-selfplay.txt.gz",
+                    "binary_format": "bullet-chessboard-v1",
+                    "binary_record_bytes": 32,
+                    "binary_download_url": base_url + "/arsenic-selfplay.data.gz",
+                    "binary_bytes": binary_bytes,
+                    "binary_shards_count": count,
+                    "binary_dataset_sha256": hashlib.sha256(
+                        "\n".join(item["binary_sha256"] for item in selected).encode()
+                    ).hexdigest(),
+                    "dataset_sha256": hashlib.sha256(
+                        "\n".join(item["sha256"] for item in selected).encode()
+                    ).hexdigest(),
+                    "shards": [
+                        {
+                            "id": item["id"],
+                            "url": base_url + item["text_path"],
+                            "positions": item["positions"],
+                            "bytes": item["bytes"],
+                            "sha256": item["sha256"],
+                            "binary_url": base_url + item["binary_path"],
+                            "binary_sha256": item["binary_sha256"],
+                            "binary_bytes": item["binary_bytes"],
+                            "contributor": "tester",
+                            "created_at": 2.0,
+                        }
+                        for item in selected
+                    ],
+                }
+
+            current_manifest: dict[str, Any] = {}
+            requests: list[str] = []
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    requests.append(self.path)
+                    if self.path == "/selfplay/manifest.json":
+                        blob = json.dumps(current_manifest).encode()
+                    else:
+                        blob = files.get(self.path)
+                        if blob is None:
+                            self.send_error(404)
+                            return
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(blob)))
+                    self.end_headers()
+                    self.wfile.write(blob)
+
+                def log_message(self, *args: Any) -> None:
+                    pass
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            base_url = f"http://127.0.0.1:{server.server_port}"
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            helper = str(ROOT / "tools" / "nnue" / "arsenic_nnue.py")
+
+            def run_helper(*args: str) -> subprocess.CompletedProcess[str]:
+                result = subprocess.run(
+                    [sys.executable, helper, "dataset", "--server", base_url, *args],
+                    capture_output=True, text=True, timeout=60,
+                )
+                if result.returncode != 0:
+                    self.fail(f"helper failed: {result.stdout}\n{result.stderr}")
+                return result
+
+            try:
+                out_text = work / "public.txt"
+                state_text = work / "public.state.json"
+                saved_manifest = work / "manifest.json"
+                current_manifest = make_manifest(1)
+                result = run_helper(
+                    "--incremental", "--out", str(out_text),
+                    "--state", str(state_text), "--manifest", str(saved_manifest),
+                )
+                self.assertEqual(out_text.read_text().splitlines(), all_lines[:2])
+                state = json.loads(state_text.read_text())
+                self.assertEqual(len(state["shards"]), 1)
+                self.assertEqual(state["version"], 1)
+                self.assertEqual(json.loads(saved_manifest.read_text())["version"], 1)
+                self.assertIn("/shards/shard-000001.txt.gz", requests)
+                self.assertNotIn("/shards/shard-000002.txt.gz", requests)
+
+                current_manifest = make_manifest(2)
+                requests.clear()
+                result = run_helper(
+                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                )
+                self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
+                self.assertIn("appended 1 new shards", result.stdout)
+                self.assertIn("/shards/shard-000002.txt.gz", requests)
+                self.assertNotIn("/shards/shard-000001.txt.gz", requests)
+                self.assertEqual(len(json.loads(state_text.read_text())["shards"]), 2)
+
+                requests.clear()
+                result = run_helper(
+                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                )
+                self.assertIn("already up to date", result.stdout)
+                self.assertFalse(any(path.startswith("/shards/") for path in requests))
+
+                with out_text.open("ab") as handle:
+                    handle.write(b"partial leftover")
+                run_helper(
+                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                )
+                self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
+
+                out_binary = work / "public.data"
+                state_binary = work / "public-binary.state.json"
+                current_manifest = make_manifest(2)
+                requests.clear()
+                run_helper(
+                    "--format", "bullet", "--incremental",
+                    "--out", str(out_binary), "--state", str(state_binary),
+                )
+                expected_two = b"".join(
+                    sp.encode_bullet_record(line) for line in all_lines[:3]
+                )
+                self.assertEqual(out_binary.read_bytes(), expected_two)
+                self.assertIn("/shards/shard-000001.data.gz", requests)
+                self.assertIn("/shards/shard-000002.data.gz", requests)
+                self.assertNotIn("/shards/shard-000001.txt.gz", requests)
+                binary_state = json.loads(state_binary.read_text())
+                self.assertEqual(binary_state["format"], "bullet")
+                self.assertEqual(len(binary_state["shards"]), 2)
+
+                current_manifest = make_manifest(3)
+                requests.clear()
+                result = run_helper(
+                    "--format", "bullet", "--incremental",
+                    "--out", str(out_binary), "--state", str(state_binary),
+                )
+                expected_three = b"".join(
+                    sp.encode_bullet_record(line) for line in all_lines
+                )
+                self.assertEqual(out_binary.read_bytes(), expected_three)
+                self.assertIn("appended 1 new shards", result.stdout)
+                self.assertIn("/shards/shard-000003.data.gz", requests)
+                self.assertNotIn("/shards/shard-000001.data.gz", requests)
+
+                full_binary = work / "full.data"
+                requests.clear()
+                run_helper("--format", "bullet", "--out", str(full_binary))
+                self.assertEqual(full_binary.read_bytes(), expected_three)
+                self.assertIn("/arsenic-selfplay.data.gz", requests)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):
