@@ -1844,6 +1844,7 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"Download worker script", page.data)
         script = self.client.get("/worker/selfplay_worker.py")
         self.assertEqual(script.status_code, 200)
+        self.assertIn("attachment", script.headers.get("Content-Disposition", ""))
         self.assertIn(b"distributed self-play worker", script.data)
         openings = self.client.get("/worker/openings_random.txt")
         self.assertEqual(openings.status_code, 200)
@@ -1990,6 +1991,8 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["binary_bytes"], 3 * 32)
         self.assertEqual(manifest["binary_shards_count"], 2)
         self.assertEqual(len(manifest["binary_dataset_sha256"]), 64)
+        self.assertNotIn("publish_dir", manifest)
+        self.assertEqual(manifest["contributors_total"], 1)
         self.assertEqual(
             manifest["binary_download_url"],
             "https://files.example/arsenic-dataset/arsenic-selfplay.data.gz",
@@ -2022,6 +2025,19 @@ class TTestCase(unittest.TestCase):
         self.assertTrue((published / "shards" / "shard-000001.data.gz").is_file())
         combined_binary_file = published / "arsenic-selfplay.data.gz"
         self.assertTrue(combined_binary_file.is_file())
+        saved_manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(
+            saved_manifest["combined_sha256"],
+            hashlib.sha256(combined_file.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(saved_manifest["combined_size"], combined_file.stat().st_size)
+        self.assertEqual(
+            saved_manifest["binary_combined_sha256"],
+            hashlib.sha256(combined_binary_file.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(
+            saved_manifest["binary_combined_size"], combined_binary_file.stat().st_size
+        )
         combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
         self.assertEqual(combined.status_code, 200)
         self.assertEqual(combined.headers["X-Dataset-Version"], "2")
@@ -2064,6 +2080,155 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(account_page.status_code, 200)
         self.assertIn(b"My self-play contributions", account_page.data)
         self.assertIn(b"contributor", account_page.data)
+
+    def test_selfplay_validation_claims_and_retry_semantics(self) -> None:
+        import base64
+        import gzip
+        import time
+        from unittest import mock
+
+        from ttest import selfplay as sp
+        from ttest.auth import token_hash
+
+        rejected = [
+            "8/8/8/8/8/8/8/PPPPPPPP w - - 0 1 | 0 | 1-0",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 999999999999999999999 | 1-0",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0 | 0.123456",
+            "4k3/8/8/8/8/8/8/4RK2 w - - 0 1 | 0 | 1-0",
+            "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1 | 0 | 1-0",
+            "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 3 | 0 | 1-0",
+            "4k3/8/8/8/8/8/8/4K3 w K - 0 1 | 0 | 1-0",
+            "P7/8/8/8/8/8/8/K6k w - - 0 1 | 0 | 1-0",
+        ]
+        for line in rejected:
+            with self.assertRaises(sp.PositionFormatError, msg=line):
+                sp.parse_position_line(line)
+        legal_check = "4r1k1/8/8/8/8/8/8/4K3 w - - 0 1 | 0 | 1-0"
+        sp.parse_position_line(legal_check)
+        key_a, _ = sp.parse_position_line(
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 | 0 | 1-0"
+        )
+        key_b, _ = sp.parse_position_line(
+            "r3k2r/8/8/8/8/8/8/R3K2R w QKkq - 0 1 | 0 | 1-0"
+        )
+        self.assertEqual(key_a, key_b)
+        with self.assertRaises(sp.PositionFormatError):
+            sp.parse_submission_text(
+                "\n".join([
+                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 0 | 1-0",
+                    "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 0 | 1-0",
+                ]),
+                max_positions=1,
+            )
+
+        user = self.make_user("sp_valid")
+        raw_key = "ttw_sp_valid"
+        self.db.create_worker_token(user["id"], "sp", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        first_line = (
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0"
+        )
+        compressed = base64.b64encode(
+            gzip.compress((first_line + "\n").encode(), mtime=0)
+        ).decode("ascii")
+
+        claim = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        ).get_json()
+        bad_seed = self.client.post(
+            "/api/selfplay/submit",
+            json={
+                "batch_id": claim["batch_id"], "seed": "abc",
+                "games": 1, "data_gzip_b64": compressed,
+            },
+            headers=headers,
+        )
+        self.assertEqual(bad_seed.status_code, 400)
+        row = self.db.selfplay_batch_by_id(claim["batch_id"])
+        assert row is not None
+        self.assertEqual(row["status"], "failed")
+        status = self.client.get("/api/selfplay/worker-status", headers=headers)
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.get_json()["username"], "sp_valid")
+
+        self.config.selfplay_max_positions = 2
+        claim = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        ).get_json()
+        lines = [
+            first_line,
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3 | -12 | 1/2-1/2",
+            "8/p5p1/3k4/2n1r3/3KB3/2P5/P7/4R3 w - - 5 45 | 0 | 0-1",
+        ]
+        too_many = self.client.post(
+            "/api/selfplay/submit",
+            json={
+                "batch_id": claim["batch_id"], "seed": claim["seed"], "games": 1,
+                "data_gzip_b64": base64.b64encode(
+                    gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
+                ).decode("ascii"),
+            },
+            headers=headers,
+        )
+        self.assertEqual(too_many.status_code, 400)
+        self.assertIn("maximum", too_many.get_json()["error"])
+        self.config.selfplay_max_positions = 500000
+
+        claim = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        ).get_json()
+        with mock.patch.object(sp, "write_shard_gzip", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.service.submit_selfplay_batch(
+                    {
+                        "batch_id": claim["batch_id"], "seed": claim["seed"], "games": 1,
+                        "data_gzip_b64": compressed,
+                    },
+                    user, "127.0.0.1",
+                )
+        row = self.db.selfplay_batch_by_id(claim["batch_id"])
+        assert row is not None
+        self.assertEqual(row["status"], "claimed")
+        submitted = self.client.post(
+            "/api/selfplay/submit",
+            json={
+                "batch_id": claim["batch_id"], "seed": claim["seed"], "games": 1,
+                "data_gzip_b64": compressed,
+            },
+            headers=headers,
+        )
+        self.assertEqual(submitted.status_code, 201, submitted.get_data(as_text=True))
+        shard = self.config.selfplay_publish_dir / "shards" / f"shard-{claim['batch_id']:06d}.txt.gz"
+        self.assertTrue(shard.is_file())
+
+        self.config.selfplay_claim_ttl = 60
+        claimed_ids = []
+        for _ in range(4):
+            response = self.client.post(
+                "/api/selfplay/claim", json={"games": 1}, headers=headers
+            )
+            self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+            claimed_ids.append(response.get_json()["batch_id"])
+        quota = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        )
+        self.assertEqual(quota.status_code, 429)
+        with self.db.lock, self.db.conn:
+            self.db.conn.execute(
+                "UPDATE selfplay_batches SET created_at = ? WHERE id = ?",
+                (time.time() - 3600, claimed_ids[0]),
+            )
+        after_expiry = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        )
+        self.assertEqual(after_expiry.status_code, 201)
+        expired = self.db.selfplay_batch_by_id(claimed_ids[0])
+        assert expired is not None
+        self.assertEqual(expired["status"], "expired")
+
+        shard.unlink()
+        with self.assertRaises(OSError):
+            self.service._write_selfplay_publish()
 
     def test_selfplay_incremental_shards_and_binary_download_helper(self) -> None:
         import gzip
@@ -2129,9 +2294,17 @@ class TTestCase(unittest.TestCase):
                     "created_at": 1.0,
                     "updated_at": 2.0,
                     "download_url": base_url + "/arsenic-selfplay.txt.gz",
+                    "combined_size": len(files["/arsenic-selfplay.txt.gz"]),
+                    "combined_sha256": hashlib.sha256(
+                        files["/arsenic-selfplay.txt.gz"]
+                    ).hexdigest(),
                     "binary_format": "bullet-chessboard-v1",
                     "binary_record_bytes": 32,
                     "binary_download_url": base_url + "/arsenic-selfplay.data.gz",
+                    "binary_combined_size": len(files["/arsenic-selfplay.data.gz"]),
+                    "binary_combined_sha256": hashlib.sha256(
+                        files["/arsenic-selfplay.data.gz"]
+                    ).hexdigest(),
                     "binary_bytes": binary_bytes,
                     "binary_shards_count": count,
                     "binary_dataset_sha256": hashlib.sha256(
