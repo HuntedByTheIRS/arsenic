@@ -590,6 +590,50 @@ int main() {
             is_legal_in(*start, bench_stop_moves[1]),
         "bench leaves the uci search loop usable");
 
+  std::istringstream benchstats_script(
+      "benchstats 1\n"
+      "benchstats x\n"
+      "benchstats 0\n"
+      "quit\n");
+  std::ostringstream benchstats_output;
+  run(EngineInfo{"TestEngine", "tester", "1.2.3"}, benchstats_script,
+      benchstats_output);
+  const std::string benchstats_text = benchstats_output.str();
+  check(contains(benchstats_text, "info string benchstats 1/12"),
+        "benchstats prints per-position lines");
+  check(contains(benchstats_text, "info string benchstats 12/12"),
+        "benchstats covers the full position list");
+  check(contains(benchstats_text,
+                 "info string benchstats summary positions 12 depth 1 nodes "),
+        "benchstats prints a summary");
+  check(contains(benchstats_text, " quiescence_nodes ") &&
+            contains(benchstats_text, " tt_probes ") &&
+            contains(benchstats_text, " tt_hits ") &&
+            contains(benchstats_text, " tt_cutoffs ") &&
+            contains(benchstats_text, " cutoffs ") &&
+            contains(benchstats_text, " first_move_cutoffs ") &&
+            contains(benchstats_text, " null_move_attempts ") &&
+            contains(benchstats_text, " null_move_successes ") &&
+            contains(benchstats_text, " reverse_futility_attempts ") &&
+            contains(benchstats_text, " reverse_futility_successes ") &&
+            contains(benchstats_text, " probcut_attempts ") &&
+            contains(benchstats_text, " probcut_successes ") &&
+            contains(benchstats_text, " late_move_pruning_attempts ") &&
+            contains(benchstats_text, " late_move_pruning_successes "),
+        "benchstats output includes all search counters");
+  check(contains(benchstats_text, "info string invalid benchstats depth"),
+        "invalid benchstats depth is reported");
+  std::size_t benchstats_lines = 0;
+  for (std::size_t pos = benchstats_text.find("info string benchstats ");
+       pos != std::string::npos;
+       pos = benchstats_text.find("info string benchstats ", pos + 1)) {
+    ++benchstats_lines;
+  }
+  check(benchstats_lines == 13,
+        "benchstats prints twelve positions and one summary");
+  check(bestmoves(benchstats_text).empty(),
+        "benchstats does not emit bestmove");
+
   std::istringstream whitespace_script(
       "\r\n"
       "   uci   \r\n"
