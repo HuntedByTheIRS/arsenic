@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import gzip
 import os
+import struct
 from pathlib import Path
 
 RESULT_TOKENS = frozenset({"1-0", "0-1", "1/2-1/2", "draw"})
 PIECES = frozenset("pnbrqkPNBRQK")
 MAX_LINE_CHARS = 512
+BULLET_FORMAT = "bullet-chessboard-v1"
+BULLET_RECORD_BYTES = 32
+BULLET_SCORE_CLIP = 10000
 
 
 class PositionFormatError(ValueError):
@@ -106,6 +110,109 @@ def write_shard_gzip(path: Path, lines: list[str]) -> int:
             ) as archive:
                 for line in lines:
                     payload = (line + "\n").encode("utf-8")
+                    raw_bytes += len(payload)
+                    archive.write(payload)
+        os.replace(temporary, path)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return raw_bytes
+
+
+def _bullet_result(result_text: str) -> int:
+    key = result_text.strip().lower()
+    if key == "1-0":
+        probability = 1.0
+    elif key == "0-1":
+        probability = 0.0
+    elif key in ("1/2-1/2", "draw"):
+        probability = 0.5
+    else:
+        try:
+            probability = float(key)
+        except ValueError as error:
+            raise PositionFormatError(f"invalid result '{result_text}'") from error
+        if not 0.0 <= probability <= 1.0:
+            raise PositionFormatError("numeric result must be in [0, 1]")
+    if probability >= 0.75:
+        return 2
+    if probability <= 0.25:
+        return 0
+    return 1
+
+
+def encode_bullet_record(line: str) -> bytes:
+    """Encode one position line as a 32-byte BulletFormat ChessBoard record.
+
+    The record layout matches bulletformat::ChessBoard (occ, 16 nibbles of
+    piece codes, i16 score, u8 result, u8 own king square, u8 opponent king
+    square, 3 reserved bytes) and matches ``bullet_data.py`` followed by
+    ``arsenic-bullet convert`` byte for byte, including score clipping and
+    side-to-move orientation.
+    """
+    text = " ".join(str(line).strip().split())
+    parts = [part.strip() for part in text.split("|")]
+    if len(parts) != 3:
+        raise PositionFormatError("expected FEN | score | result")
+    fen, score_text, result_text = parts
+    fields = _validate_fen(fen)
+    try:
+        score = int(score_text)
+    except ValueError as error:
+        raise PositionFormatError(f"invalid score '{score_text}'") from error
+    score = max(-BULLET_SCORE_CLIP, min(BULLET_SCORE_CLIP, score))
+    result = _bullet_result(result_text)
+    black_to_move = fields[1] == "b"
+    rank_rows = fields[0].split("/")
+    pieces: list[tuple[int, int]] = []
+    own_king = 0
+    opp_king = 0
+    for row_index, row in enumerate(reversed(rank_rows)):
+        col = 0
+        for char in row:
+            if char in "12345678":
+                col += int(char)
+                continue
+            piece_index = "PNBRQKpnbrqk".index(char)
+            code = ((piece_index // 6) << 3) | (piece_index % 6)
+            square = row_index * 8 + col
+            if black_to_move:
+                code ^= 8
+                square ^= 56
+            if code == 5:
+                own_king = square
+            elif code == 13:
+                opp_king = square ^ 56
+            pieces.append((square, code))
+            col += 1
+    if len(pieces) > 32:
+        raise PositionFormatError("position has more than 32 pieces")
+    if black_to_move:
+        score = -score
+        result = 2 - result
+    pieces.sort(key=lambda item: item[0])
+    occ = 0
+    pcs = bytearray(16)
+    for index, (square, code) in enumerate(pieces):
+        occ |= 1 << square
+        pcs[index // 2] |= code << (4 * (index & 1))
+    return struct.pack(
+        "<Q16sh6B", occ, bytes(pcs), score, result, own_king, opp_king, 0, 0, 0
+    )
+
+
+def write_bullet_shard_gzip(path: Path, lines: list[str]) -> int:
+    """Write lines as a deterministic 32-byte BulletFormat gzip shard."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+    raw_bytes = 0
+    try:
+        with temporary.open("wb") as handle:
+            with gzip.GzipFile(
+                filename="", fileobj=handle, mode="wb", mtime=0, compresslevel=6
+            ) as archive:
+                for line in lines:
+                    payload = encode_bullet_record(line)
                     raw_bytes += len(payload)
                     archive.write(payload)
         os.replace(temporary, path)

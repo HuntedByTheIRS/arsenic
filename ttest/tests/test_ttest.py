@@ -1985,6 +1985,15 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["shards_count"], 2)
         self.assertEqual(len(manifest["shards"]), 2)
         self.assertEqual(len(manifest["dataset_sha256"]), 64)
+        self.assertEqual(manifest["binary_format"], "bullet-chessboard-v1")
+        self.assertEqual(manifest["binary_record_bytes"], 32)
+        self.assertEqual(manifest["binary_bytes"], 3 * 32)
+        self.assertEqual(manifest["binary_shards_count"], 2)
+        self.assertEqual(len(manifest["binary_dataset_sha256"]), 64)
+        self.assertEqual(
+            manifest["binary_download_url"],
+            "https://files.example/arsenic-dataset/arsenic-selfplay.data.gz",
+        )
         self.assertEqual(
             manifest["download_url"],
             "https://files.example/arsenic-dataset/arsenic-selfplay.txt.gz",
@@ -1993,6 +2002,12 @@ class TTestCase(unittest.TestCase):
             manifest["shards"][0]["url"],
             "https://files.example/arsenic-dataset/shards/shard-000001.txt.gz",
         )
+        self.assertEqual(
+            manifest["shards"][0]["binary_url"],
+            "https://files.example/arsenic-dataset/shards/shard-000001.data.gz",
+        )
+        self.assertEqual(len(manifest["shards"][0]["binary_sha256"]), 64)
+        self.assertEqual(manifest["shards"][0]["binary_bytes"], 2 * 32)
         published = self.config.selfplay_publish_dir
         saved_manifest = json.loads((published / "manifest.json").read_text())
         self.assertEqual(saved_manifest["positions"], 3)
@@ -2004,6 +2019,9 @@ class TTestCase(unittest.TestCase):
             [lines[0], lines[1], third_line],
         )
         self.assertTrue((published / "shards" / "shard-000001.txt.gz").is_file())
+        self.assertTrue((published / "shards" / "shard-000001.data.gz").is_file())
+        combined_binary_file = published / "arsenic-selfplay.data.gz"
+        self.assertTrue(combined_binary_file.is_file())
         combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
         self.assertEqual(combined.status_code, 200)
         self.assertEqual(combined.headers["X-Dataset-Version"], "2")
@@ -2018,6 +2036,22 @@ class TTestCase(unittest.TestCase):
             gzip.decompress(shard.data).decode().splitlines(), lines
         )
         self.assertEqual(self.client.get("/selfplay/shards/9999.txt.gz").status_code, 404)
+        from ttest import selfplay as selfplay_module
+        expected_binary = b"".join(
+            selfplay_module.encode_bullet_record(line)
+            for line in [lines[0], lines[1], third_line]
+        )
+        combined_binary = self.client.get("/selfplay/arsenic-selfplay.data.gz")
+        self.assertEqual(combined_binary.status_code, 200)
+        self.assertEqual(combined_binary.headers["X-Dataset-Version"], "2")
+        self.assertEqual(gzip.decompress(combined_binary.data), expected_binary)
+        binary_shard = self.client.get(f"/selfplay/shards/{batch_id}.data.gz")
+        self.assertEqual(binary_shard.status_code, 200)
+        self.assertEqual(
+            gzip.decompress(binary_shard.data),
+            b"".join(selfplay_module.encode_bullet_record(line) for line in lines),
+        )
+        self.assertEqual(self.client.get("/selfplay/shards/9999.data.gz").status_code, 404)
 
         admin_page = admin.get("/admin/selfplay")
         self.assertEqual(admin_page.status_code, 200)

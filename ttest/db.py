@@ -78,6 +78,18 @@ class Database:
                 "chunks", "elapsed_ms",
                 "ALTER TABLE chunks ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0",
             )
+            self._ensure_column(
+                "selfplay_batches", "binary_path",
+                "ALTER TABLE selfplay_batches ADD COLUMN binary_path TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "selfplay_batches", "binary_sha256",
+                "ALTER TABLE selfplay_batches ADD COLUMN binary_sha256 TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "selfplay_batches", "binary_bytes",
+                "ALTER TABLE selfplay_batches ADD COLUMN binary_bytes INTEGER NOT NULL DEFAULT 0",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -1519,6 +1531,9 @@ class Database:
         worker_threads: int,
         cpu_model: str,
         now: float,
+        binary_path: str = "",
+        binary_sha256: str = "",
+        binary_bytes: int = 0,
     ) -> dict[str, Any]:
         with self.lock, self.conn:
             for offset in range(0, len(keys), 400):
@@ -1530,13 +1545,16 @@ class Database:
             self.conn.execute(
                 "UPDATE selfplay_batches SET status = 'accepted', games = ?, "
                 "positions = ?, added = ?, duplicates = ?, bytes = ?, "
-                "shard_path = ?, shard_sha256 = ?, duration_ms = ?, "
-                "worker_name = ?, worker_threads = ?, cpu_model = ?, "
-                "error = '', completed_at = ? WHERE id = ?",
+                "shard_path = ?, shard_sha256 = ?, "
+                "binary_path = ?, binary_sha256 = ?, binary_bytes = ?, "
+                "duration_ms = ?, worker_name = ?, worker_threads = ?, "
+                "cpu_model = ?, error = '', completed_at = ? WHERE id = ?",
                 (
                     games, positions, added, duplicates, raw_bytes, shard_path,
-                    shard_sha256, max(0, int(duration_ms)), worker_name[:64],
-                    max(0, int(worker_threads)), cpu_model[:128], now, batch_id,
+                    shard_sha256, binary_path, binary_sha256,
+                    max(0, int(binary_bytes)), max(0, int(duration_ms)),
+                    worker_name[:64], max(0, int(worker_threads)),
+                    cpu_model[:128], now, batch_id,
                 ),
             )
             self.conn.execute(
@@ -1561,6 +1579,20 @@ class Database:
                 "UPDATE selfplay_batches SET status = 'failed', error = ?, "
                 "completed_at = ? WHERE id = ? AND status = 'claimed'",
                 (str(error)[:1000], now, batch_id),
+            )
+
+    def update_selfplay_shard_binary(
+        self,
+        batch_id: int,
+        binary_path: str,
+        binary_sha256: str,
+        binary_bytes: int,
+    ) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE selfplay_batches SET binary_path = ?, binary_sha256 = ?, "
+                "binary_bytes = ? WHERE id = ?",
+                (binary_path, binary_sha256, max(0, int(binary_bytes)), batch_id),
             )
 
     def list_selfplay_batches(
@@ -1601,7 +1633,8 @@ class Database:
         with self.lock:
             rows = self.conn.execute(
                 "SELECT id, username, added AS positions, bytes, shard_path, "
-                "shard_sha256, created_at, completed_at "
+                "shard_sha256, binary_path, binary_sha256, binary_bytes, "
+                "created_at, completed_at "
                 "FROM selfplay_batches WHERE status = 'accepted' "
                 "AND shard_path != '' ORDER BY id ASC"
             ).fetchall()

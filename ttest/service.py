@@ -75,6 +75,7 @@ class TTestService:
         self.auto_targets = config.effective_auto_targets()
         self._selfplay_lock = threading.Lock()
         try:
+            self._backfill_selfplay_binary()
             self._write_selfplay_publish(None)
         except OSError as error:
             self.note(f"selfplay publish init skipped: {error}")
@@ -2248,11 +2249,18 @@ class TTestService:
                 "positions": int(row["positions"]),
                 "bytes": int(row["bytes"]),
                 "sha256": row["shard_sha256"],
+                "binary_url": (
+                    f"{publish_url}/{str(row['binary_path']).lstrip('/')}"
+                    if row.get("binary_path") else ""
+                ),
+                "binary_sha256": row.get("binary_sha256") or "",
+                "binary_bytes": int(row.get("binary_bytes") or 0),
                 "contributor": row["username"],
                 "created_at": row["completed_at"] or row["created_at"],
             }
             for row in shards
         ]
+        binary_entries = [entry for entry in shard_entries if entry["binary_url"]]
         return {
             "format": "ARSELFPLAY",
             "format_version": 1,
@@ -2266,6 +2274,14 @@ class TTestService:
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
             "download_url": f"{publish_url}/arsenic-selfplay.txt.gz",
+            "binary_format": selfplay.BULLET_FORMAT,
+            "binary_record_bytes": selfplay.BULLET_RECORD_BYTES,
+            "binary_download_url": f"{publish_url}/arsenic-selfplay.data.gz",
+            "binary_bytes": sum(entry["binary_bytes"] for entry in binary_entries),
+            "binary_shards_count": len(binary_entries),
+            "binary_dataset_sha256": hashlib.sha256(
+                "\n".join(str(entry["binary_sha256"]) for entry in binary_entries).encode("ascii")
+            ).hexdigest() if binary_entries else "",
             "manifest_url": f"{publish_url}/manifest.json",
             "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
             "openings_url": f"{public_url}/worker/openings_random.txt",
@@ -2435,13 +2451,28 @@ class TTestService:
                 shard_path: Path | None = None
                 raw_bytes = 0
                 shard_sha = ""
+                binary_relative = ""
+                binary_path: Path | None = None
+                binary_bytes = 0
+                binary_sha = ""
                 if new_items:
+                    normalized_lines = [item[1] for item in new_items]
                     shard_relative = f"shards/shard-{batch_id:06d}.txt.gz"
                     shard_path = self.config.selfplay_publish_dir / shard_relative
                     raw_bytes = selfplay.write_shard_gzip(
-                        shard_path, [item[1] for item in new_items]
+                        shard_path, normalized_lines
                     )
                     shard_sha = sha256_file(shard_path)
+                    try:
+                        binary_relative = f"shards/shard-{batch_id:06d}.data.gz"
+                        binary_path = self.config.selfplay_publish_dir / binary_relative
+                        binary_bytes = selfplay.write_bullet_shard_gzip(
+                            binary_path, normalized_lines
+                        )
+                        binary_sha = sha256_file(binary_path)
+                    except Exception:
+                        shard_path.unlink(missing_ok=True)
+                        raise
                 try:
                     state = self.db.accept_selfplay_batch(
                         batch_id=batch_id,
@@ -2452,6 +2483,9 @@ class TTestService:
                         raw_bytes=raw_bytes,
                         shard_path=shard_relative,
                         shard_sha256=shard_sha,
+                        binary_path=binary_relative,
+                        binary_sha256=binary_sha,
+                        binary_bytes=binary_bytes,
                         games=games,
                         duration_ms=duration_ms,
                         worker_name=worker_name or str(batch.get("worker_name") or ""),
@@ -2462,9 +2496,14 @@ class TTestService:
                 except Exception:
                     if shard_path is not None:
                         shard_path.unlink(missing_ok=True)
+                    if binary_path is not None:
+                        binary_path.unlink(missing_ok=True)
                     raise
                 try:
-                    self._write_selfplay_publish(shard_path if new_items else None)
+                    self._write_selfplay_publish(
+                        shard_path if new_items else None,
+                        binary_path if new_items else None,
+                    )
                 except OSError as error:
                     self.note(f"selfplay publish warning: {error}")
             except Exception as error:
@@ -2516,21 +2555,15 @@ class TTestService:
     def selfplay_combined_path(self) -> Path:
         return self.config.selfplay_publish_dir / "arsenic-selfplay.txt.gz"
 
-    def _write_selfplay_publish(self, new_shard_path: Path | None) -> None:
-        root = self.config.selfplay_publish_dir
-        root.mkdir(parents=True, exist_ok=True)
-        manifest = self.selfplay_manifest()
-        manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
-        manifest_tmp.write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-        os.replace(manifest_tmp, root / "manifest.json")
-        paths: list[Path] = []
-        for row in self.db.selfplay_shards():
-            path = root / row["shard_path"]
-            if path.is_file():
-                paths.append(path)
-        combined = self.selfplay_combined_path()
+    def selfplay_binary_combined_path(self) -> Path:
+        return self.config.selfplay_publish_dir / "arsenic-selfplay.data.gz"
+
+    def _write_combined_gzip(
+        self,
+        combined: Path,
+        paths: list[Path],
+        new_path: Path | None,
+    ) -> None:
         total = sum(path.stat().st_size for path in paths)
         if not paths:
             temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
@@ -2540,12 +2573,12 @@ class TTestService:
         if combined.is_file() and combined.stat().st_size == total:
             return
         if (
-            new_shard_path is not None
-            and new_shard_path.is_file()
+            new_path is not None
+            and new_path.is_file()
             and combined.is_file()
-            and combined.stat().st_size == total - new_shard_path.stat().st_size
+            and combined.stat().st_size == total - new_path.stat().st_size
         ):
-            with new_shard_path.open("rb") as source, combined.open("ab") as target:
+            with new_path.open("rb") as source, combined.open("ab") as target:
                 shutil.copyfileobj(source, target)
             return
         temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
@@ -2554,6 +2587,59 @@ class TTestService:
                 with path.open("rb") as source:
                     shutil.copyfileobj(source, target)
         os.replace(temporary, combined)
+
+    def _write_selfplay_publish(
+        self,
+        new_shard_path: Path | None,
+        new_binary_path: Path | None = None,
+    ) -> None:
+        root = self.config.selfplay_publish_dir
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = self.selfplay_manifest()
+        manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
+        manifest_tmp.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        os.replace(manifest_tmp, root / "manifest.json")
+        paths: list[Path] = []
+        binary_paths: list[Path] = []
+        for row in self.db.selfplay_shards():
+            path = root / row["shard_path"]
+            if path.is_file():
+                paths.append(path)
+            binary_path = str(row.get("binary_path") or "")
+            if binary_path:
+                binary_file = root / binary_path
+                if binary_file.is_file():
+                    binary_paths.append(binary_file)
+        self._write_combined_gzip(
+            self.selfplay_combined_path(), paths, new_shard_path
+        )
+        self._write_combined_gzip(
+            self.selfplay_binary_combined_path(), binary_paths, new_binary_path
+        )
+
+    def _backfill_selfplay_binary(self) -> None:
+        """Generate compact binary shards for older text-only shard rows."""
+        root = self.config.selfplay_publish_dir
+        for row in self.db.selfplay_shards():
+            if row.get("binary_path"):
+                continue
+            shard_path = root / row["shard_path"]
+            if not shard_path.is_file():
+                continue
+            binary_relative = f"shards/shard-{int(row['id']):06d}.data.gz"
+            binary_path = root / binary_relative
+            try:
+                with gzip.open(shard_path, "rt", encoding="utf-8") as archive:
+                    lines = [line for line in archive.read().splitlines() if line.strip()]
+                binary_bytes = selfplay.write_bullet_shard_gzip(binary_path, lines)
+                self.db.update_selfplay_shard_binary(
+                    int(row["id"]), binary_relative, sha256_file(binary_path),
+                    binary_bytes,
+                )
+            except Exception as error:
+                self.note(f"selfplay binary backfill skipped for shard {row['id']}: {error}")
 
     def selfplay_shard_paths(self) -> list[Path]:
         paths: list[Path] = []
@@ -2568,4 +2654,26 @@ class TTestService:
         if batch is None or batch["status"] != "accepted" or not batch["shard_path"]:
             return None
         path = self.config.selfplay_publish_dir / batch["shard_path"]
+        return path if path.is_file() else None
+
+    def selfplay_binary_shard_paths(self) -> list[Path]:
+        paths: list[Path] = []
+        for row in self.db.selfplay_shards():
+            binary_path = str(row.get("binary_path") or "")
+            if not binary_path:
+                continue
+            path = self.config.selfplay_publish_dir / binary_path
+            if path.is_file():
+                paths.append(path)
+        return paths
+
+    def selfplay_binary_shard_path(self, batch_id: int) -> Path | None:
+        batch = self.db.selfplay_batch_by_id(batch_id)
+        if (
+            batch is None
+            or batch["status"] != "accepted"
+            or not (batch.get("binary_path") or "")
+        ):
+            return None
+        path = self.config.selfplay_publish_dir / batch["binary_path"]
         return path if path.is_file() else None

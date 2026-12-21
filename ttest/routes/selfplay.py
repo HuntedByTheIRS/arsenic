@@ -93,6 +93,60 @@ def download_shard(batch_id: int):
     )
 
 
+@bp.get("/selfplay/arsenic-selfplay.data.gz")
+def download_binary_dataset():
+    svc = service()
+    paths = svc.selfplay_binary_shard_paths()
+    version = int(svc.db.get_selfplay_state()["version"])
+    combined = svc.selfplay_binary_combined_path()
+    if combined.is_file():
+        response = send_file(
+            combined,
+            mimetype="application/gzip",
+            as_attachment=True,
+            download_name="arsenic-selfplay.data.gz",
+            max_age=0,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Dataset-Version"] = str(version)
+        return response
+    def generate():
+        if not paths:
+            yield gzip.compress(b"", mtime=0)
+            return
+        for path in paths:
+            try:
+                with path.open("rb") as handle:
+                    while True:
+                        block = handle.read(1024 * 1024)
+                        if not block:
+                            break
+                        yield block
+            except OSError:
+                continue
+    response = Response(stream_with_context(generate()), mimetype="application/gzip")
+    response.headers["Content-Disposition"] = (
+        'attachment; filename="arsenic-selfplay.data.gz"'
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Dataset-Version"] = str(version)
+    return response
+
+
+@bp.get("/selfplay/shards/<int:batch_id>.data.gz")
+def download_binary_shard(batch_id: int):
+    path = service().selfplay_binary_shard_path(batch_id)
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/gzip",
+        as_attachment=True,
+        download_name=f"selfplay-shard-{batch_id}.data.gz",
+        max_age=0,
+    )
+
+
 @bp.get("/worker/selfplay_worker.py")
 def download_worker_script():
     source = service().config.selfplay_worker_script
