@@ -132,7 +132,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
 
 On Windows, use `python` in place of `python3` and `~/.venvs/nnue/Scripts/python.exe` in place of `~/.venvs/nnue/bin/python`.
 
-`python3 build.py net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
+`python3 build.py net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Shards download in parallel with 32 threads by default; `--jobs N` or `NET_JOBS=N` changes the count. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
 
 The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and chooses `superbatches` so total training positions stay around 10M to 20M; with the current dataset one epoch is roughly one superbatch. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
 
@@ -203,12 +203,12 @@ Offline NNUE training should use the monolithic public dataset downloaded from a
 python3 build.py net
 ```
 
-The helper verifies each immutable shard's SHA-256 and downloads only shards missing from `build/nnue/public-selfplay.data.state.json`, truncating any unfinished append before retrying. `--format bullet` writes 32-byte BulletFormat records ready for `arsenic-bullet --data`; `NET_FORMAT=text` selects text lines for `bullet_data.py`. The direct helper form is:
+The helper verifies each immutable shard's SHA-256 and downloads only shards missing from `build/nnue/public-selfplay.data.state.json`, fetching shards in parallel and truncating any unfinished download before retrying. `--format bullet` writes 32-byte BulletFormat records ready for `arsenic-bullet --data`; `NET_FORMAT=text` selects text lines for `bullet_data.py`. The direct helper form is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
   --server https://ttest.spectoria.dev \
-  --incremental --format bullet \
+  --incremental --format bullet --jobs 32 \
   --out build/nnue/public-selfplay.data
 ```
 

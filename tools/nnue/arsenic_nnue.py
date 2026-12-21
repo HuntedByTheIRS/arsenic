@@ -934,6 +934,12 @@ def build_dataset_parser() -> argparse.ArgumentParser:
         help="allow downloading a dataset whose manifest has zero positions",
     )
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=32,
+        help="parallel shard download threads for --incremental (default: 32)",
+    )
     return parser
 
 
@@ -1055,77 +1061,48 @@ def _state_matches_prefix(
     return out_path.stat().st_size >= expected_size
 
 
-def _download_shard_file(
-    url: str, temporary: Path, timeout: float
-) -> None:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": DATASET_USER_AGENT}
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response, \
-            temporary.open("wb") as handle:
-        while True:
-            block = response.read(1024 * 1024)
-            if not block:
-                break
-            handle.write(block)
-
-
-def _append_dataset_shard(
+def _fetch_dataset_shard(
     entry: dict[str, Any],
-    target_path: Path,
     fmt: str,
     timeout: float,
     server: str = "",
-) -> tuple[int, int]:
-    temporary = target_path.with_name(
-        f".{target_path.name}.shard.{os.getpid()}.tmp"
-    )
-    fallback_url = ""
+) -> bytes:
+    urls = [entry["url"]]
     if server:
         suffix = "data.gz" if fmt == "bullet" else "txt.gz"
         fallback_url = f"{server}/selfplay/shards/{entry['id']}.{suffix}"
-    try:
-        urls = [entry["url"]]
-        if fallback_url and fallback_url != entry["url"]:
+        if fallback_url != entry["url"]:
             urls.append(fallback_url)
-        last_error: Exception | None = None
-        downloaded = False
-        for url in urls:
-            try:
-                _download_shard_file(url, temporary, timeout)
-                downloaded = True
-                break
-            except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
-                last_error = error
-                temporary.unlink(missing_ok=True)
-        if not downloaded:
-            assert last_error is not None
-            raise last_error
-        if hashlib.sha256(temporary.read_bytes()).hexdigest() != entry["sha256"]:
-            raise ValueError(f"shard {entry['id']} SHA-256 mismatch")
-        written = 0
-        lines = 0
-        with gzip.GzipFile(temporary, mode="rb") as archive, \
-                target_path.open("ab") as target:
-            while True:
-                block = archive.read(1024 * 1024)
-                if not block:
-                    break
-                written += len(block)
-                if fmt == "text":
-                    lines += block.count(b"\n")
-                target.write(block)
-        if written != entry["raw_bytes"]:
+    last_error: Exception | None = None
+    compressed = b""
+    for url in urls:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": DATASET_USER_AGENT}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                compressed = response.read()
+            break
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            last_error = error
+    else:
+        assert last_error is not None
+        raise last_error
+    if hashlib.sha256(compressed).hexdigest() != entry["sha256"]:
+        raise ValueError(f"shard {entry['id']} SHA-256 mismatch")
+    raw = gzip.decompress(compressed)
+    if len(raw) != entry["raw_bytes"]:
+        raise ValueError(
+            f"shard {entry['id']} wrote {len(raw)} raw bytes, expected {entry['raw_bytes']}"
+        )
+    if fmt == "text":
+        lines = raw.count(b"\n")
+        if lines != entry["positions"]:
             raise ValueError(
-                f"shard {entry['id']} wrote {written} raw bytes, expected {entry['raw_bytes']}"
+                f"shard {entry['id']} has {lines} positions, "
+                f"expected {entry['positions']}"
             )
-        if fmt == "text" and lines != entry["positions"]:
-            raise ValueError(
-                f"shard {entry['id']} has {lines} positions, expected {entry['positions']}"
-            )
-        return written, lines
-    finally:
-        temporary.unlink(missing_ok=True)
+    return raw
 
 
 class _HashingReader:
@@ -1256,6 +1233,9 @@ def download_public_dataset(args: argparse.Namespace) -> int:
     server = args.server.rstrip("/")
     out_path: Path = args.out
     fmt = args.format
+    if args.jobs < 1:
+        print("error: --jobs must be a positive integer", file=sys.stderr)
+        return 2
     try:
         manifest = _fetch_dataset_manifest(server, args.timeout)
         version = manifest.get("version", "?")
@@ -1294,42 +1274,113 @@ def download_public_dataset(args: argparse.Namespace) -> int:
             if out_path.stat().st_size > expected_size:
                 with out_path.open("r+b") as handle:
                     handle.truncate(expected_size)
-            expected_total = sum(entry["raw_bytes"] for entry in shards)
+            state["output_bytes"] = expected_size
+            state["output_positions"] = sum(int(old["positions"]) for old in state_shards)
+            offsets: list[int] = []
+            cursor = expected_size
+            for entry in shards[old_count:]:
+                offsets.append(cursor)
+                cursor += entry["raw_bytes"]
+            expected_total = cursor
             if state_shards:
                 print(
                     f"resuming {out_path} at {old_count} shards, "
                     f"{state['output_positions']} positions"
                 )
-            for index in range(old_count, len(shards)):
-                entry = shards[index]
-                before = out_path.stat().st_size
-                try:
-                    written, _ = _append_dataset_shard(
-                        entry, out_path, fmt, args.timeout, server
+            missing = len(shards) - old_count
+            if missing > 0:
+                workers = max(1, min(args.jobs, missing))
+                write_lock = threading.Lock()
+
+                def fetch_and_store(index: int) -> tuple[int, int]:
+                    entry = shards[index]
+                    raw = _fetch_dataset_shard(entry, fmt, args.timeout, server)
+                    offset = offsets[index - old_count]
+                    if hasattr(os, "pwrite"):
+                        view = memoryview(raw)
+                        position = 0
+                        while position < len(view):
+                            position += os.pwrite(
+                                handle.fileno(), view[position:], offset + position
+                            )
+                    else:
+                        with write_lock:
+                            handle.seek(offset)
+                            view = memoryview(raw)
+                            while view:
+                                written_now = handle.write(view)
+                                if not written_now:
+                                    raise OSError("short write while storing shard")
+                                view = view[written_now:]
+                    lines = raw.count(b"\n") if fmt == "text" else 0
+                    return len(raw), lines
+
+                with out_path.open("r+b", buffering=0) as handle:
+                    handle.truncate(expected_total)
+                    executor = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=workers
                     )
-                except Exception:
-                    with out_path.open("r+b") as handle:
-                        handle.truncate(before)
-                    raise
-                if out_path.stat().st_size != before + written:
-                    raise ValueError(f"unexpected output size after shard {entry['id']}")
-                state_shards.append({
-                    "id": entry["id"],
-                    "sha256": entry["sha256"],
-                    "positions": entry["positions"],
-                    "raw_bytes": entry["raw_bytes"],
-                })
-                state["output_bytes"] = before + written
-                state["output_positions"] += entry["positions"]
-                state["version"] = int(manifest.get("version") or 0)
-                state["updated_at"] = manifest.get("updated_at")
-                _write_dataset_state(state_path, state)
-                print(
-                    f"fetched shard {entry['id']} "
-                    f"({state['output_positions']}/{expected_positions} positions, "
-                    f"{state['output_bytes']}/{expected_total} raw bytes)",
-                    flush=True,
-                )
+                    pending: dict[
+                        concurrent.futures.Future[tuple[int, int]], int
+                    ] = {}
+                    completed: dict[int, tuple[int, int]] = {}
+                    next_submit = old_count
+                    next_commit = old_count
+                    last_state = time.monotonic()
+                    try:
+                        while next_commit < len(shards):
+                            while (
+                                next_submit < len(shards)
+                                and len(pending) < workers * 2
+                            ):
+                                future = executor.submit(fetch_and_store, next_submit)
+                                pending[future] = next_submit
+                                next_submit += 1
+                            done, _ = concurrent.futures.wait(
+                                pending,
+                                return_when=concurrent.futures.FIRST_COMPLETED,
+                            )
+                            for future in done:
+                                index = pending.pop(future)
+                                completed[index] = future.result()
+                            while next_commit in completed:
+                                written, _ = completed.pop(next_commit)
+                                entry = shards[next_commit]
+                                if written != entry["raw_bytes"]:
+                                    raise ValueError(
+                                        f"unexpected output size after shard {entry['id']}"
+                                    )
+                                state_shards.append({
+                                    "id": entry["id"],
+                                    "sha256": entry["sha256"],
+                                    "positions": entry["positions"],
+                                    "raw_bytes": entry["raw_bytes"],
+                                })
+                                state["output_bytes"] += written
+                                state["output_positions"] += entry["positions"]
+                                state["version"] = int(manifest.get("version") or 0)
+                                state["updated_at"] = manifest.get("updated_at")
+                                next_commit += 1
+                                print(
+                                    f"fetched shard {entry['id']} "
+                                    f"({state['output_positions']}/{expected_positions} positions, "
+                                    f"{state['output_bytes']}/{expected_total} raw bytes)",
+                                    flush=True,
+                                )
+                                now = time.monotonic()
+                                if now - last_state >= 1.0 and next_commit < len(shards):
+                                    _write_dataset_state(state_path, state)
+                                    last_state = now
+                    except BaseException:
+                        for future in pending:
+                            future.cancel()
+                        executor.shutdown(wait=True, cancel_futures=True)
+                        handle.truncate(state["output_bytes"])
+                        _write_dataset_state(state_path, state)
+                        raise
+                    else:
+                        executor.shutdown(wait=True)
+                        _write_dataset_state(state_path, state)
             if state["output_bytes"] != expected_total:
                 raise ValueError(
                     f"incremental output is {state['output_bytes']} bytes, expected {expected_total}"

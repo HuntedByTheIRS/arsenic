@@ -148,7 +148,7 @@ python3 build.py clean          # remove build/
 
 Flags combine: `python3 build.py --release --native ratsbane`, `python3 build.py --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
 
-`python3 build.py net` downloads the public Trioxide Test self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each shard's SHA-256, appends only new shards on later runs, and needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to fetch the combined archive instead, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
+`python3 build.py net` downloads the public Trioxide Test self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each shard's SHA-256, downloads shards in parallel with 32 threads, appends only new shards on later runs, and needs only Python 3 with the standard library. Set `NET_JOBS` to change the download thread count, `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to fetch the combined archive instead, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
 
 ## Match harness
 

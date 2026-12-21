@@ -177,7 +177,7 @@ Trioxide Test publishes a continuously growing, deduplicated self-play dataset c
 python3 build.py net
 ```
 
-`python3 build.py net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
+`python3 build.py net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_JOBS` for the parallel shard thread count (default 32), or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \

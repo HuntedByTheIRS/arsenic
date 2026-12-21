@@ -55,6 +55,9 @@ def download_positions(root: Path, build_dir: Path) -> int:
         args.append("--incremental")
     if os.environ.get("NET_ALLOW_EMPTY", "0") == "1":
         args.append("--allow-empty")
+    jobs = os.environ.get("NET_JOBS")
+    if jobs:
+        args.extend(["--jobs", jobs])
     out.parent.mkdir(parents=True, exist_ok=True)
     manifest.parent.mkdir(parents=True, exist_ok=True)
     return subprocess.call(args)
