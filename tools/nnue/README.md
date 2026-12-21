@@ -178,7 +178,7 @@ Trioxide Test publishes a continuously growing, deduplicated self-play dataset c
   --manifest build/nnue/public-selfplay.manifest.json
 ```
 
-The command fetches `/selfplay/manifest.json`, streams `/selfplay/arsenic-selfplay.txt.gz`, decompresses all shards, and checks that the line count matches the manifest. Feed the resulting file to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, and 32 positions per game. The dataset updates as contributors upload new batches, so re-download before a fresh training run and record the manifest version and shard hashes with the trained network.
+The command fetches the manifest from Trioxide Test, streams the combined gzip dataset from the manifest's `download_url` on the files server, decompresses all shards, and checks that the line count matches the manifest. Feed the resulting file to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, and 32 positions per game. The dataset updates as contributors upload new batches, so re-download before a fresh training run and record the manifest version and shard hashes with the trained network.
 
 ## Larger runs in the background
 

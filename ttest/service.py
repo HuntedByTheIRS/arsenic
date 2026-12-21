@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gzip
 import hashlib
 import hmac
 import json
@@ -11,6 +12,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -2227,17 +2229,18 @@ class TTestService:
         return owner
 
     def _selfplay_root(self) -> Path:
-        return self.config.data_dir / "selfplay"
+        return self.config.selfplay_publish_dir
 
     def selfplay_manifest(self) -> dict[str, Any]:
         state = self.db.get_selfplay_state()
         shards = self.db.selfplay_shards()
         contributors = self.db.selfplay_contributors(limit=50)
         public_url = self.config.public_url.rstrip("/")
+        publish_url = self.config.selfplay_public_url.rstrip("/")
         shard_entries = [
             {
                 "id": int(row["id"]),
-                "url": f"{public_url}/selfplay/shards/{int(row['id'])}.txt.gz",
+                "url": f"{publish_url}/{str(row['shard_path']).lstrip('/')}",
                 "positions": int(row["positions"]),
                 "bytes": int(row["bytes"]),
                 "sha256": row["shard_sha256"],
@@ -2258,10 +2261,11 @@ class TTestService:
             "duplicates": int(state["duplicates"]),
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
-            "download_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
-            "manifest_url": f"{public_url}/selfplay/manifest.json",
+            "download_url": f"{publish_url}/arsenic-selfplay.txt.gz",
+            "manifest_url": f"{publish_url}/manifest.json",
             "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
             "openings_url": f"{public_url}/worker/openings_random.txt",
+            "publish_dir": str(self.config.selfplay_publish_dir),
             "dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["sha256"]) for entry in shard_entries).encode("ascii")
             ).hexdigest() if shard_entries else "",
@@ -2295,6 +2299,7 @@ class TTestService:
             "max_batch_games": int(self.config.selfplay_max_batch_games),
             "upload_limit": int(self.config.selfplay_upload_limit),
             "dataset_dir": str(self._selfplay_root()),
+            "publish_url": self.config.selfplay_public_url.rstrip("/"),
         }
 
     def claim_selfplay_batch(
@@ -2427,8 +2432,8 @@ class TTestService:
                 raw_bytes = 0
                 shard_sha = ""
                 if new_items:
-                    shard_relative = f"selfplay/shards/shard-{batch_id:06d}.txt.gz"
-                    shard_path = self.config.data_dir / shard_relative
+                    shard_relative = f"shards/shard-{batch_id:06d}.txt.gz"
+                    shard_path = self.config.selfplay_publish_dir / shard_relative
                     raw_bytes = selfplay.write_shard_gzip(
                         shard_path, [item[1] for item in new_items]
                     )
@@ -2454,6 +2459,10 @@ class TTestService:
                     if shard_path is not None:
                         shard_path.unlink(missing_ok=True)
                     raise
+                try:
+                    self._write_selfplay_publish(shard_path if new_items else None)
+                except OSError as error:
+                    self.note(f"selfplay publish warning: {error}")
             except Exception as error:
                 self.db.fail_selfplay_batch(batch_id, str(error), now)
                 if isinstance(error, (ValidationError, selfplay.PositionFormatError)):
@@ -2500,10 +2509,52 @@ class TTestService:
             "duration_ms": int(batch["duration_ms"]),
         }
 
+    def selfplay_combined_path(self) -> Path:
+        return self.config.selfplay_publish_dir / "arsenic-selfplay.txt.gz"
+
+    def _write_selfplay_publish(self, new_shard_path: Path | None) -> None:
+        root = self.config.selfplay_publish_dir
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = self.selfplay_manifest()
+        manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
+        manifest_tmp.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        os.replace(manifest_tmp, root / "manifest.json")
+        paths: list[Path] = []
+        for row in self.db.selfplay_shards():
+            path = root / row["shard_path"]
+            if path.is_file():
+                paths.append(path)
+        combined = self.selfplay_combined_path()
+        total = sum(path.stat().st_size for path in paths)
+        if not paths:
+            temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
+            temporary.write_bytes(gzip.compress(b"", mtime=0))
+            os.replace(temporary, combined)
+            return
+        if combined.is_file() and combined.stat().st_size == total:
+            return
+        if (
+            new_shard_path is not None
+            and new_shard_path.is_file()
+            and combined.is_file()
+            and combined.stat().st_size == total - new_shard_path.stat().st_size
+        ):
+            with new_shard_path.open("rb") as source, combined.open("ab") as target:
+                shutil.copyfileobj(source, target)
+            return
+        temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
+        with temporary.open("wb") as target:
+            for path in paths:
+                with path.open("rb") as source:
+                    shutil.copyfileobj(source, target)
+        os.replace(temporary, combined)
+
     def selfplay_shard_paths(self) -> list[Path]:
         paths: list[Path] = []
         for row in self.db.selfplay_shards():
-            path = self.config.data_dir / row["shard_path"]
+            path = self.config.selfplay_publish_dir / row["shard_path"]
             if path.is_file():
                 paths.append(path)
         return paths
@@ -2512,5 +2563,5 @@ class TTestService:
         batch = self.db.selfplay_batch_by_id(batch_id)
         if batch is None or batch["status"] != "accepted" or not batch["shard_path"]:
             return None
-        path = self.config.data_dir / batch["shard_path"]
+        path = self.config.selfplay_publish_dir / batch["shard_path"]
         return path if path.is_file() else None

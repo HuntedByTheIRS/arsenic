@@ -85,6 +85,8 @@ class Config:
     nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
     nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
     nnue_keep_versions: int = 10
+    selfplay_publish_dir: Path = Path("/mnt/storage/files/arsenic-dataset")
+    selfplay_public_url: str = "https://files.spectoria.dev/arsenic-dataset"
     selfplay_upload_limit: int = 32 * 1024 * 1024
     selfplay_text_limit: int = 256 * 1024 * 1024
     selfplay_batch_games: int = 2000
@@ -204,6 +206,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=int(env.get("TTEST_SELFPLAY_UPLOAD_LIMIT", str(32 * 1024 * 1024))),
     )
     parser.add_argument(
+        "--selfplay-publish-dir",
+        type=Path,
+        default=Path(
+            env.get("TTEST_SELFPLAY_PUBLISH_DIR", "/mnt/storage/files/arsenic-dataset")
+        ),
+    )
+    parser.add_argument(
+        "--selfplay-public-url",
+        default=env.get(
+            "TTEST_SELFPLAY_PUBLIC_URL",
+            "https://files.spectoria.dev/arsenic-dataset",
+        ),
+    )
+    parser.add_argument(
         "--selfplay-text-limit", type=int,
         default=int(env.get("TTEST_SELFPLAY_TEXT_LIMIT", str(256 * 1024 * 1024))),
     )
@@ -295,6 +311,8 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         nnue_publish_dir=args.nnue_publish_dir,
         nnue_public_url=args.nnue_public_url.rstrip("/"),
         nnue_keep_versions=int(env.get("TTEST_NNUE_KEEP_VERSIONS", "10")),
+        selfplay_publish_dir=args.selfplay_publish_dir,
+        selfplay_public_url=args.selfplay_public_url.rstrip("/"),
         selfplay_upload_limit=args.selfplay_upload_limit,
         selfplay_text_limit=args.selfplay_text_limit,
         selfplay_batch_games=args.selfplay_batch_games,

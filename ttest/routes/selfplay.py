@@ -44,6 +44,18 @@ def download_dataset():
     svc = service()
     paths = svc.selfplay_shard_paths()
     version = int(svc.db.get_selfplay_state()["version"])
+    combined = svc.selfplay_combined_path()
+    if combined.is_file():
+        response = send_file(
+            combined,
+            mimetype="application/gzip",
+            as_attachment=True,
+            download_name="arsenic-selfplay.txt.gz",
+            max_age=0,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Dataset-Version"] = str(version)
+        return response
     def generate():
         if not paths:
             yield gzip.compress(b"", mtime=0)

@@ -136,6 +136,8 @@ class TTestCase(unittest.TestCase):
             nnue_upload_limit=1024 * 1024,
             nnue_publish_dir=self.data_dir / "published-nnue",
             nnue_public_url="https://files.example/arsenic-nnue",
+            selfplay_publish_dir=self.data_dir / "published-selfplay",
+            selfplay_public_url="https://files.example/arsenic-dataset",
         )
         self.repo = FakeRepo()
         self.github = FakeGitHub()
@@ -1983,6 +1985,25 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["shards_count"], 2)
         self.assertEqual(len(manifest["shards"]), 2)
         self.assertEqual(len(manifest["dataset_sha256"]), 64)
+        self.assertEqual(
+            manifest["download_url"],
+            "https://files.example/arsenic-dataset/arsenic-selfplay.txt.gz",
+        )
+        self.assertEqual(
+            manifest["shards"][0]["url"],
+            "https://files.example/arsenic-dataset/shards/shard-000001.txt.gz",
+        )
+        published = self.config.selfplay_publish_dir
+        saved_manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(saved_manifest["positions"], 3)
+        self.assertEqual(saved_manifest["version"], 2)
+        combined_file = published / "arsenic-selfplay.txt.gz"
+        self.assertTrue(combined_file.is_file())
+        self.assertEqual(
+            gzip.decompress(combined_file.read_bytes()).decode().splitlines(),
+            [lines[0], lines[1], third_line],
+        )
+        self.assertTrue((published / "shards" / "shard-000001.txt.gz").is_file())
         combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
         self.assertEqual(combined.status_code, 200)
         self.assertEqual(combined.headers["X-Dataset-Version"], "2")

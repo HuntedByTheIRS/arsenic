@@ -82,6 +82,7 @@ Configuration comes from environment variables and CLI flags. The important vari
 - `TTEST_BUILD_IMAGE`: Docker image used for isolated commit builds. The image runs with no network and only the worktree mounted.
 - `TTEST_AUTO_TARGETS`: comma-separated default build targets. The default is the server host target.
 - `TTEST_SECURE_COOKIES`: force Secure cookies on or off. Defaults to on for HTTPS public URLs.
+- `TTEST_SELFPLAY_PUBLISH_DIR`, `TTEST_SELFPLAY_PUBLIC_URL`: fileserver directory and public URL for the distributed self-play dataset (default `/mnt/storage/files/arsenic-dataset` and `https://files.spectoria.dev/arsenic-dataset`).
 - `TTEST_SELFPLAY_UPLOAD_LIMIT`, `TTEST_SELFPLAY_TEXT_LIMIT`, `TTEST_SELFPLAY_BATCH_GAMES`, `TTEST_SELFPLAY_MAX_BATCH_GAMES`: distributed self-play upload limits and batch sizing.
 
 ## Worker setup
@@ -153,7 +154,7 @@ The server serves the official network from the `arsenic-nnue` root (`arsenic.nn
 
 Trioxide Test hosts a continuously growing public position dataset at `/selfplay` and `/selfplay/manifest.json`. Contributors download `selfplay_worker.py` from `/worker/selfplay_worker.py`, run it on their own hardware, and upload the resulting `FEN | score | result` lines. The worker claims a unique deterministic seed through `POST /api/selfplay/claim` using an account worker key, downloads `openings_random.txt` from `/worker/openings_random.txt`, runs `datagen` with the server recipe (handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game), compresses the output, and submits it to `POST /api/selfplay/submit`.
 
-The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in an immutable gzip shard under `data/selfplay/shards/`, and increments the live dataset version. The combined download at `/selfplay/arsenic-selfplay.txt.gz` streams all shards as one gzip file, with `X-Dataset-Version` set to the current version. The manifest lists position counts, byte size, duplicate counts, the recipe, contributor totals, and per-shard `sha256` hashes. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
+The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in an immutable gzip shard under the fileserver publish directory (`/mnt/storage/files/arsenic-dataset` by default, configurable with `TTEST_SELFPLAY_PUBLISH_DIR`), and increments the live dataset version. It writes the current `manifest.json` and combined `arsenic-selfplay.txt.gz` there after every accepted batch, and the fileserver serves them from `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`). Trioxide Test also serves fallback downloads at `/selfplay/arsenic-selfplay.txt.gz` and `/selfplay/manifest.json`; the combined download sets `X-Dataset-Version` to the current version. The manifest lists position counts, byte size, duplicate counts, the recipe, contributor totals, and per-shard `sha256` hashes. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
 
 Offline NNUE training can consume the public dataset directly with the helper:
 
@@ -165,7 +166,7 @@ Offline NNUE training can consume the public dataset directly with the helper:
   build/nnue/public-selfplay.txt build/nnue/public-selfplay.bullet.txt
 ```
 
-The helper downloads `manifest.json` and the combined gzip dataset, writes plain text lines, and checks that the downloaded position count matches the manifest. Configuration variables are `TTEST_SELFPLAY_UPLOAD_LIMIT` (compressed upload bytes, default 32 MiB), `TTEST_SELFPLAY_TEXT_LIMIT` (decompressed bytes, default 256 MiB), `TTEST_SELFPLAY_BATCH_GAMES` (default 2000), and `TTEST_SELFPLAY_MAX_BATCH_GAMES` (default 10000).
+The helper downloads `manifest.json` and the combined gzip dataset, writes plain text lines, and checks that the downloaded position count matches the manifest. Configuration variables are `TTEST_SELFPLAY_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-dataset`), `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`), `TTEST_SELFPLAY_UPLOAD_LIMIT` (compressed upload bytes, default 32 MiB), `TTEST_SELFPLAY_TEXT_LIMIT` (decompressed bytes, default 256 MiB), `TTEST_SELFPLAY_BATCH_GAMES` (default 2000), and `TTEST_SELFPLAY_MAX_BATCH_GAMES` (default 10000).
 
 ## Test statistics and testing tools
 
@@ -219,7 +220,7 @@ The suite covers registration and admin approval, login and logout, CSRF checks,
 
 ## Deployment
 
-The thinkpad server runs the package from `/opt/ttest/app` with a virtualenv at `/opt/ttest/venv` and data in `/opt/ttest/data`. The systemd unit is `ttest.service`. The public hostname is `https://ttest.spectoria.dev`, routed through Cloudflare Tunnel and Caddy to `100.96.107.18:8180`.
+The thinkpad server runs the package from `/opt/ttest/app` with a virtualenv at `/opt/ttest/venv` and data in `/opt/ttest/data`. The systemd unit is `ttest.service`. The public hostname is `https://ttest.spectoria.dev`, routed through Cloudflare Tunnel and Caddy to `100.96.107.18:8180`. The self-play dataset lives on the fileserver at `/mnt/storage/files/arsenic-dataset` (shards under `shards/`, plus `manifest.json` and `arsenic-selfplay.txt.gz`), served at `https://files.spectoria.dev/arsenic-dataset`; set `TTEST_SELFPLAY_PUBLISH_DIR` and `TTEST_SELFPLAY_PUBLIC_URL` if the mount or URL changes.
 
 Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`, and copy `tools/openings_random.txt` to `/opt/ttest/app/tools/openings_random.txt` so `/worker/openings_random.txt` serves the self-play openings. The public helper downloads resolve `tools/nnue/arsenic_nnue.py` and `tools/nnue/requirements.txt` relative to the `ttest` package parent, so missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. The NNUE page shows the Bullet training workflow; contributors build the Rust trainer from the checkout.
 
