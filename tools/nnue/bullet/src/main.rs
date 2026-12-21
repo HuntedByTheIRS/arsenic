@@ -24,7 +24,7 @@ const INPUTS: usize = 768;
 const BUCKETS: usize = 8;
 const QA: i16 = 255;
 const QB: i16 = 64;
-const MAX_HIDDEN: usize = 1536;
+const MAX_HIDDEN: usize = 1024;
 
 #[derive(Clone, Debug)]
 enum WdlSchedule {
@@ -58,8 +58,8 @@ struct Config {
     batches_per_superbatch: usize,
     lr: f32,
     final_lr: f32,
-    // None means the default scored-game taper from 0.3 to 0.75. Passing
-    // --wdl alone keeps a constant blend for static score labels.
+    // Passing --wdl alone keeps a constant blend; --wdl with --wdl-end
+    // gives a linear taper for datasets with real game outcomes.
     wdl: Option<f32>,
     wdl_end: Option<f32>,
     threads: usize,
@@ -84,7 +84,7 @@ impl Default for Config {
             wdl_end: None,
             threads: 4,
             batch_queue_size: 64,
-            eval_scale: 400.0,
+            eval_scale: 271.5856,
             save_rate: 10,
         }
     }
@@ -100,17 +100,17 @@ convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .d
 options:
   --out-dir DIR       checkpoint root (default: checkpoints)
   --net-id NAME       run name (default: arsenic-v4)
-  --hidden N          hidden size (default: 512, max: 1536)
+  --hidden N          hidden size (default: 512, max: 1024)
   --superbatches N    training length (default: 100)
   --batch-size N      positions per batch (default: 16384)
   --batches-per-superbatch N  batches per superbatch (default: 1000)
   --lr F              initial learning rate (default: 0.001)
   --final-lr F        final learning rate (default: 0.00001)
-  --wdl F             constant WDL blend, or start when --wdl-end is given
-  --wdl-end F         end WDL blend (default schedule: 0.3 to 0.75)
+  --wdl F             constant WDL blend (default: 0.0)
+  --wdl-end F         optional end for a linear taper; requires --wdl START
   --threads N         loader threads (default: 4)
   --batch-queue N     queued batches (default: 64)
-  --eval-scale F      Bullet eval scale (default: 400)
+  --eval-scale F      Bullet eval scale (default: 271.5856)
   --save-rate N       save every N superbatches (default: 10)
 
 data files are BulletFormat .data files. Convert text data with the convert subcommand."#
@@ -299,10 +299,10 @@ fn main() {
         });
 
     let wdl_schedule = match (cfg.wdl, cfg.wdl_end) {
-        (None, None) => WdlSchedule::Linear(wdl::LinearWDL { start: 0.3, end: 0.75 }),
+        (None, None) => WdlSchedule::Constant(wdl::ConstantWDL { value: 0.0 }),
         (Some(value), None) => WdlSchedule::Constant(wdl::ConstantWDL { value }),
         (Some(start), Some(end)) => WdlSchedule::Linear(wdl::LinearWDL { start, end }),
-        (None, Some(end)) => WdlSchedule::Linear(wdl::LinearWDL { start: 0.3, end }),
+        (None, Some(_)) => panic!("--wdl-end requires --wdl START"),
     };
     let schedule = TrainingSchedule {
         net_id: cfg.net_id.clone(),

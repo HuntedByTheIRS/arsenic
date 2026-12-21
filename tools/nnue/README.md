@@ -48,7 +48,7 @@ rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
 
 `bullet_data.py` converts each line to Bullet text (`FEN | score | result`). For two-column `FEN | probability` or `FEN | result` input, it converts the target to a white-relative centipawn score using the Arsenic WDL scale (`0.00368208`), clamps 0 and 1 targets near 2501 cp, and writes `0.5` in the result column for static score labels. Use `--eval-scale 271.5856` (the reciprocal of the WDL scale) and `--wdl 0.0` for that data. Three-column Bullet text input passes the score through and normalizes decimal result values to `1.0`, `0.5`, or `0.0`.
 
-Scored game data with a real result should keep the trainer defaults: evaluation scale 400 and a linear WDL blend from 0.3 to 0.75 over training. Pass `--wdl F` alone for a constant blend, or `--wdl A --wdl-end B` for a different taper. Keep the eval scale consistent across training, export, and evaluation.
+Two-column labels without search scores write a dummy `0.5` in the result column, so keep the default constant WDL blend of `0.0`. Scored game data with real outcomes can use a taper: pass `--wdl 0.3 --wdl-end 0.75` and `--eval-scale 400`, and use the same eval scale when exporting. Pass `--wdl F` alone for a constant blend. Keep the eval scale consistent across training, export, and evaluation.
 
 ## Training with Bullet
 
@@ -69,14 +69,15 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 1000 \
-  --lr 0.001 --final-lr 0.00001
+  --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
 ```
 
-The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 400, and a linear WDL blend from 0.3 to 0.75. For two-column probability or result labels without search scores, pass `--wdl 0.0 --eval-scale 271.5856` and use the same eval scale when exporting. The hidden layer defaults to 512, which suits datasets of a few million positions. Move to 768 or 1024 once the dataset reaches hundreds of millions of positions, and 1536 for billion-scale runs; the engine and trainer both accept up to 1536. Output buckets stay at eight.
+The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, pass the taper explicitly and keep export on the same scale. The hidden layer defaults to 512, which suits datasets of a few million positions. The engine and trainer accept up to 1024, but benchmark 768 and 1024 in real matches at the target clock before moving up, since evaluation cost grows with hidden width. Output buckets stay at eight.
 
 The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping keeps output weights inside `[-127, 127]`; the exporter warns when trained weights exceed that range because inference then uses the slower wide kernel. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
 
-King-bucket inputs with Finny-table accumulator caches are a future format change. With the current datasets of a few million positions, splitting features into 8 to 16 king buckets would starve each bucket of training data, so the plain 768-input layout stays until the dataset is large enough to justify a new format.
+King-bucket inputs with Finny-table accumulator caches are a future format change. With the current datasets of a few million positions, splitting features into 8 to 16 king buckets would starve each bucket of training data, so the plain 768-input layout stays until the dataset is large enough to justify a new format. The next inference experiment is 16-bit accumulators for networks whose worst-case sums fit, guarded by a load-time overflow check and a 32-bit fallback.
 
 ## Exporting a network
 
@@ -130,7 +131,7 @@ Create an account and a worker key on Trioxide Test. The account must be active;
 
 TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then `uint32` header fields, weight arrays, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 has `format_version`, `inputs` (768), and `hidden`; version 2 adds color-relative features with the same three header fields; version 4 adds `output_buckets` and a Q8 fixed-point `eval_scale` after `hidden`.
 
-Version 4 stores `int16` feature weights in `[768][hidden]` row-major order at scale 255, `int16` feature biases at scale 255, `int16` output weights in `[output_buckets][2 * hidden]` order at scale 64 with the side-to-move half first, and `int32` output biases per bucket at scale `255 * 64`. Hidden sizes from 1 to 1536 are supported. Hidden activations are SCReLU (`clamp(x, 0, 255)` squared, then divided by 255), and output bucket selection uses Bullet's `MaterialCount<8>` mapping over the piece count. The evaluation sums both perspective accumulators in the output layer. When output weights fit in `[-127, 127]`, the AVX2 output kernel uses the Lizard SCReLU multiply form and keeps activations in 16-bit lanes; otherwise it falls back to 32-bit products accumulated in 64-bit. `eval_scale` is stored as Q8 (`eval_scale * 256`).
+Version 4 stores `int16` feature weights in `[768][hidden]` row-major order at scale 255, `int16` feature biases at scale 255, `int16` output weights in `[output_buckets][2 * hidden]` order at scale 64 with the side-to-move half first, and `int32` output biases per bucket at scale `255 * 64`. Hidden sizes from 1 to 1024 are supported. Hidden activations are SCReLU (`clamp(x, 0, 255)` squared, then divided by 255), and output bucket selection uses Bullet's `MaterialCount<8>` mapping over the piece count. The evaluation sums both perspective accumulators in the output layer. When output weights fit in `[-127, 127]`, the AVX2 output kernel uses the Lizard SCReLU multiply form and keeps activations in 16-bit lanes; otherwise it falls back to 32-bit products accumulated in 64-bit. `eval_scale` is stored as Q8 (`eval_scale * 256`).
 
 ## Using the network
 

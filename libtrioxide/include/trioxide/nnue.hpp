@@ -20,7 +20,7 @@ namespace trioxide::nnue {
 // same half of the weight table serves both colors; Black also mirrors ranks.
 // Both layouts flip squares for Black so the same weights serve both colors.
 inline constexpr int kInputs = 64 * 12;
-inline constexpr int kMaxHidden = 1536;
+inline constexpr int kMaxHidden = 1024;
 inline constexpr int kMaxOutputBuckets = 8;
 inline constexpr std::uint32_t kFormatVersionV1 = 1;
 inline constexpr std::uint32_t kFormatVersionV2 = 2;

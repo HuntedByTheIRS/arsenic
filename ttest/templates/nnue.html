@@ -148,8 +148,9 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 2 \
-  --lr 0.001 --final-lr 0.00001</code></div>
-        <p>Self-play filters checks and tactical moves by default, and <code>--write-scores</code> keeps white-relative search scores alongside game results for the default WDL taper from 0.3 to 0.75 at eval scale 400. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
+  --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.3 --wdl-end 0.75 --eval-scale 400</code></div>
+        <p>Self-play filters checks and tactical moves by default, and <code>--write-scores</code> keeps white-relative search scores alongside real game results; use the taper flags shown for that scored data. Two-column static labels keep the trainer defaults. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
       </div>
     </div>
     <div class="step">

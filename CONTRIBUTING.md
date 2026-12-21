@@ -78,7 +78,8 @@ tools/nnue/bullet/target/release/arsenic-bullet convert \
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/selfplay.data --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 100 --batch-size 16384 \
-  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001
+  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
   --hidden 512 --buckets 8 --eval-scale 400

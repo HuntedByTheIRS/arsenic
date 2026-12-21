@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 INPUTS = 768
-MAX_HIDDEN = 1536
+MAX_HIDDEN = 1024
 WEIGHT_SCALE = 1024
 ACTIVATION_SHIFT = 5
 ACTIVATION_LIMIT = 127

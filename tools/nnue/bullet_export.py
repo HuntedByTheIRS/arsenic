@@ -37,8 +37,8 @@ def convert(
     buckets: int,
     eval_scale: float,
 ) -> None:
-    if hidden <= 0 or hidden > 1536:
-        raise SystemExit(f"hidden size {hidden} is outside 1..1536")
+    if hidden <= 0 or hidden > 1024:
+        raise SystemExit(f"hidden size {hidden} is outside 1..1024")
     if buckets <= 0 or buckets > K_MAX_OUTPUT_BUCKETS:
         raise SystemExit(
             f"output buckets {buckets} is outside 1..{K_MAX_OUTPUT_BUCKETS}"

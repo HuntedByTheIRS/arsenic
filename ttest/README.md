@@ -115,7 +115,8 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 2 \
-  --lr 0.001 --final-lr 0.00001
+  --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/my-net-100/quantised.bin \
   build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 400
@@ -123,7 +124,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --net build/nnue/my-net.nnue
 ```
 
-The Python helper handles self-play data, inspection, and submission; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. Self-play filters checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside results for the default WDL taper from 0.3 to 0.75 at eval scale 400. For two-column static labels without search scores, pass `--wdl 0.0 --eval-scale 271.5856` to training and export. Set `batches-per-superbatch` to about the number of positions divided by the batch size, and raise `superbatches` for longer runs.
+The Python helper handles self-play data, inspection, and submission; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. Self-play filters checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside real game results; use `--wdl 0.3 --wdl-end 0.75 --eval-scale 400` for that scored data. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. Set `batches-per-superbatch` to about the number of positions divided by the batch size, and raise `superbatches` for longer runs.
 
 The 20-game example on `/nnue` is a smoke test, not a useful training set. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the self-play options, dataset format, manifest fields, and match command. Validation loss is not comparable across different datasets.
 
