@@ -875,9 +875,9 @@ class Searcher {
     }
   }
 
-  ScoredMove score_move(const position::Position& position,
-                        const move::Move& move, const move::Move& tt_move,
-                        int ply) const noexcept {
+  [[gnu::always_inline]] inline ScoredMove score_move(
+      const position::Position& position, const move::Move& move,
+      const move::Move& tt_move, int ply) const noexcept {
     ScoredMove item = score_move_base(position, move, tt_move, ply);
     if (ply == 0 && root_ordering_bonus_ != 0 &&
         std::find(root_bonus_moves_.begin(), root_bonus_moves_.end(), move) !=
