@@ -90,6 +90,12 @@ void set_option(std::string_view name, int value) noexcept {
     settings.null_adaptive_margin = value;
   } else if (key == "tt lmr weight") {
     settings.tt_lmr_weight = value;
+  } else if (key == "pawn history") {
+    settings.pawn_history_weight = value;
+  } else if (key == "multi extension cap") {
+    settings.multi_extension_cap = value;
+  } else if (key == "multi extension budget") {
+    settings.multi_extension_budget = value;
   }
 }
 

@@ -81,6 +81,21 @@ struct Tuning {
   // a move shifts late quiet reductions by this weight, adding it for exact or
   // lower bounds and subtracting it for upper bounds. Zero disables it.
   int tt_lmr_weight = 0;
+  // Pawn-conditioned quiet move history. Quiet ordering adds stored history for
+  // the current pawn-structure bucket, side, and move scaled by this weight
+  // over 64. The bucket is a 256-entry hash of both pawn bitboards, so the
+  // table stays bounded. Quiet updates use the normal depth-squared bonus and
+  // malus. Zero disables the table.
+  int pawn_history_weight = 0;
+  // Multi-ply extension cap. When both this cap and the budget are positive,
+  // a forcing move can receive up to this many extension plies. The forcing
+  // count sums current check, move check, a single legal move at the node, and
+  // singular transposition move status. Zero disables the experiment.
+  int multi_extension_cap = 0;
+  // Multi-ply extension budget. Total extension plies allowed along one
+  // root-to-leaf path, tracked by a per-ply stack. Zero disables the
+  // experiment.
+  int multi_extension_budget = 0;
 };
 
 // Optional search telemetry. A search fills these counters only when

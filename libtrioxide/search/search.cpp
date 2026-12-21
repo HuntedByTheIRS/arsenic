@@ -46,6 +46,9 @@ constexpr int kCounterMoveScore = 280000;
 constexpr int kRootPreviousScoreBase = 2000000;
 constexpr int kContinuationHistoryLimit = 16384;
 constexpr int kContinuationHistoryDivisor = 16;
+constexpr int kPawnHistoryLimit = 16384;
+constexpr int kPawnHistoryDivisor = 64;
+constexpr std::size_t kPawnHistoryBuckets = 256;
 constexpr int kSoftMinFactorPermille = 600;
 constexpr int kSoftMaxFactorPermille = 1500;
 constexpr int kSoftNearScoreChange = 10;
@@ -439,6 +442,9 @@ class Searcher {
     if (tuning_.continuation_history_weight != 0) {
       continuation_history_.assign(kContinuationHistorySize, 0);
     }
+    if (tuning_.pawn_history_weight != 0) {
+      pawn_history_.assign(kPawnHistoryBuckets * 2 * 64 * 64, 0);
+    }
     skeleton_eval_ = skeleton_eval;
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
       move_buffers_[ply].reserve(kMoveBufferCapacity);
@@ -538,6 +544,8 @@ class Searcher {
     root_best_nodes_ = 0;
     const types::Key key = position.key();
     path_keys_[0] = key;
+    extension_stack_[0] = 0;
+    extension_stack_[1] = 0;
     const tt::Probe entry = tt::probe(key);
     record_tt_probe(entry.found);
     const move::Move tt_move =
@@ -708,6 +716,29 @@ class Searcher {
           static_cast<std::size_t>(current_to);
   }
 
+  // Pawn structure hash: mix the two pawn bitboards into one 64-bit value and
+  // keep the low bits as the bucket. The table is indexed by bucket, side to
+  // move, and from-to squares: ((bucket * 2 + color) * 64 + from) * 64 + to.
+  static std::size_t pawn_history_bucket(
+      const position::Position& position) noexcept {
+    const std::uint64_t white = static_cast<std::uint64_t>(
+        position.pieces(Color::White, PieceType::Pawn));
+    const std::uint64_t black = static_cast<std::uint64_t>(
+        position.pieces(Color::Black, PieceType::Pawn));
+    std::uint64_t hash = mix_correction_key(white);
+    hash ^= mix_correction_key(black + 0x9e3779b97f4a7c15ULL);
+    hash ^= hash >> 32;
+    return static_cast<std::size_t>(hash) & (kPawnHistoryBuckets - 1);
+  }
+
+  static std::size_t pawn_history_index(std::size_t bucket, Color color,
+                                        const move::Move& move) noexcept {
+    return ((bucket * 2 + static_cast<std::size_t>(color_index(color))) * 64 +
+            static_cast<unsigned>(move.from())) *
+               64 +
+           static_cast<unsigned>(move.to());
+  }
+
   int lmr_reduction(Depth depth, int move_number) const noexcept {
     const int clamped_depth = std::clamp(depth, 1, kLmrMaxDepth - 1);
     const int clamped_move = std::clamp(move_number, 1, kLmrMaxMove - 1);
@@ -852,6 +883,11 @@ class Searcher {
                 [static_cast<unsigned>(move.from())]
                 [static_cast<unsigned>(move.to())];
     int total = std::min(history, kHistoryLimit);
+    if (tuning_.pawn_history_weight != 0 && !pawn_history_.empty()) {
+      const int pawn = pawn_history_[pawn_history_index(
+          pawn_history_bucket(position), position.side_to_move(), move)];
+      total += pawn * tuning_.pawn_history_weight / kPawnHistoryDivisor;
+    }
     if (tuning_.continuation_history_weight != 0 &&
         !continuation_history_.empty() && ply > 0 && ply < kMaxPly) {
       const move::Move previous =
@@ -1131,11 +1167,13 @@ class Searcher {
     pv_length_[ply] = 1 + child_len;
   }
 
-  void update_quiet_stats(Color color, const move::Move& move, Depth depth,
+  void update_quiet_stats(const position::Position& position,
+                          const move::Move& move, Depth depth,
                           int ply) noexcept {
     if (ply >= kMaxPly) {
       return;
     }
+    const Color color = position.side_to_move();
     auto& slots = killers_[static_cast<std::size_t>(ply)];
     if (slots[0] != move) {
       slots[1] = slots[0];
@@ -1147,6 +1185,15 @@ class Searcher {
     value += depth * depth;
     if (value > kHistoryLimit) {
       value = kHistoryLimit;
+    }
+    if (tuning_.pawn_history_weight != 0 && !pawn_history_.empty()) {
+      std::int16_t& pawn = pawn_history_[pawn_history_index(
+          pawn_history_bucket(position), color, move)];
+      int updated = static_cast<int>(pawn) + depth * depth;
+      if (updated > kPawnHistoryLimit) {
+        updated = kPawnHistoryLimit;
+      }
+      pawn = static_cast<std::int16_t>(updated);
     }
     if (tuning_.continuation_history_weight != 0 &&
         !continuation_history_.empty() && ply > 0) {
@@ -1180,11 +1227,13 @@ class Searcher {
     }
   }
 
-  void apply_history_malus(Color color, const move::Move& cutoff_move,
-                           Depth depth, int ply) noexcept {
+  void apply_history_malus(const position::Position& position,
+                           const move::Move& cutoff_move, Depth depth,
+                           int ply) noexcept {
     if (ply >= kMaxPly) {
       return;
     }
+    const Color color = position.side_to_move();
     const int delta = depth * depth;
     const int count = quiet_tried_count_[static_cast<std::size_t>(ply)];
     for (int index = 0; index < count; ++index) {
@@ -1198,6 +1247,15 @@ class Searcher {
                            [static_cast<unsigned>(move.from())]
                            [static_cast<unsigned>(move.to())];
       value = std::max(value - delta, -kHistoryLimit);
+      if (tuning_.pawn_history_weight != 0 && !pawn_history_.empty()) {
+        std::int16_t& pawn = pawn_history_[pawn_history_index(
+            pawn_history_bucket(position), color, move)];
+        int updated = static_cast<int>(pawn) - delta;
+        if (updated < -kPawnHistoryLimit) {
+          updated = -kPawnHistoryLimit;
+        }
+        pawn = static_cast<std::int16_t>(updated);
+      }
       if (tuning_.continuation_history_weight != 0 &&
           !continuation_history_.empty() && ply > 0) {
         const move::Move previous =
@@ -1452,6 +1510,8 @@ class Searcher {
 
     const bool in_check =
         attack::is_in_check(position, position.side_to_move());
+    const bool multi_extension_enabled =
+        tuning_.multi_extension_cap > 0 && tuning_.multi_extension_budget > 0;
     const bool correction_enabled =
         tuning_.correction_history_weight != 0;
     const std::size_t correction_bucket_index =
@@ -1621,6 +1681,10 @@ class Searcher {
         }
         move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
         piece_stack_[static_cast<std::size_t>(ply)] = PieceType::None;
+        if (multi_extension_enabled) {
+          extension_stack_[static_cast<std::size_t>(ply + 1)] =
+              extension_stack_[static_cast<std::size_t>(ply)];
+        }
         position::Position null_position = position;
         null_position.set_side_to_move(types::opposite(position.side_to_move()));
         null_position.set_ep_square(Square::None);
@@ -1670,6 +1734,10 @@ class Searcher {
         EvalNodeGuard eval_guard(eval_, next);
         move_stack_[static_cast<std::size_t>(ply)] = move;
         piece_stack_[static_cast<std::size_t>(ply)] = probcut_piece;
+        if (multi_extension_enabled) {
+          extension_stack_[static_cast<std::size_t>(ply + 1)] =
+              extension_stack_[static_cast<std::size_t>(ply)];
+        }
         Score score =
             -quiescence(next, -prob_beta, -prob_beta + 1, ply + 1);
         if (stopped_) {
@@ -1740,6 +1808,10 @@ class Searcher {
           EvalNodeGuard eval_guard(eval_, next);
           move_stack_[static_cast<std::size_t>(ply)] = candidate;
           piece_stack_[static_cast<std::size_t>(ply)] = singular_piece;
+          if (multi_extension_enabled) {
+            extension_stack_[static_cast<std::size_t>(ply + 1)] =
+                extension_stack_[static_cast<std::size_t>(ply)];
+          }
           const Score value =
               -negamax(next, singular_depth - 1, -singular_beta,
                        -singular_beta + 1, ply + 1, true);
@@ -1775,9 +1847,7 @@ class Searcher {
         return 0;
       }
       const bool quiet = !move.is_capture() && !move.is_promotion();
-      const Depth base_child_depth =
-          depth - 1 + extension +
-          ((tt_move_singular && move == tt_move) ? 1 : 0);
+      const bool is_singular_move = tt_move_singular && move == tt_move;
 
       const int lmp_base = tuning_.lmp_base + depth * depth;
       int lmp_limit =
@@ -1815,8 +1885,35 @@ class Searcher {
         ++stats_->futility_attempts;
       }
       bool gives_check = false;
-      if ((futility_candidate || lmp_candidate) && !in_check) {
+      if (multi_extension_enabled) {
         gives_check = attack::is_in_check(next, next.side_to_move());
+      } else if ((futility_candidate || lmp_candidate) && !in_check) {
+        gives_check = attack::is_in_check(next, next.side_to_move());
+      }
+      Depth base_child_depth = 0;
+      if (multi_extension_enabled) {
+        int forcing = in_check ? 1 : 0;
+        if (gives_check) {
+          ++forcing;
+        }
+        if (moves.size() == 1) {
+          ++forcing;
+        }
+        if (is_singular_move) {
+          ++forcing;
+        }
+        int extension_plies = std::min(forcing, tuning_.multi_extension_cap);
+        const int used = extension_stack_[static_cast<std::size_t>(ply)];
+        const int remaining =
+            std::max(0, tuning_.multi_extension_budget - used);
+        extension_plies = std::min(extension_plies, remaining);
+        base_child_depth =
+            depth - 1 + static_cast<Depth>(extension_plies);
+        extension_stack_[static_cast<std::size_t>(ply + 1)] =
+            used + extension_plies;
+      } else {
+        base_child_depth =
+            depth - 1 + extension + (is_singular_move ? 1 : 0);
       }
       if (lmp_candidate && !gives_check) {
         const Score eval_score = ensure_static_eval();
@@ -1925,9 +2022,9 @@ class Searcher {
           }
         }
         if (quiet) {
-          update_quiet_stats(position.side_to_move(), move, depth, ply);
+          update_quiet_stats(position, move, depth, ply);
           if (tuning_.history_malus != 0) {
-            apply_history_malus(position.side_to_move(), move, depth, ply);
+            apply_history_malus(position, move, depth, ply);
           }
         }
         break;
@@ -2009,6 +2106,8 @@ class Searcher {
   LmrTable lmr_table_;
   EvalFunction skeleton_eval_ = nullptr;
   std::vector<std::int16_t> continuation_history_;
+  std::vector<std::int16_t> pawn_history_;
+  std::array<int, static_cast<std::size_t>(kMaxPly)> extension_stack_{};
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
   Stats* stats_ = nullptr;

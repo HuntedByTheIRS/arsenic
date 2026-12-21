@@ -681,6 +681,10 @@ int main() {
     check(defaults.iir_min_depth == 0 && defaults.null_adaptive_margin == 0 &&
               defaults.tt_lmr_weight == 0,
           "experimental reductions default off");
+    check(defaults.pawn_history_weight == 0 &&
+              defaults.multi_extension_cap == 0 &&
+              defaults.multi_extension_budget == 0,
+          "pawn history and multi extensions default off");
 
     clear_tables();
     const Position start = must_parse(trioxide::fen::kStartFen);
@@ -720,6 +724,36 @@ int main() {
               is_legal(start, tt_result.best_move),
           "tt lmr search returns a legal move");
     check(tt_result.nodes > 0, "tt lmr search counts nodes");
+
+    clear_tables();
+    Limits pawn_history{.max_depth = 4};
+    pawn_history.tuning.pawn_history_weight = 64;
+    pawn_history.tuning.history_malus = 1;
+    const auto pawn_result = search(start, pawn_history);
+    check(pawn_result.best_move.is_null() ||
+              is_legal(start, pawn_result.best_move),
+          "pawn history search returns a legal move");
+    check(pawn_result.nodes > 0, "pawn history search counts nodes");
+
+    clear_tables();
+    Limits multi_extension{.max_depth = 4};
+    multi_extension.tuning.multi_extension_cap = 2;
+    multi_extension.tuning.multi_extension_budget = 8;
+    const auto extended_result = search(start, multi_extension);
+    check(extended_result.best_move.is_null() ||
+              is_legal(start, extended_result.best_move),
+          "multi extension search returns a legal move");
+    check(extended_result.nodes > 0, "multi extension search counts nodes");
+
+    clear_tables();
+    Limits triple_extension{.max_depth = 4};
+    triple_extension.tuning.multi_extension_cap = 3;
+    triple_extension.tuning.multi_extension_budget = 12;
+    const auto triple_result = search(start, triple_extension);
+    check(triple_result.best_move.is_null() ||
+              is_legal(start, triple_result.best_move),
+          "triple extension search returns a legal move");
+    check(triple_result.nodes > 0, "triple extension search counts nodes");
   }
 
   if (failures != 0) {
