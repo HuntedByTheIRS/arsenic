@@ -39,6 +39,31 @@ trioxide::nnue::Network make_network(int hidden) {
   return network;
 }
 
+trioxide::nnue::Network make_v5_network(int hidden, int king_buckets,
+                                        int output_buckets) {
+  trioxide::nnue::Network network;
+  network.hidden = hidden;
+  network.format_version =
+      static_cast<int>(trioxide::nnue::kFormatVersionV5);
+  network.output_buckets = output_buckets;
+  network.eval_scale = trioxide::nnue::kDualEvalScaleQ8;
+  network.king_buckets = king_buckets;
+  network.king_bucket_layout =
+      trioxide::nnue::make_uniform_king_bucket_layout(king_buckets);
+  network.feature_weights.assign(
+      static_cast<std::size_t>(trioxide::nnue::kInputs) *
+          static_cast<std::size_t>(king_buckets) *
+          static_cast<std::size_t>(hidden),
+      0);
+  network.feature_bias.assign(static_cast<std::size_t>(hidden), 0);
+  network.output_weights.assign(
+      static_cast<std::size_t>(output_buckets) * 2 *
+          static_cast<std::size_t>(hidden),
+      0);
+  network.output_biases.assign(static_cast<std::size_t>(output_buckets), 0);
+  return network;
+}
+
 void set_feature_weight(trioxide::nnue::Network& network, int feature,
                         int hidden_index, std::int16_t value) {
   network.feature_weights[static_cast<std::size_t>(feature) *
@@ -882,6 +907,211 @@ int main() {
                   evaluate(loaded_incompatible, child),
               "incompatible network child matches full evaluation");
         fallback.pop();
+      }
+    }
+  }
+
+  // Version 5 mirrored king buckets and Finny-table refreshes.
+  {
+    check(mirrored_king_index(Square::A1) == 0, "mirror half a1");
+    check(mirrored_king_index(Square::H1) == 0, "mirror half h1");
+    check(mirrored_king_index(Square::D1) == 3, "mirror half d1");
+    check(mirrored_king_index(Square::E1) == 3, "mirror half e1");
+    check(mirrored_king_index(Square::B2) == 5, "mirror half b2");
+    check(mirrored_king_index(Square::G2) == 5, "mirror half g2");
+    check(mirrored_king_index(Square::None) == -1,
+          "mirror half rejects missing square");
+    const auto layout8 = make_uniform_king_bucket_layout(8);
+    const auto layout16 = make_uniform_king_bucket_layout(16);
+    check(layout8[0] == 0 && layout8[3] == 0 && layout8[4] == 1 &&
+              layout8[31] == 7,
+          "eight uniform king buckets divide ranks");
+    check(layout16[0] == 0 && layout16[1] == 0 && layout16[2] == 1 &&
+              layout16[31] == 15,
+          "sixteen uniform king buckets divide half ranks");
+
+    Network bucket_network = make_v5_network(1, 8, 1);
+    const BucketContext white_e1 =
+        king_bucket_context(bucket_network, Color::White, Square::E1);
+    const BucketContext white_d1 =
+        king_bucket_context(bucket_network, Color::White, Square::D1);
+    const BucketContext black_e8 =
+        king_bucket_context(bucket_network, Color::Black, Square::E8);
+    const BucketContext black_e7 =
+        king_bucket_context(bucket_network, Color::Black, Square::E7);
+    check(white_e1.bucket == 0 && white_e1.flip == 7,
+          "white e1 selects bucket zero and mirrors files");
+    check(white_d1.bucket == 0 && white_d1.flip == 0,
+          "white d1 selects bucket zero without mirror");
+    check(black_e8.bucket == 0 && black_e8.flip == 7,
+          "black e8 mirrors rank and file into bucket zero");
+    check(black_e7.bucket == 1 && black_e7.flip == 7,
+          "black e7 selects the second king bucket");
+
+    // Feature weights are indexed by each perspective's own king bucket and
+    // horizontal mirror side.
+    bucket_network.feature_bias = {0};
+    bucket_network.output_weights = {1024, 0};
+    bucket_network.output_biases = {0};
+    const int base_pawn = feature_index(Piece::WhitePawn, Square::E4,
+                                        Color::White, true);
+    bucket_network.feature_weights[static_cast<std::size_t>(base_pawn ^ 7)] =
+        255;
+    const auto king_e1 = fen::parse_fen("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1");
+    const auto king_d1 = fen::parse_fen("4k3/8/8/8/4P3/8/8/3K4 w - - 0 1");
+    const auto king_e2 = fen::parse_fen("4k3/8/8/8/4P3/8/4K3/8 w - - 0 1");
+    check(king_e1.has_value() && king_d1.has_value() && king_e2.has_value(),
+          "v5 indexing FENs parse");
+    if (king_e1.has_value() && king_d1.has_value() && king_e2.has_value()) {
+      check(evaluate(bucket_network, *king_e1) == 6400,
+            "v5 feature row uses mirrored king context");
+      check(evaluate(bucket_network, *king_d1) == 0,
+            "v5 feature row changes with horizontal mirror");
+      check(evaluate(bucket_network, *king_e2) == 0,
+            "v5 feature row selects the king bucket");
+      bucket_network.feature_weights[
+          static_cast<std::size_t>(kInputs + (base_pawn ^ 7))] = 255;
+      check(evaluate(bucket_network, *king_e2) == 6400,
+            "v5 second king bucket has its own weight copy");
+    }
+
+    Network v5 = make_v5_network(6, 8, 2);
+    for (std::size_t index = 0; index < v5.feature_weights.size(); ++index) {
+      v5.feature_weights[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 89) % 601 -
+                                    300);
+    }
+    for (std::size_t index = 0; index < v5.feature_bias.size(); ++index) {
+      v5.feature_bias[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 31) % 201 -
+                                    100);
+    }
+    for (std::size_t index = 0; index < v5.output_weights.size(); ++index) {
+      v5.output_weights[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 47) % 255 -
+                                    127);
+    }
+    v5.output_biases = {123, -77};
+    check(v5.is_loaded(), "manual v5 network is loaded");
+    const auto v5_bytes = serialize(v5);
+    check(!v5_bytes.empty(), "serialize v5 network");
+    check(v5_bytes.size() ==
+              static_cast<std::size_t>(64) +
+                  v5.feature_weights.size() * 2 + v5.feature_bias.size() * 2 +
+                  v5.output_weights.size() * 2 + v5.output_biases.size() * 4 +
+                  4,
+          "v5 serialized size includes the king bucket header");
+    const auto v5_parsed = deserialize(v5_bytes);
+    check(v5_parsed.has_value() &&
+              v5_parsed->format_version ==
+                  static_cast<int>(kFormatVersionV5) &&
+              v5_parsed->king_buckets == 8 &&
+              v5_parsed->king_bucket_layout == v5.king_bucket_layout &&
+              v5_parsed->feature_weights == v5.feature_weights &&
+              v5_parsed->feature_bias == v5.feature_bias &&
+              v5_parsed->output_weights == v5.output_weights &&
+              v5_parsed->output_biases == v5.output_biases &&
+              v5_parsed->accumulator_fits_int16 &&
+              v5_parsed->output_weights_fit_int8,
+          "v5 network round trips with metadata and fast-path flags");
+
+    {
+      std::vector<std::uint8_t> bad_layout = v5_bytes;
+      for (int index = 0; index < kKingBucketLayoutSize; ++index) {
+        bad_layout[32 + static_cast<std::size_t>(index)] = 0;
+      }
+      check(!deserialize(bad_layout).has_value(),
+            "v5 validation rejects unused king buckets");
+      std::vector<std::uint8_t> bad_count = v5_bytes;
+      bad_count[28] = 0;
+      check(!deserialize(bad_count).has_value(),
+            "v5 validation rejects zero king buckets");
+      std::vector<std::uint8_t> extra = v5_bytes;
+      extra.push_back(0);
+      check(!deserialize(extra).has_value(),
+            "v5 validation rejects trailing bytes");
+      std::vector<std::uint8_t> broken = v5_bytes;
+      broken[72] ^= 0xFFU;
+      check(!deserialize(broken).has_value(),
+            "v5 checksum rejects corrupted weights");
+      std::vector<std::uint8_t> truncated = v5_bytes;
+      truncated.pop_back();
+      check(!deserialize(truncated).has_value(),
+            "v5 validation rejects truncated file");
+    }
+
+    Network layout_sixteen = make_v5_network(3, 16, 4);
+    layout_sixteen.king_bucket_layout =
+        make_uniform_king_bucket_layout(16);
+    layout_sixteen.output_biases = {1, 2, 3, 4};
+    const auto sixteen_parsed = deserialize(serialize(layout_sixteen));
+    check(sixteen_parsed.has_value() &&
+              sixteen_parsed->king_buckets == 16 &&
+              sixteen_parsed->output_buckets == 4 &&
+              sixteen_parsed->king_bucket_layout ==
+                  layout_sixteen.king_bucket_layout,
+          "sixteen king bucket network round trips");
+
+    const std::string_view v5_fens[] = {
+        "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+        "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
+        "8/8/5k2/8/3K4/8/8/8 w - - 0 1",
+        "8/8/5k2/8/3K4/8/8/8 b - - 0 1",
+        "4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1",
+        "4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 b - - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b KQkq - 0 1"};
+    const Network* v5_candidates[2] = {
+        &v5, v5_parsed.has_value() ? &*v5_parsed : nullptr};
+    for (const Network* candidate : v5_candidates) {
+      if (candidate == nullptr) {
+        continue;
+      }
+      for (const std::string_view fen_text : v5_fens) {
+        const auto root = fen::parse_fen(std::string(fen_text));
+        check(root.has_value(), "v5 parity FEN parses");
+        if (!root.has_value()) {
+          continue;
+        }
+        const types::Score root_score = evaluate(*candidate, *root);
+        IncrementalEvaluator path;
+        path.bind(*candidate);
+        path.push_root(*candidate, *root);
+        check(path.evaluate(*candidate, *root) == root_score,
+              "v5 stack root matches full evaluation");
+        IncrementalEvaluator walk;
+        walk.bind(*candidate);
+        check(walk.evaluate(*candidate, *root) == root_score,
+              "v5 warm evaluator matches full evaluation");
+        const auto moves = movegen::generate_legal(*root);
+        int compared = 0;
+        for (const move::Move& move : moves) {
+          position::Position child = *root;
+          child.apply_move(move);
+          const types::Score child_score = evaluate(*candidate, child);
+          path.push_child(*candidate, child);
+          check(path.evaluate(*candidate, child) == child_score,
+                "v5 stack child matches full evaluation");
+          check(walk.evaluate(*candidate, child) == child_score,
+                "v5 warm evaluator matches across king moves");
+          const auto replies = movegen::generate_legal(child);
+          if (!replies.empty()) {
+            position::Position grandchild = child;
+            grandchild.apply_move(replies.front());
+            path.push_child(*candidate, grandchild);
+            check(path.evaluate(*candidate, grandchild) ==
+                      evaluate(*candidate, grandchild),
+                  "v5 stack grandchild matches full evaluation");
+            path.pop();
+          }
+          path.pop();
+          check(path.evaluate(*candidate, *root) == root_score,
+                "v5 stack pop restores parent");
+          ++compared;
+        }
+        check(compared > 0, "v5 parity checked legal moves");
+        check(walk.evaluate(*candidate, *root) == root_score,
+              "v5 warm evaluator returns to root");
       }
     }
   }
