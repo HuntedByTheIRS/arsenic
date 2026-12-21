@@ -28,7 +28,7 @@
     <div class="step-num">2</div>
     <div class="step-body">
       <h2>Download the worker files</h2>
-      <p>Each machine needs Python 3. The worker uses only the standard library.</p>
+      <p>Each machine needs Python 3. The worker uses only the standard library. To contribute NNUE self-play positions instead, see the <a href="{{ url_for('selfplay.page') }}">self-play page</a> and its worker script.</p>
       <div class="code-copy"><code>mkdir -p ~/ttest-worker && cd ~/ttest-worker
 curl -O {{ base_url }}/worker/worker.py
 curl -O {{ base_url }}/worker/match.py</code></div>

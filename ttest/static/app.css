@@ -274,11 +274,15 @@ code { background: var(--surface-3); border: 1px solid var(--line); border-radiu
 }
 .step-body h2 { margin-bottom: 0.35rem; }
 .code-copy {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.7rem;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.7rem;
   background: #080c09; border: 1px solid var(--line); border-radius: var(--radius-sm);
-  padding: 0.65rem 0.75rem; margin: 0.6rem 0; overflow-x: auto;
+  padding: 0.65rem 0.75rem; margin: 0.6rem 0;
 }
-.code-copy code { background: transparent; border: 0; padding: 0; white-space: pre; font-size: 0.82rem; line-height: 1.5; }
+.code-copy code {
+  background: transparent; border: 0; padding: 0; white-space: pre; font-size: 0.82rem; line-height: 1.5;
+  flex: 1 1 16rem; min-width: 0; overflow-x: auto;
+}
+.code-copy .btn { flex: 0 0 auto; }
 .token-panel .code-copy code { color: var(--accent); font-weight: 600; }
 
 .form-panel { max-width: 980px; }

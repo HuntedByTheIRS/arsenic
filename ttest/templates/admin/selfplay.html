@@ -53,7 +53,9 @@
   <dl class="config-list" style="margin-top: 0.9rem">
     <dt>Download URL</dt><dd><a href="{{ manifest.download_url }}" target="_blank" rel="noopener">{{ manifest.download_url }}</a></dd>
     <dt>Public URL</dt><dd><a href="{{ view.publish_url }}" target="_blank" rel="noopener">{{ view.publish_url }}</a></dd>
-    <dt>Shard hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
+    <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
+    <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
+    <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
     <dt>Recipe</dt><dd>depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game, {{ manifest.recipe.eval }} eval</dd>
     <dt>Upload limit</dt><dd>{{ view.upload_limit }} compressed bytes</dd>
   </dl>
@@ -108,6 +110,12 @@
             {{ status_badge(batch.status) }}
             {% if batch.error %}<div class="muted tiny">{{ batch.error }}</div>{% endif %}
             {% if batch.shard_sha256 %}<div class="muted tiny mono" title="{{ batch.shard_sha256 }}">shard {{ batch.shard_sha256[:12] }}</div>{% endif %}
+            {% if batch.status in ('failed', 'expired') %}
+            <form method="post" action="{{ url_for('admin.selfplay_requeue', batch_id=batch.id) }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm">Requeue</button>
+            </form>
+            {% endif %}
           </td>
           <td>{{ batch.worker_name or '-' }}{% if batch.worker_threads %} · {{ batch.worker_threads }}t{% endif %}</td>
           <td>{{ (batch.completed_at or batch.created_at)|dt }}</td>

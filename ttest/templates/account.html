@@ -28,10 +28,13 @@
     <code id="worker-token">{{ new_token }}</code>
     <button type="button" class="btn btn-sm" data-copy-target="worker-token">Copy</button>
   </div>
-  <p class="muted small">Run a worker on this machine with:</p>
+  <p class="muted small">Export the key so it stays out of shell history and process arguments, then run either worker:</p>
   <div class="code-copy">
-    <code>python3 worker.py --server {{ config.public_url }} --key {{ new_token }} --name my-machine</code>
+    <code id="worker-key-env">export TTEST_WORKER_KEY={{ new_token }}</code>
+    <button type="button" class="btn btn-sm" data-copy-target="worker-key-env">Copy</button>
   </div>
+  <p class="muted small">Test worker: <code>python3 worker.py --server {{ config.public_url }} --name my-machine</code></p>
+  <p class="muted small">Self-play worker: <code>python3 selfplay_worker.py --server {{ config.public_url }} --background</code> (download the script and see setup on the <a href="{{ url_for('selfplay.page') }}">self-play page</a>)</p>
 </section>
 {% endif %}
 
@@ -58,7 +61,7 @@
             <td>{% if token.revoked_at %}{{ status_badge('revoked') }}{% else %}{{ status_badge('active') }}{% endif %}</td>
             <td class="actions-cell">
               {% if not token.revoked_at %}
-              <form method="post" action="{{ url_for('account.revoke_key', key_id=token.id) }}" class="inline-form" data-confirm="Revoke this worker key? New workers will no longer be able to register with it.">
+              <form method="post" action="{{ url_for('account.revoke_key', key_id=token.id) }}" class="inline-form" data-confirm="Revoke this key? Workers and self-play uploads using it will stop authenticating.">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
               </form>

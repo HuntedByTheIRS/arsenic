@@ -30,12 +30,15 @@
 {% if not view.openings_available %}
 <div class="alert alert-error">The server is missing the <code>openings_random.txt</code> download.</div>
 {% endif %}
+{% if manifest.positions == 0 %}
+<div class="alert alert-error">The dataset has no positions yet. Run the worker below to contribute the first batch; training tools refuse an empty dataset unless explicitly allowed.</div>
+{% endif %}
 
 <section class="stat-grid">
   <div class="stat-card">
     <div class="stat-label">Dataset version</div>
     <div class="stat-value">{{ manifest.version }}</div>
-    <div class="stat-note">updated {{ manifest.updated_at|age }}</div>
+    <div class="stat-note">{% if manifest.updated_at %}updated {{ manifest.updated_at|age }}{% else %}not yet populated{% endif %}</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Unique positions</div>
@@ -49,7 +52,7 @@
   </div>
   <div class="stat-card">
     <div class="stat-label">Contributors</div>
-    <div class="stat-value">{{ manifest.contributors|length }}</div>
+    <div class="stat-value">{{ manifest.contributors_total if manifest.contributors_total is defined else manifest.contributors|length }}</div>
     <div class="stat-note">{{ "{:,}".format(manifest.duplicates) }} duplicates skipped</div>
   </div>
 </section>
@@ -76,7 +79,9 @@
     <dl class="config-list" style="margin-top: 0.9rem">
       <dt>Format</dt><dd><code>FEN | score | result</code> gzip text or 32-byte BulletFormat records, gzip binary</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game</dd>
-      <dt>Dataset hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
+      <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
+      <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
+      <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
       <dt>Openings</dt><dd><a href="{{ manifest.openings_url }}">openings_random.txt</a></dd>
     </dl>
   </section>
@@ -86,14 +91,15 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Use the public dataset directly as Bullet training input. The helper verifies the manifest and each immutable shard, then downloads only shards missing from the local state file. Pass <code>--format bullet</code> for compact 32-byte records ready for <code>arsenic-bullet --data</code>, or omit it for plain text lines for <code>bullet_data.py</code>.</p>
-    <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+    <p>Use the public dataset directly as Bullet training input. The helper verifies the manifest and each immutable shard, checks the combined archive hash, and downloads only shards missing from the local state file. Pass <code>--format bullet</code> for compact 32-byte records ready for <code>arsenic-bullet --data</code>, or omit it for plain text lines for <code>bullet_data.py</code>.</p>
+    <p class="muted small">Requires an Arsenic checkout, <code>./build.sh --release --native datagen</code>, the Python packages from <code>tools/nnue/requirements.txt</code> in <code>~/.venvs/nnue</code>, and the Rust trainer built with <code>cargo build --release</code> in <code>tools/nnue/bullet</code>.</p>
+    <div class="code-copy"><code id="cmd-train">~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
   --server {{ config.public_url }} \
   --incremental --format bullet \
   --out build/nnue/public-selfplay.data
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/public-selfplay.data</code></div>
-    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun the incremental helper before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow.</p>
+  --data build/nnue/public-selfplay.data</code><button type="button" class="btn btn-sm" data-copy-target="cmd-train">Copy</button></div>
+    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun the incremental helper before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
   </section>
 </div>
 
@@ -106,24 +112,26 @@ tools/nnue/bullet/target/release/arsenic-bullet \
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h2>Get a worker key</h2>
-        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. The worker script only needs Python 3 and an Arsenic checkout; it builds <code>build/datagen/datagen</code> automatically on first run if needed.</p>
+        <h2>Get a worker key and checkout</h2>
+        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. Clone the Arsenic checkout and run the worker from it, or pass <code>--repo PATH</code>. The worker needs Python 3, git, bash, Ninja, a C++23 compiler, and network access on the first run; it builds <code>build/datagen/datagen</code> automatically. Windows contributors should use WSL2 or MSYS2 and pass <code>--datagen PATH</code> to a prebuilt <code>datagen.exe</code>.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-body">
         <h2>Turn it on and leave it running</h2>
-        <div class="code-copy"><code>curl -fsSL {{ config.public_url }}/worker/selfplay_worker.py -o selfplay_worker.py
+        <div class="code-copy"><code id="cmd-worker-start">git clone https://github.com/HuntedByTheIRS/arsenic.git
+cd arsenic
+curl -fsSL {{ config.public_url }}/worker/selfplay_worker.py -o selfplay_worker.py
+export TTEST_WORKER_KEY='YOUR_WORKER_KEY'
 python3 selfplay_worker.py \
   --server {{ config.public_url }} \
-  --key YOUR_WORKER_KEY \
-  --background</code></div>
-        <p>The script detaches into the background, logs to <code>~/.ttest-selfplay/selfplay.log</code>, retries server and datagen failures, and resumes an unfinished batch across restarts. It uses half the CPU cores at low priority by default so the machine stays responsive; pass <code>--workers N</code> to change that. Each batch claims a unique deterministic seed (default {{ view.batch_games }} games, server maximum {{ view.max_batch_games }}), downloads the openings file if needed, runs datagen with the server recipe, compresses the positions, and submits them until stopped.</p>
-        <div class="code-copy"><code>tail -f ~/.ttest-selfplay/selfplay.log
+  --background</code><button type="button" class="btn btn-sm" data-copy-target="cmd-worker-start">Copy</button></div>
+        <p>Keeping the key in <code>TTEST_WORKER_KEY</code> avoids leaving it in shell history or process arguments. The script validates the server and key before detaching, logs to <code>~/.ttest-selfplay/selfplay.log</code>, retries server and datagen failures, and resumes an unfinished batch across restarts. It uses half the CPU cores at low priority by default so the machine stays responsive; pass <code>--workers N</code> to change that. Each batch claims a unique deterministic seed (default {{ view.batch_games }} games, server maximum {{ view.max_batch_games }}), downloads the canonical openings file, runs datagen with the server recipe, compresses the positions, and submits them until stopped.</p>
+        <div class="code-copy"><code id="cmd-worker-control">tail -f ~/.ttest-selfplay/selfplay.log
 python3 selfplay_worker.py --status
-python3 selfplay_worker.py --stop</code></div>
-        <p>Use <code>--games-per-batch N</code> for smaller or larger uploads and <code>--batches N</code> or <code>--minutes N</code> for a bounded run.</p>
+python3 selfplay_worker.py --stop</code><button type="button" class="btn btn-sm" data-copy-target="cmd-worker-control">Copy</button></div>
+        <p>Use <code>--games-per-batch N</code> for smaller or larger uploads and <code>--batches N</code> or <code>--minutes N</code> for a bounded run. Background mode survives closing the terminal but not reboot; for reboot persistence install a systemd user service, launchd plist, or Windows scheduled task (examples are in <code>ttest/README.md</code>).</p>
       </div>
     </div>
     <div class="step">
@@ -139,7 +147,7 @@ python3 selfplay_worker.py --stop</code></div>
 <section class="panel">
   <div class="panel-head">
     <h2>Contributors</h2>
-    <span class="muted small">{{ manifest.contributors|length }} contributors</span>
+    <span class="muted small">{{ manifest.contributors_total if manifest.contributors_total is defined else manifest.contributors|length }} contributors{% if manifest.contributors|length < (manifest.contributors_total if manifest.contributors_total is defined else manifest.contributors|length) %}, top {{ manifest.contributors|length }} shown{% endif %}</span>
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -174,7 +182,7 @@ python3 selfplay_worker.py --stop</code></div>
       <tbody>
         {% for batch in view.batches[:25] %}
         <tr>
-          <td class="mono">#{{ batch.id }}</td>
+          <td class="mono">{% if batch.added %}<a href="{{ url_for('selfplay.download_shard', batch_id=batch.id) }}">#{{ batch.id }}</a> / <a href="{{ url_for('selfplay.download_binary_shard', batch_id=batch.id) }}">data</a>{% else %}#{{ batch.id }}{% endif %}</td>
           <td>{{ batch.username }}</td>
           <td class="mono">{{ batch.seed }}</td>
           <td>{{ batch.games }}</td>
