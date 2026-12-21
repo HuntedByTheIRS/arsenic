@@ -6,7 +6,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Added
 
-- `tools/nnue/train_big.sh` runs resumable chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection, defaulting to 160,000 games and a 1024-hidden four-epoch v4 network (`df90fb8`).
+- `tools/nnue/train_big.sh` runs resumable chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection, defaulting to 160,000 games and a 1024-hidden four-epoch v4 network, with progress mirrored into `logs/train.log` from startup (`df90fb8`, `6085461`).
 - Native NNUE datagen deep label search options `--label-depth`, `--label-nodes`, and `--label-interval` re-search sampled positions for labels while play keeps its cheaper budget, and `--net FILE` loads a TROXNNUE network for `--eval nnue`, with tests (`5a12d1d`).
 - `arsenic-bullet shuffle` reorders BulletFormat records in memory with a fixed seed, and `--lr-schedule step --lr-gamma --lr-step` adds a step learning-rate schedule that prints its drops and refuses schedules whose last drop cannot apply (`214dff4`).
 - `tools/nnue/validate.py` runs quantization-exact v4 and v5 inference and reports sigmoid loss, clipped loss, centipawn error, and correlation on white-relative text data (`3352c03`).
