@@ -14,6 +14,7 @@
     {"name": "Null Reduction", "min": 0, "current": 2, "max": 5, "step": 1},
     {"name": "Aspiration Delta", "min": 10, "current": 50, "max": 500, "step": 10},
     {"name": "Continuation History", "min": 0, "current": 0, "max": 128, "step": 16},
+    {"name": "Correction History", "min": 0, "current": 0, "max": 128, "step": 16},
     {"name": "Eval Gap Gate", "min": 0, "current": 0, "max": 800, "step": 40},
     {"name": "Defensive Pruning", "min": 300, "current": 1000, "max": 1500, "step": 100}
   ],

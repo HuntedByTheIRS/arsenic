@@ -47,7 +47,7 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 
 Setting an option stops any active search before updating the parameters. Invalid values are ignored.
 
-The search policy options mirror the `search::Tuning` fields in libtrioxide. Their defaults reproduce the shared search behavior, so an experiment can vary one knob without rebuilding.
+The search policy options mirror the `search::Tuning` fields in libtrioxide. Their defaults reproduce the shared search behavior, so an experiment can vary one knob without rebuilding. `Correction History` adds a per-side structural correction to static evaluation and quiescence stand pat. Its table is keyed by pawn and piece placement and updated from search score minus raw static evaluation; zero disables the correction.
 
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |
@@ -72,6 +72,7 @@ The search policy options mirror the `search::Tuning` fields in libtrioxide. The
 | `Aspiration Delta`         | 50      | 10-500  | Initial aspiration window size                |
 | `Root Ordering`            | 0       | 0-1     | Order root moves by previous iteration scores |
 | `Continuation History`     | 0       | 0-128   | Continuation history weight for quiet moves   |
+| `Correction History`       | 0       | 0-128   | Structural eval correction weight; 64 full    |
 | `See Prune Depth`          | 0       | 0-10    | Maximum depth for SEE capture pruning         |
 | `See Prune Margin`         | 0       | 0-500   | SEE pruning margin per depth                  |
 | `History Malus`            | 0       | 0-1     | Penalize quiets that failed to cause a cutoff |

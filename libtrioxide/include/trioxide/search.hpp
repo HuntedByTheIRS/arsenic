@@ -65,6 +65,10 @@ struct Tuning {
   int eval_gap_lmr_delta = 1;
   int eval_gap_prune = 1;
   int eval_gap_extra_reduction = 0;
+  // Structural correction history weight. Zero disables correction; 64 applies
+  // the stored correction at full strength. Updates resize the stored
+  // correction toward search score minus raw static evaluation.
+  int correction_history_weight = 0;
 };
 
 struct Limits {

@@ -64,6 +64,8 @@ void set_option(std::string_view name, int value) noexcept {
     settings.root_previous_ordering = value != 0 ? 1 : 0;
   } else if (key == "continuation history") {
     settings.continuation_history_weight = value;
+  } else if (key == "correction history") {
+    settings.correction_history_weight = value;
   } else if (key == "see prune depth") {
     settings.see_prune_depth = value;
   } else if (key == "see prune margin") {

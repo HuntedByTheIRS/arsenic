@@ -29,6 +29,8 @@ int main() {
         "root ordering starts off");
   check(limits.tuning.continuation_history_weight == 0,
         "continuation history starts off");
+  check(limits.tuning.correction_history_weight == 0,
+        "correction history starts off");
   check(limits.tuning.see_prune_depth == 0, "see pruning starts off");
   check(limits.tuning.history_malus == 0, "history malus starts off");
   check(limits.tuning.defensive_prune_permille == 1000,
@@ -39,6 +41,7 @@ int main() {
   set_option("RFP Margin", 80);
   set_option("Root Ordering", 1);
   set_option("Continuation History", 32);
+  set_option("Correction History", 48);
   set_option("See Prune Depth", 3);
   set_option("See Prune Margin", 120);
   set_option("History Malus", 1);
@@ -56,6 +59,8 @@ int main() {
         "root ordering option reaches limits");
   check(limits.tuning.continuation_history_weight == 32,
         "continuation history option reaches limits");
+  check(limits.tuning.correction_history_weight == 48,
+        "correction history option reaches limits");
   check(limits.tuning.see_prune_depth == 3, "see depth option reaches limits");
   check(limits.tuning.see_prune_margin == 120,
         "see margin option reaches limits");

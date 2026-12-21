@@ -618,6 +618,21 @@ int main() {
           "multithreaded history repetition scores as a draw");
   }
 
+  {
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    Limits limits{.max_depth = 3};
+    limits.tuning.correction_history_weight = 64;
+    const auto result = search(start, limits);
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "correction history search returns a legal move");
+    check(result.nodes > 0, "correction history search counts nodes");
+    limits.tuning.correction_history_weight = 128;
+    const auto stronger = search(start, limits);
+    check(stronger.best_move.is_null() || is_legal(start, stronger.best_move),
+          "stronger correction history search returns a legal move");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

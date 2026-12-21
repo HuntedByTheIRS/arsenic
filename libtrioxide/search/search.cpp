@@ -1220,6 +1220,60 @@ class Searcher {
     return score;
   }
 
+  static constexpr std::size_t kCorrectionBuckets = 8192;
+  static constexpr Score kCorrectionLimit = 256;
+
+  static std::uint64_t mix_correction_key(std::uint64_t value) noexcept {
+    value += 0x9e3779b97f4a7c15ULL;
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31);
+  }
+
+  std::size_t correction_bucket(const position::Position& position) const
+      noexcept {
+    std::uint64_t hash = 0x243f6a8885a308d3ULL;
+    const auto add = [&hash](std::uint64_t value) noexcept {
+      hash ^= mix_correction_key(
+          value + 0x9e3779b97f4a7c15ULL + (hash << 6) + (hash >> 2));
+    };
+    for (const Color color : {Color::White, Color::Black}) {
+      add(position.pieces(color, PieceType::Pawn));
+      for (const PieceType type :
+           {PieceType::Knight, PieceType::Bishop, PieceType::Rook,
+            PieceType::Queen, PieceType::King}) {
+        add(position.pieces(color, type));
+      }
+    }
+    return static_cast<std::size_t>(hash) & (kCorrectionBuckets - 1);
+  }
+
+  Score correction_value(const position::Position& position,
+                         std::size_t bucket) const noexcept {
+    const int weight = tuning_.correction_history_weight;
+    if (weight == 0) {
+      return 0;
+    }
+    const Score stored =
+        correction_history_[color_index(position.side_to_move())][bucket];
+    return stored * weight / 64;
+  }
+
+  void update_correction(const position::Position& position, std::size_t bucket,
+                         Score delta, Depth depth) noexcept {
+    if (tuning_.correction_history_weight == 0) {
+      return;
+    }
+    const Score clamped =
+        std::clamp<Score>(delta, -kCorrectionLimit, kCorrectionLimit);
+    Score& entry =
+        correction_history_[color_index(position.side_to_move())][bucket];
+    const int rate = std::clamp(4 + depth * 2, 4, 32);
+    entry = std::clamp<Score>(
+        entry + (clamped - entry) * rate / 64, -kCorrectionLimit,
+        kCorrectionLimit);
+  }
+
   Score skeleton_cached(const position::Position& position) noexcept {
     if (skeleton_eval_ == nullptr) {
       return 0;
@@ -1266,6 +1320,9 @@ class Searcher {
     Score stand_pat = -kInfinity;
     if (!in_check) {
       stand_pat = eval_cached(position);
+      if (tuning_.correction_history_weight != 0) {
+        stand_pat += correction_value(position, correction_bucket(position));
+      }
       if (stand_pat >= beta) {
         return stand_pat;
       }
@@ -1365,6 +1422,10 @@ class Searcher {
 
     const bool in_check =
         attack::is_in_check(position, position.side_to_move());
+    const bool correction_enabled =
+        tuning_.correction_history_weight != 0;
+    const std::size_t correction_bucket_index =
+        correction_enabled ? correction_bucket(position) : 0;
     if (position.halfmove_clock() >= 100) {
       if (!in_check) {
         return 0;
@@ -1413,22 +1474,33 @@ class Searcher {
         entry.found ? entry.best_move : move::Move::none();
 
     Score static_eval = 0;
+    Score raw_static_eval = 0;
     bool have_static_eval = false;
     if (!in_check && entry.found && entry.has_eval) {
-      static_eval = entry.eval;
+      raw_static_eval = entry.eval;
       have_static_eval = true;
     }
     if (!in_check && depth >= 2 && !have_static_eval) {
-      static_eval = eval_cached(position);
+      raw_static_eval = eval_cached(position);
       have_static_eval = true;
+    }
+    if (have_static_eval) {
+      static_eval = raw_static_eval +
+                    (correction_enabled
+                         ? correction_value(position, correction_bucket_index)
+                         : 0);
     }
     static_eval_stack_[static_cast<std::size_t>(ply)] =
         (in_check || !have_static_eval) ? static_cast<Score>(kUnknownEval)
                                         : static_eval;
     const auto ensure_static_eval = [&]() noexcept -> Score {
       if (!have_static_eval) {
-        static_eval = eval_cached(position);
+        raw_static_eval = eval_cached(position);
         have_static_eval = true;
+        static_eval = raw_static_eval +
+                      (correction_enabled
+                           ? correction_value(position, correction_bucket_index)
+                           : 0);
         static_eval_stack_[static_cast<std::size_t>(ply)] = static_eval;
       }
       return static_eval;
@@ -1550,7 +1622,7 @@ class Searcher {
         }
         if (score >= prob_beta) {
           tt::store(key, depth - 3, score_to_tt(score, ply),
-                    tt::Bound::Lower, move, static_eval, false, true);
+                    tt::Bound::Lower, move, raw_static_eval, false, true);
           return score;
         }
       }
@@ -1768,7 +1840,12 @@ class Searcher {
       bound = tt::Bound::Lower;
     }
     tt::store(key, depth, score_to_tt(best_score, ply), bound, best_move,
-              static_eval, pv_node, have_static_eval);
+              raw_static_eval, pv_node, have_static_eval);
+    if (correction_enabled && have_static_eval && !in_check &&
+        best_score > -kMateBound && best_score < kMateBound) {
+      update_correction(position, correction_bucket_index,
+                        best_score - raw_static_eval, depth);
+    }
     return best_score;
   }
 
@@ -1792,6 +1869,7 @@ class Searcher {
   std::array<std::array<move::Move, 2>, static_cast<std::size_t>(kMaxPly)>
       killers_{};
   std::array<std::array<std::array<int, 64>, 64>, 2> history_{};
+  std::array<std::array<Score, kCorrectionBuckets>, 2> correction_history_{};
   std::array<types::Key, kEvalCacheSize> eval_cache_keys_{};
   std::array<Score, kEvalCacheSize> eval_cache_scores_{};
   std::array<types::Key, kEvalCacheSize> skeleton_cache_keys_{};
