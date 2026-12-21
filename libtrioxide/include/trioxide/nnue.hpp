@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -12,6 +13,51 @@
 #include "trioxide/types.hpp"
 
 namespace trioxide::nnue {
+
+template <typename T, std::size_t Alignment>
+class AlignedAllocator {
+ public:
+  using value_type = T;
+  using is_always_equal = std::true_type;
+
+  template <typename U>
+  struct rebind {
+    using other = AlignedAllocator<U, Alignment>;
+  };
+
+  AlignedAllocator() noexcept = default;
+
+  template <typename U>
+  AlignedAllocator(const AlignedAllocator<U, Alignment>&) noexcept {}
+
+  T* allocate(std::size_t count) {
+    if (count > static_cast<std::size_t>(-1) / sizeof(T)) {
+      throw std::bad_alloc();
+    }
+    return static_cast<T*>(
+        ::operator new(count * sizeof(T), std::align_val_t{Alignment}));
+  }
+
+  void deallocate(T* pointer, std::size_t) noexcept {
+    ::operator delete(pointer, std::align_val_t{Alignment});
+  }
+
+  template <typename U>
+  bool operator==(const AlignedAllocator<U, Alignment>&) const noexcept {
+    return true;
+  }
+
+  template <typename U>
+  bool operator!=(const AlignedAllocator<U, Alignment>&) const noexcept {
+    return false;
+  }
+};
+
+// Weight rows are read with aligned 32-byte loads, so keep every row on a
+// cache-line boundary.
+inline constexpr std::size_t kWeightAlignment = 64;
+using AlignedInt16Vector =
+    std::vector<std::int16_t, AlignedAllocator<std::int16_t, kWeightAlignment>>;
 
 // Features are 768 binary inputs from the side-to-move perspective: 12 piece
 // types times 64 squares. Version 1 uses absolute piece colors (white pawn
@@ -94,12 +140,12 @@ struct Network {
   std::array<std::uint8_t, kKingBucketLayoutSize> king_bucket_layout{};
   // Row major [king_buckets * kInputs][hidden], so one feature is a contiguous
   // weight row. Older versions use one bucket.
-  std::vector<std::int16_t> feature_weights;
-  std::vector<std::int16_t> feature_bias;
+  AlignedInt16Vector feature_weights;
+  AlignedInt16Vector feature_bias;
   // Versions 1 and 2: [hidden]. Versions 4 and 5:
   // [output_buckets][2 * hidden], with the side-to-move half first and the
   // opposite-side half second.
-  std::vector<std::int16_t> output_weights;
+  AlignedInt16Vector output_weights;
   // Output bias already scaled by kActivationScale * kWeightScale.
   // Versions 1 and 2 use output_bias; versions 4 and 5 use output_biases.
   std::int32_t output_bias = 0;
