@@ -154,11 +154,45 @@ The server serves the official network from the `arsenic-nnue` root (`arsenic.nn
 
 Trioxide Test hosts a continuously growing public position dataset at `/selfplay` and `/selfplay/manifest.json`. Contributors download `selfplay_worker.py` from `/worker/selfplay_worker.py`, run it on their own hardware, and upload the resulting `FEN | score | result` lines. The worker claims a unique deterministic seed through `POST /api/selfplay/claim` using an account worker key, downloads `openings_random.txt` from `/worker/openings_random.txt`, runs `datagen` with the server recipe (handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game), compresses the output, and submits it to `POST /api/selfplay/submit`.
 
-The worker is built for unattended background operation: `--background` detaches it and logs to `WORKDIR/selfplay.log`, `--status` shows the pid, pending batch, and recent log lines, and `--stop` sends SIGTERM. It builds `build/datagen/datagen` from the checkout when missing, retries server network errors and datagen crashes with backoff, keeps a `pending.json` record and generated output so an interrupted generation or upload resumes on the next start, uses half the CPU cores at POSIX nice 10 by default, and keeps running indefinitely until stopped. Override `--workers` and `--nice` for other machines.
+The worker is built for unattended background operation: `--background` validates the server and key before detaching, keeps the key in the environment instead of child argv, logs to `WORKDIR/selfplay.log` (rotated at 5 MiB with one backup), and daemonizes with a per-work-dir lock file. `--status` shows the pid, pending batch age, generated or temporary output size, log modification age, and the last log lines; `--stop` terminates the worker process tree, including a running datagen child. It builds `build/datagen/datagen` from the checkout when missing with bounded build jobs, retries server network errors and datagen crashes with backoff, keeps a `pending.json` record and generated output so an interrupted generation or upload resumes on the next start, downloads the canonical server `openings_random.txt` on every start (falling back to the cached copy only if the download fails), uses half the CPU cores at POSIX nice 10 by default, and keeps running indefinitely until stopped. Override `--workers` and `--nice` for other machines. Version 1.2 validates flag ranges, treats non-429 4xx claim responses as fatal, stops after three consecutive rejected submissions, and logs a heartbeat every 30 seconds during long datagen runs.
+
+Contributor prerequisites and reboot persistence:
+
+```bash
+# First run: Python 3, git, bash, Ninja, a C++23 compiler, and network access.
+git clone https://github.com/HuntedByTheIRS/arsenic.git
+cd arsenic
+curl -fsSL https://ttest.spectoria.dev/worker/selfplay_worker.py -o selfplay_worker.py
+export TTEST_WORKER_KEY='YOUR_WORKER_KEY'
+python3 selfplay_worker.py --server https://ttest.spectoria.dev --background
+```
+
+`--background` survives closing the terminal but not reboot. On Linux, run it under a systemd user service so it restarts on login:
+
+```ini
+# ~/.config/systemd/user/ttest-selfplay.service
+[Unit]
+Description=Trioxide Test self-play contributor
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/arsenic
+EnvironmentFile=%h/.config/ttest-selfplay.env
+ExecStart=/usr/bin/python3 %h/arsenic/selfplay_worker.py --server https://ttest.spectoria.dev
+Restart=always
+RestartSec=15
+Nice=10
+
+[Install]
+WantedBy=default.target
+```
+
+Put `TTEST_WORKER_KEY=...` in `~/.config/ttest-selfplay.env` with mode 600, then run `systemctl --user daemon-reload && systemctl --user enable --now ttest-selfplay.service`. On macOS use a launchd plist with `KeepAlive` pointing at the same command; on Windows use Task Scheduler at logon. Plain Windows PowerShell/cmd cannot run `build.sh`: use WSL2 or MSYS2, or pass `--datagen PATH` to a prebuilt `datagen.exe`, and `--stop` uses `taskkill /T` to terminate the datagen child.
 
 The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in immutable gzip shards under the fileserver publish directory (`/mnt/storage/files/arsenic-dataset` by default, configurable with `TTEST_SELFPLAY_PUBLISH_DIR`), and increments the live dataset version. Each shard has two representations: `shards/shard-NNNNNN.txt.gz` with normalized `FEN | score | result` lines and `shards/shard-NNNNNN.data.gz` containing 32-byte BulletFormat `ChessBoard` records (scores clipped to ±10000 and results mapped to 0, 0.5, or 1, matching `bullet_data.py` then `arsenic-bullet convert`). The server writes the current `manifest.json`, combined text `arsenic-selfplay.txt.gz`, and combined binary `arsenic-selfplay.data.gz` there on startup and after every accepted batch, and the fileserver serves them from `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`). Trioxide Test also serves fallback downloads at `/selfplay/arsenic-selfplay.txt.gz`, `/selfplay/arsenic-selfplay.data.gz`, `/selfplay/manifest.json`, and per-shard routes at `/selfplay/shards/<batch_id>.txt.gz` and `.data.gz`; the combined downloads set `X-Dataset-Version` to the current version.
 
-The manifest lists position counts, byte sizes, duplicate counts, the recipe, contributor totals, and per-shard text and binary URLs, SHA-256 hashes, and raw byte counts. `arsenic_nnue.py dataset --incremental` uses the immutable shard list and a local state file to download and append only new shards, with text or compact binary output (`--format bullet`); the combined download still works without `--incremental`. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
+The manifest lists position counts, byte sizes, duplicate counts, the recipe, contributor totals, combined archive SHA-256 hashes and sizes, per-batch recipe/opening/worker provenance, and per-shard text and binary URLs, SHA-256 hashes, and raw byte counts. `arsenic_nnue.py dataset --incremental` uses the immutable shard list and a local state file to download and append only new shards, with text or compact binary output (`--format bullet`); the combined download still works without `--incremental`. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
 
 Offline NNUE training can consume the public dataset directly with the helper:
 

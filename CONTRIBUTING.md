@@ -90,6 +90,8 @@ tools/nnue/bullet/target/release/arsenic-bullet \
 
 The examples are a starting recipe from the 2026-12-21 tuning study: use the handcrafted evaluator for self-play until a trained network beats it, label sampled positions deeper than play, shuffle the data, keep `--wdl 0.0` with `--eval-scale 400`, and set `--batches-per-superbatch` to positions divided by 16384 so 10M to 20M training positions run in total. Train on hundreds of thousands to millions of positions for a useful candidate, check it with `validate.py` on held-out deep labels, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and tuning tables, and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
 
+You can also contribute self-play positions from your own machine: create an account at [Trioxide Test](https://ttest.spectoria.dev), open the [self-play page](https://ttest.spectoria.dev/selfplay), and run `selfplay_worker.py` in the background with a worker key exported as `TTEST_WORKER_KEY`. The public dataset grows from those contributions and can be downloaded incrementally in text or compact BulletFormat binary form.
+
 ## Build system rules
 
 `build.sh` assembles `build/build.ninja` from the sub-builders, then runs Ninja. Source files are discovered automatically, so adding a `.cpp` file under `libtrioxide/` or `engines/<name>/src/` is enough to get it compiled.
