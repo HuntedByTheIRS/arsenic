@@ -85,7 +85,9 @@ CREATE TABLE IF NOT EXISTS tests (
   promotion_attempted INTEGER NOT NULL DEFAULT 0,
   promoted_at REAL,
   promotion_note TEXT NOT NULL DEFAULT '',
-  pentanomial_json TEXT NOT NULL DEFAULT ''
+  pentanomial_json TEXT NOT NULL DEFAULT '',
+  stage_index INTEGER NOT NULL DEFAULT 0,
+  stage_results_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -107,6 +109,7 @@ CREATE TABLE IF NOT EXISTS chunks (
   error TEXT NOT NULL DEFAULT '',
   attempts INTEGER NOT NULL DEFAULT 0,
   pair_counts_json TEXT NOT NULL DEFAULT '',
+  stage INTEGER NOT NULL DEFAULT 0,
   UNIQUE(test_id, idx)
 );
 

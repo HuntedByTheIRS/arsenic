@@ -163,6 +163,25 @@ def cmd_create(client: Client, args: argparse.Namespace) -> int:
         payload["pull_request"] = args.pull_request
     if args.pr_url:
         payload["pr_url"] = args.pr_url
+    if args.stages_file:
+        path = Path(args.stages_file).expanduser()
+        if not path.is_file():
+            raise CliError(f"file not found: {path}")
+        try:
+            stages = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise CliError("stages file is not valid JSON") from error
+        payload["stages"] = stages
+    if args.stage:
+        stages = []
+        for item in args.stage:
+            if "=" not in item:
+                raise CliError("--stage must be NAME=CONTROL")
+            name, control = item.split("=", 1)
+            if not name.strip() or not control.strip():
+                raise CliError("--stage must be NAME=CONTROL")
+            stages.append({"name": name.strip(), "control": control.strip()})
+        payload["stages"] = stages
     options: dict[str, str] = {}
     a_options: dict[str, str] = {}
     b_options: dict[str, str] = {}
@@ -473,6 +492,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--b-option", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--pull-request", type=int, default=None)
     p.add_argument("--pr-url", default="")
+    p.add_argument("--stage", action="append", default=[], metavar="NAME=CONTROL", help="ordered test stage, repeatable")
+    p.add_argument("--stages-file", default="", help="JSON list of stage objects")
     p.set_defaults(func=cmd_create)
 
     p = sub.add_parser("status", parents=[common], help="show server or test status")

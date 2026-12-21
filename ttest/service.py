@@ -273,6 +273,7 @@ class TTestService:
                 "games": chunk["games"],
                 "seed": chunk["seed"],
                 "test_id": test["id"],
+                "stage": chunk.get("stage", 0),
             },
             "test": {
                 "id": test["id"],
@@ -280,6 +281,7 @@ class TTestService:
                 "base_sha": test["base_sha"],
                 "candidate_sha": test["candidate_sha"],
                 "config": config,
+                "stage_index": test.get("stage_index", 0),
             },
             "builds": builds,
             "lease_seconds": self.config.lease_seconds,
@@ -541,6 +543,21 @@ class TTestService:
                 pair_counts = normalize_pair_counts(json.loads(raw_pairs))
             except (ValueError, TypeError):
                 pair_counts = None
+        try:
+            stage_results = json.loads(entry.pop("stage_results_json", "[]") or "[]")
+        except ValueError:
+            stage_results = []
+        if not isinstance(stage_results, list):
+            stage_results = []
+        stages = config.get("stages") or []
+        stage_index = int(entry.get("stage_index") or 0)
+        entry["stage_index"] = stage_index
+        entry["stage_count"] = len(stages) if stages else 1
+        entry["stage_name"] = (
+            str(stages[stage_index].get("name", f"stage-{stage_index + 1}"))
+            if stages and 0 <= stage_index < len(stages) else ""
+        )
+        entry["stage_results"] = stage_results
         state = sprt_state(
             config["sprt"], int(entry["wins"]), int(entry["draws"]), int(entry["losses"]),
             pair_counts=pair_counts,

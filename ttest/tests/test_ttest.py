@@ -858,6 +858,77 @@ class TTestCase(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
 
+    def test_stc_ltc_stage_configuration_and_transition(self) -> None:
+        worker, headers, admin = self.make_worker_ready("stager")
+        strict_sprt = {"elo0": 0.0, "elo1": 1000.0, "alpha": 0.49, "beta": 0.49}
+        test = self.create_test_via_api(
+            stages=[
+                {
+                    "name": "stc", "control": "tc:10+0.1",
+                    "max_games": 2, "chunk_games": 2, "sprt": strict_sprt,
+                },
+                {
+                    "name": "ltc", "control": "tc:60+0.6",
+                    "max_games": 2, "chunk_games": 2, "sprt": strict_sprt,
+                },
+            ]
+        )
+        self.assertEqual(test["config"]["control"], {"tc": "10+0.1"})
+        self.assertEqual(len(test["config"]["stages"]), 2)
+        self.assertEqual(test["stage_index"], 0)
+        self.assertEqual(test["stage_count"], 2)
+        self.assertEqual(test["stage_name"], "stc")
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["chunk"]["stage"], 0)
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0,
+                  "pair_results": [0, 0, 0, 0, 1]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        body = response.get_json()
+        self.assertTrue(body["stage_advanced"])
+        self.assertFalse(body["finished"])
+        advanced = body["test"]
+        self.assertEqual(advanced["status"], "running")
+        self.assertEqual(advanced["stage_index"], 1)
+        self.assertEqual(advanced["games"], 0)
+        config = json.loads(advanced["config_json"])
+        self.assertEqual(config["control"], {"tc": "60+0.6"})
+        self.assertEqual(len(json.loads(advanced["stage_results_json"])), 1)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["chunk"]["stage"], 1)
+        self.assertEqual(claim["test"]["config"]["control"], {"tc": "60+0.6"})
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0,
+                  "pair_results": [0, 0, 0, 0, 1]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        body = response.get_json()
+        self.assertTrue(body["finished"])
+        self.assertEqual(body["test"]["status"], "passed")
+        detail = self.client.get(f"/api/tests/{test['id']}").get_json()["test"]
+        self.assertEqual(detail["stage_index"], 1)
+        self.assertEqual(len(detail["stage_results"]), 2)
+        self.assertEqual(detail["stage_results"][0]["name"], "stc")
+        self.assertEqual(detail["stage_results"][1]["name"], "ltc")
+        for bad_stages in ("notalist", [{"control": "bogus"}], [{}] * 9):
+            response = self.client.post(
+                "/api/admin/tests",
+                json={
+                    "base_ref": "main", "candidate_ref": "candidate",
+                    "time_control": "depth:1", "stages": bad_stages,
+                },
+                headers={"Authorization": "Bearer admin-token"},
+            )
+            self.assertEqual(response.status_code, 400)
+
     def test_search_telemetry_import_and_comparison(self) -> None:
         from ttest.telemetry import parse_benchstats
 

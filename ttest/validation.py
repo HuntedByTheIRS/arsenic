@@ -149,6 +149,65 @@ def parse_option_lines(text: str, label: str) -> dict[str, str]:
     return normalize_options(result, label)
 
 
+def _normalize_stage_list(
+    raw: Any, base: dict[str, Any]
+) -> list[dict[str, Any]]:
+    if raw in (None, "", []):
+        return []
+    if not isinstance(raw, list):
+        raise ValidationError("stages must be a list of stage objects")
+    if not 1 <= len(raw) <= 8:
+        raise ValidationError("stages must contain between 1 and 8 entries")
+    stages: list[dict[str, Any]] = []
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValidationError("each stage must be an object")
+        name = " ".join(str(entry.get("name", f"stage-{index + 1}")).split())[:32]
+        if not name:
+            name = f"stage-{index + 1}"
+        control_source = entry.get("control", entry.get("time_control"))
+        if control_source in (None, ""):
+            control = base["control"]
+        elif isinstance(control_source, str):
+            control = normalize_control(control_source)
+        elif isinstance(control_source, dict):
+            control = _normalize_control_dict(control_source)
+        else:
+            raise ValidationError("stage time_control must be a string or object")
+        sprt_raw = entry.get("sprt") if isinstance(entry.get("sprt"), dict) else {}
+        try:
+            elo0 = float(sprt_raw.get("elo0", entry.get("elo0", base["sprt"]["elo0"])))
+            elo1 = float(sprt_raw.get("elo1", entry.get("elo1", base["sprt"]["elo1"])))
+            alpha = float(sprt_raw.get("alpha", entry.get("alpha", base["sprt"]["alpha"])))
+            beta = float(sprt_raw.get("beta", entry.get("beta", base["sprt"]["beta"])))
+            max_games = int(entry.get("max_games", base["max_games"]))
+            chunk_games = int(entry.get("chunk_games", base["chunk_games"]))
+        except (TypeError, ValueError) as error:
+            raise ValidationError("stage SPRT bounds and game limits must be numbers") from error
+        if not (math.isfinite(elo0) and math.isfinite(elo1)) or elo0 >= elo1:
+            raise ValidationError("stage SPRT requires finite elo0 < elo1")
+        if not (0.0 < alpha < 1.0 and 0.0 < beta < 1.0):
+            raise ValidationError("stage SPRT alpha and beta must be between 0 and 1")
+        if not 2 <= max_games <= 100_000:
+            raise ValidationError("stage max_games must be between 2 and 100000")
+        if not 1 <= chunk_games <= 1000:
+            raise ValidationError("stage chunk_games must be between 1 and 1000")
+        if chunk_games > max_games:
+            chunk_games = max_games
+        stages.append(
+            {
+                "name": name,
+                "control": control,
+                "sprt": {
+                    "elo0": elo0, "elo1": elo1, "alpha": alpha, "beta": beta,
+                },
+                "max_games": max_games,
+                "chunk_games": chunk_games,
+            }
+        )
+    return stages
+
+
 def normalize_test_config(raw: dict[str, Any], config: Any) -> dict[str, Any]:
     control_source = raw.get("time_control", raw.get("control"))
     if control_source in (None, ""):
@@ -184,7 +243,7 @@ def normalize_test_config(raw: dict[str, Any], config: Any) -> dict[str, Any]:
         raise ValidationError("chunk_games must be between 1 and 1000")
     if chunk_games > max_games:
         chunk_games = max_games
-    return {
+    result = {
         "control": control,
         "options": options,
         "a_options": a_options,
@@ -198,6 +257,15 @@ def normalize_test_config(raw: dict[str, Any], config: Any) -> dict[str, Any]:
         "max_games": max_games,
         "chunk_games": chunk_games,
     }
+    stages = _normalize_stage_list(raw.get("stages"), result)
+    if stages:
+        result["stages"] = stages
+        first = stages[0]
+        result["control"] = first["control"]
+        result["sprt"] = first["sprt"]
+        result["max_games"] = first["max_games"]
+        result["chunk_games"] = first["chunk_games"]
+    return result
 
 
 def _normalize_control_dict(raw: dict[str, Any]) -> dict[str, Any]:

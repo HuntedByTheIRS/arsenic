@@ -57,7 +57,9 @@
   <div class="stat-card">
     <div class="stat-label">Time control</div>
     <div class="stat-value control-value mono">{{ test.config.control|control }}</div>
-    <div class="stat-note">chunks of {{ test.config.chunk_games }} games</div>
+    <div class="stat-note">
+      {% if test.stage_count > 1 %}stage {{ test.stage_index + 1 }}/{{ test.stage_count }}: {{ test.stage_name }} · {% endif %}chunks of {{ test.config.chunk_games }} games
+    </div>
   </div>
 </section>
 
@@ -146,6 +148,20 @@
       <dt>Candidate ref</dt><dd class="mono">{{ test.candidate_ref }} ({{ test.candidate_sha }})</dd>
       <dt>Max games</dt><dd>{{ test.config.max_games }}</dd>
       <dt>Chunk games</dt><dd>{{ test.config.chunk_games }}</dd>
+      {% if test.stage_results %}
+      <dt>Completed stages</dt>
+      <dd>
+        {% for stage in test.stage_results %}
+        <div class="mono">{{ stage.name }}: {{ stage.games }} games {{ stage.wins }}/{{ stage.draws }}/{{ stage.losses }} LLR {{ '%+.2f'|format(stage.llr) }}</div>
+        {% endfor %}
+      </dd>
+      {% endif %}
+      {% if test.config.stages %}
+      <dt>Stages</dt>
+      <dd class="mono">
+        {% for stage in test.config.stages %}{{ stage.name }} ({{ stage.control|control }}, max {{ stage.max_games }}){% if not loop.last %} → {% endif %}{% endfor %}
+      </dd>
+      {% endif %}
       {% if test.config.options %}
       <dt>Shared options</dt><dd class="mono">{{ test.config.options|options }}</dd>
       {% endif %}

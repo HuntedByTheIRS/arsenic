@@ -50,6 +50,18 @@ class Database:
                 "nnue_candidates", "lineage_json",
                 "ALTER TABLE nnue_candidates ADD COLUMN lineage_json TEXT NOT NULL DEFAULT '[]'",
             )
+            self._ensure_column(
+                "tests", "stage_index",
+                "ALTER TABLE tests ADD COLUMN stage_index INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "tests", "stage_results_json",
+                "ALTER TABLE tests ADD COLUMN stage_results_json TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(
+                "chunks", "stage",
+                "ALTER TABLE chunks ADD COLUMN stage INTEGER NOT NULL DEFAULT 0",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -637,26 +649,32 @@ class Database:
                 ).fetchone()
                 if chunk_row is None:
                     totals = self.conn.execute(
-                        "SELECT COUNT(*) AS count, COALESCE(SUM(games), 0) AS assigned "
-                        "FROM chunks WHERE test_id = ? AND status NOT IN ('failed','cancelled')",
+                        "SELECT SUM(games) AS assigned FROM chunks "
+                        "WHERE test_id = ? AND status NOT IN ('failed','cancelled') "
+                        "AND stage = ?",
+                        (test["id"], int(test.get("stage_index") or 0)),
+                    ).fetchone()
+                    count_row = self.conn.execute(
+                        "SELECT COUNT(*) AS count FROM chunks WHERE test_id = ?",
                         (test["id"],),
                     ).fetchone()
-                    assigned = int(totals["assigned"])
+                    assigned = int(totals["assigned"] or 0)
                     max_games = int(config["max_games"])
                     if assigned >= max_games:
                         continue
                     chunk_games = min(int(config["chunk_games"]), max_games - assigned)
-                    next_index = int(totals["count"])
+                    next_index = int(count_row["count"])
                     seed = int.from_bytes(
                         __import__("secrets").token_bytes(4), "big"
                     ) & 0x7FFFFFFF
                     cursor = self.conn.execute(
                         "INSERT INTO chunks(test_id, idx, games, seed, status, worker_id, "
-                        "lease_expires, created_at, started_at) "
-                        "VALUES (?, ?, ?, ?, 'leased', ?, ?, ?, ?)",
+                        "lease_expires, created_at, started_at, stage) "
+                        "VALUES (?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?)",
                         (
                             test["id"], next_index, chunk_games, seed, worker_id,
                             now + lease_seconds, now, now,
+                            int(test.get("stage_index") or 0),
                         ),
                     )
                     chunk_id = int(cursor.lastrowid)
@@ -758,11 +776,11 @@ class Database:
             )
             return {"ok": True, "accepted": True, "status": status, "attempts": attempts}
 
-    def _aggregate_pair_counts(self, test_id: int) -> str:
+    def _aggregate_pair_counts(self, test_id: int, stage: int = 0) -> str:
         rows = self.conn.execute(
             "SELECT games, pair_counts_json FROM chunks "
-            "WHERE test_id = ? AND status = 'done' AND games > 0",
-            (test_id,),
+            "WHERE test_id = ? AND status = 'done' AND games > 0 AND stage = ?",
+            (test_id, stage),
         ).fetchall()
         if not rows:
             return ""
@@ -816,6 +834,17 @@ class Database:
                     "reason": "test_finished",
                     "test_status": test["status"],
                 }
+            stage_index = int(test.get("stage_index") or 0)
+            if int(chunk.get("stage") or 0) != stage_index:
+                self.conn.execute(
+                    "UPDATE chunks SET status = 'cancelled' WHERE id = ?", (chunk_id,)
+                )
+                return {
+                    "ok": True,
+                    "accepted": False,
+                    "reason": "stage_finished",
+                    "stage": stage_index,
+                }
             if games != int(chunk["games"]):
                 return {
                     "ok": False,
@@ -846,10 +875,86 @@ class Database:
             new_status = "running"
             finish_reason = test["finish_reason"]
             finished_at = test["finished_at"]
+            stage_advanced = False
+            stage_results_update: str | None = None
             if state["decision"] == "accept_h1":
-                new_status = "passed"
-                finish_reason = "sprt_accept_h1"
-                finished_at = now
+                stages = config.get("stages") or []
+                if stages and stage_index + 1 < len(stages):
+                    try:
+                        stage_results = json.loads(
+                            test.get("stage_results_json") or "[]"
+                        )
+                    except ValueError:
+                        stage_results = []
+                    if not isinstance(stage_results, list):
+                        stage_results = []
+                    stage_results.append(
+                        {
+                            "index": stage_index,
+                            "name": stages[stage_index].get("name", f"stage-{stage_index + 1}"),
+                            "games": total_games,
+                            "wins": total_wins,
+                            "draws": total_draws,
+                            "losses": total_losses,
+                            "llr": state["llr"],
+                            "elo": state["elo"],
+                            "control": stages[stage_index].get("control", config.get("control")),
+                        }
+                    )
+                    next_stage = stages[stage_index + 1]
+                    config["control"] = next_stage["control"]
+                    config["sprt"] = next_stage["sprt"]
+                    config["max_games"] = next_stage["max_games"]
+                    config["chunk_games"] = next_stage["chunk_games"]
+                    new_stage_index = stage_index + 1
+                    self.conn.execute(
+                        "UPDATE tests SET games = 0, wins = 0, draws = 0, losses = 0, "
+                        "llr = 0, status = 'running', finish_reason = 'stage_passed', "
+                        "finished_at = NULL, last_activity = ?, config_json = ?, "
+                        "stage_index = ?, stage_results_json = ?, pentanomial_json = '' "
+                        "WHERE id = ?",
+                        (
+                            now, json.dumps(config, sort_keys=True), new_stage_index,
+                            json.dumps(stage_results), test["id"],
+                        ),
+                    )
+                    self.conn.execute(
+                        "UPDATE chunks SET status = 'cancelled' WHERE test_id = ? "
+                        "AND stage = ? AND status IN ('available','leased')",
+                        (test["id"], stage_index),
+                    )
+                    stage_advanced = True
+                else:
+                    new_status = "passed"
+                    finish_reason = "sprt_accept_h1"
+                    finished_at = now
+                    if stages:
+                        try:
+                            final_results = json.loads(
+                                test.get("stage_results_json") or "[]"
+                            )
+                        except ValueError:
+                            final_results = []
+                        if not isinstance(final_results, list):
+                            final_results = []
+                        final_results.append(
+                            {
+                                "index": stage_index,
+                                "name": stages[stage_index].get(
+                                    "name", f"stage-{stage_index + 1}"
+                                ),
+                                "games": total_games,
+                                "wins": total_wins,
+                                "draws": total_draws,
+                                "losses": total_losses,
+                                "llr": state["llr"],
+                                "elo": state["elo"],
+                                "control": stages[stage_index].get(
+                                    "control", config.get("control")
+                                ),
+                            }
+                        )
+                        stage_results_update = json.dumps(final_results)
             elif state["decision"] == "accept_h0":
                 new_status = "failed"
                 finish_reason = "sprt_accept_h0"
@@ -858,26 +963,30 @@ class Database:
                 new_status = "inconclusive"
                 finish_reason = "max_games"
                 finished_at = now
-            self.conn.execute(
-                "UPDATE tests SET games = ?, wins = ?, draws = ?, losses = ?, llr = ?, "
-                "status = ?, finish_reason = ?, finished_at = ?, last_activity = ?, "
-                "started_at = COALESCE(started_at, ?), pentanomial_json = ? "
-                "WHERE id = ?",
-                (
-                    total_games,
-                    total_wins,
-                    total_draws,
-                    total_losses,
-                    state["llr"],
-                    new_status,
-                    finish_reason,
-                    finished_at,
-                    now,
-                    now,
-                    self._aggregate_pair_counts(test["id"]),
-                    test["id"],
-                ),
-            )
+            if not stage_advanced:
+                self.conn.execute(
+                    "UPDATE tests SET games = ?, wins = ?, draws = ?, losses = ?, llr = ?, "
+                    "status = ?, finish_reason = ?, finished_at = ?, last_activity = ?, "
+                    "started_at = COALESCE(started_at, ?), pentanomial_json = ?, "
+                    "stage_results_json = ? WHERE id = ?",
+                    (
+                        total_games,
+                        total_wins,
+                        total_draws,
+                        total_losses,
+                        state["llr"],
+                        new_status,
+                        finish_reason,
+                        finished_at,
+                        now,
+                        now,
+                        self._aggregate_pair_counts(test["id"], stage_index),
+                        stage_results_update
+                        if stage_results_update is not None
+                        else (test.get("stage_results_json") or "[]"),
+                        test["id"],
+                    ),
+                )
             if new_status in TERMINAL_STATUSES:
                 self.conn.execute(
                     "UPDATE chunks SET status = 'cancelled' WHERE test_id = ? "
@@ -891,6 +1000,7 @@ class Database:
                 "chunk_id": chunk_id,
                 "test": updated,
                 "finished": new_status in TERMINAL_STATUSES,
+                "stage_advanced": stage_advanced,
                 "previous_status": test["status"],
             }
 
