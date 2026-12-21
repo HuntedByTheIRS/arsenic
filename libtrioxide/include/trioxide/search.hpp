@@ -71,6 +71,63 @@ struct Tuning {
   int correction_history_weight = 0;
 };
 
+// Optional search telemetry. A search fills these counters only when
+// Limits::stats points at a Stats object; ordinary searches leave the pointer
+// null and skip the bookkeeping. Nodes include quiescence nodes. Cutoffs count
+// beta cutoffs found in the main move loop, separate from table cutoffs and
+// pruning gates.
+struct Stats {
+  std::uint64_t nodes = 0;
+  std::uint64_t quiescence_nodes = 0;
+  std::uint64_t tt_probes = 0;
+  std::uint64_t tt_hits = 0;
+  std::uint64_t tt_cutoffs = 0;
+  std::uint64_t cutoffs = 0;
+  std::uint64_t first_move_cutoffs = 0;
+  std::uint64_t null_move_attempts = 0;
+  std::uint64_t null_move_successes = 0;
+  std::uint64_t reverse_futility_attempts = 0;
+  std::uint64_t reverse_futility_successes = 0;
+  std::uint64_t probcut_attempts = 0;
+  std::uint64_t probcut_successes = 0;
+  std::uint64_t late_move_pruning_attempts = 0;
+  std::uint64_t late_move_pruning_successes = 0;
+  std::uint64_t futility_attempts = 0;
+  std::uint64_t futility_successes = 0;
+  std::uint64_t lmr_reductions = 0;
+  std::uint64_t lmr_researches = 0;
+  std::uint64_t qsearch_stand_pat_cutoffs = 0;
+  std::uint64_t qsearch_delta_prunes = 0;
+  std::uint64_t singular_attempts = 0;
+  std::uint64_t singular_successes = 0;
+
+  void add(const Stats& other) noexcept {
+    nodes += other.nodes;
+    quiescence_nodes += other.quiescence_nodes;
+    tt_probes += other.tt_probes;
+    tt_hits += other.tt_hits;
+    tt_cutoffs += other.tt_cutoffs;
+    cutoffs += other.cutoffs;
+    first_move_cutoffs += other.first_move_cutoffs;
+    null_move_attempts += other.null_move_attempts;
+    null_move_successes += other.null_move_successes;
+    reverse_futility_attempts += other.reverse_futility_attempts;
+    reverse_futility_successes += other.reverse_futility_successes;
+    probcut_attempts += other.probcut_attempts;
+    probcut_successes += other.probcut_successes;
+    late_move_pruning_attempts += other.late_move_pruning_attempts;
+    late_move_pruning_successes += other.late_move_pruning_successes;
+    futility_attempts += other.futility_attempts;
+    futility_successes += other.futility_successes;
+    lmr_reductions += other.lmr_reductions;
+    lmr_researches += other.lmr_researches;
+    qsearch_stand_pat_cutoffs += other.qsearch_stand_pat_cutoffs;
+    qsearch_delta_prunes += other.qsearch_delta_prunes;
+    singular_attempts += other.singular_attempts;
+    singular_successes += other.singular_successes;
+  }
+};
+
 struct Limits {
   types::Depth max_depth = 4;
   std::uint64_t max_nodes = 0;
@@ -100,6 +157,9 @@ struct Limits {
   Tuning tuning{};
   // Optional cheap skeleton evaluator used by the dual-eval gap gate.
   EvalFunction skeleton_eval = nullptr;
+  // When set, the search resets and fills these counters. Null keeps ordinary
+  // searches free of telemetry bookkeeping.
+  Stats* stats = nullptr;
 };
 
 struct Info {
