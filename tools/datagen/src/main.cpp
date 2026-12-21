@@ -31,9 +31,13 @@ struct Config {
   std::string openings;
   std::string start_fen;
   std::string eval = "nnue";
+  std::string net;
   int games = 20;
   int depth = 4;
   std::uint64_t nodes = 0;
+  int label_depth = 0;
+  std::uint64_t label_nodes = 0;
+  int label_interval = 1;
   int max_plies = 160;
   int skip_plies = 8;
   int random_plies = 8;
@@ -63,6 +67,9 @@ void print_usage(std::ostream& out) {
       << "  --games N               games to play (default 20)\n"
       << "  --depth N               maximum search depth (default 4)\n"
       << "  --nodes N               maximum search nodes, 0 unlimited (default 0)\n"
+      << "  --label-depth N         deeper search depth for sampled labels (default 0)\n"
+      << "  --label-nodes N         deeper node budget for sampled labels (default 0)\n"
+      << "  --label-interval N      sample one position every N plies (default 1)\n"
       << "  --max-plies N           stop a game after this many plies (default 160)\n"
       << "  --skip-plies N          do not sample before this ply (default 8)\n"
       << "  --random-plies N        play random legal moves for this many plies (default 8)\n"
@@ -74,6 +81,7 @@ void print_usage(std::ostream& out) {
       << "  --hash MB               shared transposition table size in MB (default 0;\n"
       << "                          keep 0 for identical results across worker counts)\n"
       << "  --eval nnue|handcrafted evaluation source (default nnue, embedded)\n"
+      << "  --net FILE              TROXNNUE network for --eval nnue (default embedded)\n"
       << "  --resign-score CP       resign after losing by this many centipawns (0 off)\n"
       << "  --resign-plies N        consecutive losing plies before resigning (default 3)\n"
       << "  --filter-quiet          skip checks, captures, and promotions (default)\n"
@@ -171,6 +179,21 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
         error = "invalid --nodes value: " + value;
         return false;
       }
+    } else if (argument == "--label-depth") {
+      if (!take_value() || !parse_int(value, config.label_depth)) {
+        error = "invalid --label-depth value: " + value;
+        return false;
+      }
+    } else if (argument == "--label-nodes") {
+      if (!take_value() || !parse_u64(value, config.label_nodes)) {
+        error = "invalid --label-nodes value: " + value;
+        return false;
+      }
+    } else if (argument == "--label-interval") {
+      if (!take_value() || !parse_int(value, config.label_interval)) {
+        error = "invalid --label-interval value: " + value;
+        return false;
+      }
     } else if (argument == "--max-plies") {
       if (!take_value() || !parse_int(value, config.max_plies)) {
         error = "invalid --max-plies value: " + value;
@@ -215,6 +238,9 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
     } else if (argument == "--eval") {
       if (!take_value()) return false;
       config.eval = value;
+    } else if (argument == "--net") {
+      if (!take_value()) return false;
+      config.net = value;
     } else if (argument == "--resign-score") {
       if (!take_value() || !parse_int(value, config.resign_score)) {
         error = "invalid --resign-score value: " + value;
@@ -292,6 +318,18 @@ bool validate_config(const Config& config, std::string& error) {
     error = "--eval must be nnue or handcrafted";
     return false;
   }
+  if (!config.net.empty() && config.eval != "nnue") {
+    error = "--net requires --eval nnue";
+    return false;
+  }
+  if (config.label_depth < 0) {
+    error = "--label-depth must be non-negative";
+    return false;
+  }
+  if (config.label_interval < 1) {
+    error = "--label-interval must be positive";
+    return false;
+  }
   return true;
 }
 
@@ -364,10 +402,16 @@ int main(int argc, char** argv) {
 
   trioxide::search::Evaluator evaluator;
   if (config.eval == "nnue") {
-    active_network = trioxide::nnue::load_embedded();
+    if (config.net.empty()) {
+      active_network = trioxide::nnue::load_embedded();
+    } else {
+      active_network = trioxide::nnue::load(config.net);
+    }
     if (!active_network.has_value()) {
-      std::cerr << "datagen: no embedded NNUE network; rebuild with an NNUE "
-                   "file or use --eval handcrafted\n";
+      std::cerr << "datagen: could not load "
+                << (config.net.empty() ? std::string("the embedded NNUE network")
+                                       : config.net)
+                << "; check the network file or use --eval handcrafted\n";
       return 1;
     }
     evaluator.evaluate = &evaluate_nnue;
@@ -392,6 +436,9 @@ int main(int argc, char** argv) {
   datagen::GameSettings settings;
   settings.max_depth = config.depth;
   settings.max_nodes = config.nodes;
+  settings.label_max_depth = static_cast<trioxide::types::Depth>(config.label_depth);
+  settings.label_max_nodes = config.label_nodes;
+  settings.label_interval = config.label_interval;
   settings.max_plies = config.max_plies;
   settings.skip_plies = config.skip_plies;
   settings.random_plies = config.random_plies;

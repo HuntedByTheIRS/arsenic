@@ -348,6 +348,37 @@ void test_games() {
   check(datagen::derive_game_seed(99, 0) !=
             datagen::derive_game_seed(99, 1),
         "game seeds differ by index");
+
+  datagen::GameSettings interval_settings = settings;
+  interval_settings.max_depth = 1;
+  interval_settings.max_plies = 6;
+  interval_settings.skip_plies = 0;
+  interval_settings.random_plies = 0;
+  interval_settings.positions_per_game = 0;
+  interval_settings.filter_quiet = false;
+  interval_settings.label_interval = 2;
+  datagen::Rng interval_rng(1234);
+  const datagen::GameResult interval_game =
+      datagen::play_game(start, interval_settings, interval_rng, evaluator);
+  check(interval_game.samples.size() == 3,
+        "label interval samples every second ply");
+
+  datagen::GameSettings label_settings = interval_settings;
+  label_settings.label_interval = 1;
+  label_settings.label_max_depth = 1;
+  datagen::Rng label_rng(1234);
+  const datagen::GameResult label_game =
+      datagen::play_game(start, label_settings, label_rng, evaluator);
+  check(label_game.samples.size() == first.samples.size(),
+        "label search keeps the sample count");
+  bool label_same = label_game.samples.size() == first.samples.size();
+  for (std::size_t index = 0;
+       index < label_game.samples.size() && label_same; ++index) {
+    label_same = label_game.samples[index].fen == first.samples[index].fen &&
+                 label_game.samples[index].score ==
+                     first.samples[index].score;
+  }
+  check(label_same, "label search at the play budget matches play labels");
 }
 
 }  // namespace

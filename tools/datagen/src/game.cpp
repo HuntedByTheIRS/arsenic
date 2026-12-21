@@ -150,7 +150,9 @@ GameResult play_game(const Opening& start, const GameSettings& settings,
           losing_streak = 0;
         }
       }
-      if (ply >= settings.skip_plies &&
+      const bool interval_match =
+          settings.label_interval <= 1 || ply % settings.label_interval == 0;
+      if (ply >= settings.skip_plies && interval_match &&
           (!settings.filter_quiet || is_quiet_position(position, move))) {
         Sample sample;
         sample.fen = trioxide::fen::to_fen(position);
@@ -186,6 +188,31 @@ GameResult play_game(const Opening& start, const GameSettings& settings,
       selected.push_back(std::move(collected[index]));
     }
     collected = std::move(selected);
+  }
+
+  if (settings.label_max_depth > 0 || settings.label_max_nodes > 0) {
+    for (Sample& sample : collected) {
+      const auto parsed = trioxide::fen::parse_fen(sample.fen);
+      if (!parsed.has_value()) {
+        continue;
+      }
+      trioxide::search::Limits label_limits;
+      label_limits.max_depth = settings.label_max_depth > 0
+                                   ? settings.label_max_depth
+                                   : settings.max_depth;
+      label_limits.max_nodes = settings.label_max_nodes > 0
+                                   ? settings.label_max_nodes
+                                   : settings.max_nodes;
+      label_limits.threads = 1;
+      const trioxide::search::Result label_result =
+          trioxide::search::search(*parsed, label_limits, evaluator);
+      if (!label_result.best_move.is_null()) {
+        const bool white_to_move =
+            parsed->side_to_move() == Color::White;
+        sample.score =
+            white_to_move ? label_result.score : -label_result.score;
+      }
+    }
   }
 
   GameResult output;

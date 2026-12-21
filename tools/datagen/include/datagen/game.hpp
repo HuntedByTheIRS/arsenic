@@ -22,6 +22,12 @@ struct GameSettings {
   bool filter_quiet = true;
   int resign_score = 0;
   int resign_plies = 3;
+  // Optional deeper search used only to label sampled positions. Zero keeps
+  // the play budget for labels.
+  trioxide::types::Depth label_max_depth = 0;
+  std::uint64_t label_max_nodes = 0;
+  // Sample one position every label_interval plies.
+  int label_interval = 1;
 };
 
 struct GameResult {
