@@ -16,6 +16,10 @@ namespace {
 struct Settings {
   int plan_bonus = 0;
   int plan_extension = 0;
+  int plan_lmr_matched_delta = 0;
+  int plan_lmr_low_confidence_extra = 0;
+  int plan_confidence_threshold = 500;
+  int plan_order_bonus = 0;
   int plan_count = 2;
   int prophet_extra_percent = 0;
   int prophet_threshold = 150;
@@ -74,11 +78,60 @@ void add_plan_moves(const trioxide::position::Position& position,
   }
 }
 
+// The top plan value is roughly 50 to 200 in practice. Scale it so a value of
+// 200 is full confidence and clamp the result to [0, 1000] permille.
+int plan_confidence_permille(int plan_score) noexcept {
+  return std::clamp(plan_score * 1000 / 200, 0, 1000);
+}
+
+void fill_plan_context(const trioxide::position::Position& position,
+                       trioxide::search::PlanContext& context) {
+  context = trioxide::search::PlanContext{};
+  if (settings.plan_count <= 0) {
+    return;
+  }
+  const auto options = trioxide::plan::options(
+      position, static_cast<std::size_t>(settings.plan_count));
+  if (options.empty()) {
+    return;
+  }
+  context.plan_score = options.front().value;
+  context.confidence = plan_confidence_permille(context.plan_score);
+  for (const auto& option : options) {
+    for (const auto& plan_move :
+         trioxide::plan::advancing_moves(position, option)) {
+      if (settings.plan_gain_only && plan_move.progress_gain <= 0) {
+        continue;
+      }
+      if (context.move_count >= trioxide::search::PlanContext::kMaxMoves) {
+        return;
+      }
+      bool present = false;
+      for (std::size_t index = 0; index < context.move_count; ++index) {
+        if (context.moves[index] == plan_move.move) {
+          present = true;
+          break;
+        }
+      }
+      if (!present) {
+        context.moves[context.move_count++] = plan_move.move;
+      }
+    }
+  }
+}
+
 }  // namespace
 
 void set_option(std::string_view name, int value) noexcept {
   static const std::string plan_bonus = "plan bonus";
   static const std::string plan_extension = "plan extension";
+  static const std::string plan_lmr_matched_delta =
+      "plan lmr matched delta";
+  static const std::string plan_lmr_low_confidence_extra =
+      "plan lmr low confidence extra";
+  static const std::string plan_confidence_threshold =
+      "plan confidence threshold";
+  static const std::string plan_order_bonus = "plan order bonus";
   static const std::string plan_count = "plan count";
   static const std::string prophet_extra = "prophet extra percent";
   static const std::string prophet_threshold = "prophet threshold";
@@ -93,6 +146,14 @@ void set_option(std::string_view name, int value) noexcept {
     settings.plan_bonus = std::max(value, 0);
   } else if (key == plan_extension) {
     settings.plan_extension = value != 0 ? 1 : 0;
+  } else if (key == plan_lmr_matched_delta) {
+    settings.plan_lmr_matched_delta = std::clamp(value, 0, 3);
+  } else if (key == plan_lmr_low_confidence_extra) {
+    settings.plan_lmr_low_confidence_extra = std::clamp(value, 0, 2);
+  } else if (key == plan_confidence_threshold) {
+    settings.plan_confidence_threshold = std::clamp(value, 0, 1000);
+  } else if (key == plan_order_bonus) {
+    settings.plan_order_bonus = std::clamp(value, 0, 100000);
   } else if (key == plan_count) {
     settings.plan_count = std::clamp(value, 0, 8);
   } else if (key == prophet_extra) {
@@ -147,6 +208,18 @@ void on_search_limits(trioxide::search::Limits& limits,
         limits.root_extended_moves = plan_moves;
       }
     }
+  }
+
+  limits.tuning.plan_lmr_matched_delta = settings.plan_lmr_matched_delta;
+  limits.tuning.plan_lmr_low_confidence_extra =
+      settings.plan_lmr_low_confidence_extra;
+  limits.tuning.plan_confidence_threshold =
+      settings.plan_confidence_threshold;
+  limits.tuning.plan_order_bonus = settings.plan_order_bonus;
+  if (settings.plan_lmr_matched_delta > 0 ||
+      settings.plan_lmr_low_confidence_extra > 0 ||
+      settings.plan_order_bonus > 0) {
+    fill_plan_context(position, limits.plan);
   }
 
   if (settings.prophet_extra_percent > 0) {
