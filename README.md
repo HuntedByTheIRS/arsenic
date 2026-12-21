@@ -34,12 +34,12 @@ Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline
 | Peak depth | 8 plies single-threaded and 9 plies with 8 threads in a 1 s startpos search |
 | Estimated Elo | About 2300 to 2400 rated on Lichess blitz and rapid. This is a rough estimate; see the [Arsenic_BOT profile](https://lichess.org/@/Arsenic_BOT) for a more current rating, which may lag |
 | Latest Elo gain | +3.91 +/- 17.06 Elo from `King Count Scale=50` over 800 games at 1+0.01 (and +11.30 +/- 10.02 at depth 5) |
-| Current NNUE network | 768-256-1, 197,121 parameters, 394,268 bytes, trained on 94,540 self-play positions |
+| Current NNUE network | TROXNNUE v4, 512 hidden, 8 output buckets, 803,904 bytes, trained on 1,145,248 HCE self-play positions |
 | Multithreading | `bench 8` runs in 7.80 s at 1 thread and 3.03 s at 8 threads (2.57x), reaching 9 plies instead of 8 in a 1 s startpos search |
 
 ## Strength
 
-Against Stockfish 19 at fixed depth 5, Arsenic scored **69.4% (+142 Elo)** in 400 games against Stockfish depth 2, and **59.8% (+69 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **79.2% (+233 Elo)** over 200 games against Stockfish depth 2.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **72.0% (+164 Elo)** in 400 games against Stockfish depth 2, and **56.2% (+44 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **86.8% (+326 Elo)** over 200 games against Stockfish depth 2.
 
 Ratsbane single-threaded `bench 12` runs at 3.05M NPS on the development machine with the cached evaluation, up from 2.87M in 0.3.9.
 
