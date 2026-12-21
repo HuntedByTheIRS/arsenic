@@ -319,12 +319,14 @@ constexpr Bitboard squares_between(Square from, Square to) noexcept {
 }
 
 struct PinInfo {
-  Bitboard pinned = 0;
-  int count = 0;
-  Square squares[8] = {};
+  Bitboard pinned;
+  int count;
+  Square squares[8];
   // Each mask holds the squares the pinned piece may still target: the pin
   // ray between king and attacker plus the attacker's own square.
-  Bitboard masks[8] = {};
+  Bitboard masks[8];
+
+  PinInfo() noexcept : pinned(0), count(0) {}
 };
 
 Bitboard pin_mask_of(const PinInfo& pins, Square square) noexcept {

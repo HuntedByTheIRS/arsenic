@@ -124,6 +124,41 @@ constexpr std::array<std::array<Bitboard, 64>, 2> make_passed_masks() noexcept {
 
 constexpr auto kPassedMasks = make_passed_masks();
 
+constexpr std::array<Bitboard, 8> make_adjacent_files() noexcept {
+  std::array<Bitboard, 8> masks{};
+  for (int file = 0; file < 8; ++file) {
+    Bitboard mask = 0;
+    if (file > 0) {
+      mask |= bitboard::file_bb(file - 1);
+    }
+    if (file < 7) {
+      mask |= bitboard::file_bb(file + 1);
+    }
+    masks[static_cast<std::size_t>(file)] = mask;
+  }
+  return masks;
+}
+
+constexpr auto kAdjacentFiles = make_adjacent_files();
+
+constexpr std::array<std::array<std::uint8_t, 64>, 64>
+make_king_distances() noexcept {
+  std::array<std::array<std::uint8_t, 64>, 64> table{};
+  for (int a = 0; a < 64; ++a) {
+    for (int b = 0; b < 64; ++b) {
+      const int file_distance = (a & 7) - (b & 7);
+      const int rank_distance = (a >> 3) - (b >> 3);
+      const int file_abs = file_distance < 0 ? -file_distance : file_distance;
+      const int rank_abs = rank_distance < 0 ? -rank_distance : rank_distance;
+      table[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)] =
+          static_cast<std::uint8_t>(file_abs > rank_abs ? file_abs : rank_abs);
+    }
+  }
+  return table;
+}
+
+constexpr auto kKingDistances = make_king_distances();
+
 Parameters make_default_parameters() noexcept {
   Parameters parameters;
   parameters.enable_kpk_bitbase = true;
@@ -205,6 +240,112 @@ Score blend(const TaperedValue& value, int phase) noexcept {
          kMaxPhase;
 }
 
+// Phase-blended parameters. Building this once per phase avoids repeating the
+// tapered blend arithmetic for every evaluated position.
+struct BlendedTerms {
+  Score doubled_pawn_penalty;
+  Score isolated_pawn_penalty;
+  Score passed_pawn_king_bonus;
+  Score passed_pawn_enemy_king_penalty;
+  Score passed_pawn_blockade_penalty;
+  std::array<Score, 8> passed_pawn_bonus;
+  Score pawn_island_penalty;
+  Score backward_pawn_penalty;
+  Score central_pawn_bonus;
+  Score pawn_storm_bonus;
+  Score connected_pawn_bonus;
+  std::array<Score, 6> hanging_piece_penalty;
+  Score rook_open_file_bonus;
+  Score rook_semi_open_file_bonus;
+  Score rook_seventh_rank_bonus;
+  Score knight_outpost_bonus;
+  Score bishop_outpost_bonus;
+  std::array<Score, 6> pawn_threat_penalty;
+  std::array<Score, 6> mobility;
+  std::array<Score, 6> safe_mobility;
+  std::array<Score, 6> trapped_piece_penalty;
+  Score rook_behind_passed_pawn_bonus;
+  Score pawn_shield_bonus;
+  Score king_front_pawn_bonus;
+  Score king_open_file_penalty;
+  Score king_attack_stack_bonus;
+  std::array<Score, 6> king_attack_weight;
+  std::array<Score, 9> king_attacker_count_penalty;
+  Score king_escape_bonus;
+  Score overloaded_defender_penalty;
+  Score bishop_pair_bonus;
+  Score tapered_tempo_bonus;
+};
+
+BlendedTerms make_blended_terms(const Parameters& parameters,
+                                int phase) noexcept {
+  BlendedTerms terms;
+  terms.doubled_pawn_penalty =
+      blend(parameters.doubled_pawn_penalty, phase);
+  terms.isolated_pawn_penalty =
+      blend(parameters.isolated_pawn_penalty, phase);
+  terms.passed_pawn_king_bonus =
+      blend(parameters.passed_pawn_king_bonus, phase);
+  terms.passed_pawn_enemy_king_penalty =
+      blend(parameters.passed_pawn_enemy_king_penalty, phase);
+  terms.passed_pawn_blockade_penalty =
+      blend(parameters.passed_pawn_blockade_penalty, phase);
+  for (int rank = 0; rank < 8; ++rank) {
+    terms.passed_pawn_bonus[rank] =
+        blend(parameters.passed_pawn_bonus[rank], phase);
+  }
+  terms.pawn_island_penalty = blend(parameters.pawn_island_penalty, phase);
+  terms.backward_pawn_penalty = blend(parameters.backward_pawn_penalty, phase);
+  terms.central_pawn_bonus = blend(parameters.central_pawn_bonus, phase);
+  terms.pawn_storm_bonus = blend(parameters.pawn_storm_bonus, phase);
+  terms.connected_pawn_bonus = blend(parameters.connected_pawn_bonus, phase);
+  for (int index = 0; index < 6; ++index) {
+    terms.hanging_piece_penalty[index] =
+        blend(parameters.hanging_piece_penalty[index], phase);
+    terms.pawn_threat_penalty[index] =
+        blend(parameters.pawn_threat_penalty[index], phase);
+    terms.mobility[index] = blend(parameters.mobility[index], phase);
+    terms.safe_mobility[index] = blend(parameters.safe_mobility[index], phase);
+    terms.trapped_piece_penalty[index] =
+        blend(parameters.trapped_piece_penalty[index], phase);
+    terms.king_attack_weight[index] =
+        blend(parameters.king_attack_weight[index], phase);
+  }
+  terms.rook_open_file_bonus =
+      blend(parameters.rook_open_file_bonus, phase);
+  terms.rook_semi_open_file_bonus =
+      blend(parameters.rook_semi_open_file_bonus, phase);
+  terms.rook_seventh_rank_bonus =
+      blend(parameters.rook_seventh_rank_bonus, phase);
+  terms.knight_outpost_bonus = blend(parameters.knight_outpost_bonus, phase);
+  terms.bishop_outpost_bonus = blend(parameters.bishop_outpost_bonus, phase);
+  terms.rook_behind_passed_pawn_bonus =
+      blend(parameters.rook_behind_passed_pawn_bonus, phase);
+  terms.pawn_shield_bonus = blend(parameters.pawn_shield_bonus, phase);
+  terms.king_front_pawn_bonus = blend(parameters.king_front_pawn_bonus, phase);
+  terms.king_open_file_penalty =
+      blend(parameters.king_open_file_penalty, phase);
+  terms.king_attack_stack_bonus =
+      blend(parameters.king_attack_stack_bonus, phase);
+  for (int count = 0; count < 9; ++count) {
+    terms.king_attacker_count_penalty[count] =
+        blend(parameters.king_attacker_count_penalty[count], phase);
+  }
+  terms.king_escape_bonus = blend(parameters.king_escape_bonus, phase);
+  terms.overloaded_defender_penalty =
+      blend(parameters.overloaded_defender_penalty, phase);
+  terms.bishop_pair_bonus = blend(parameters.bishop_pair_bonus, phase);
+  terms.tapered_tempo_bonus = blend(parameters.tapered_tempo_bonus, phase);
+  return terms;
+}
+
+struct BlendCacheEntry {
+  std::uint64_t tag = 0;
+  BlendedTerms terms{};
+};
+
+thread_local std::array<BlendCacheEntry, kMaxPhase + 1> blend_cache{};
+
 int table_index(Color color, Square square) noexcept {
   const int index = static_cast<int>(square);
   return color == Color::White ? index : (index ^ 56);
@@ -216,86 +357,75 @@ int relative_rank(Color color, Square square) noexcept {
 }
 
 Score pawn_structure_score(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
+                           const BlendedTerms& blended) noexcept {
   Score total = 0;
   const Bitboard pawns = position.pieces(color, PieceType::Pawn);
   const Bitboard enemy_pawns =
       position.pieces(types::opposite(color), PieceType::Pawn);
 
-  const Score doubled = blend(parameters.doubled_pawn_penalty, phase);
-  if (doubled != 0) {
-    for (int file = 0; file < 8; ++file) {
-      const int count =
-          bitboard::popcount(pawns & bitboard::file_bb(file));
-      if (count > 1) {
-        total -= doubled * (count - 1);
-      }
+  const Score doubled = blended.doubled_pawn_penalty;
+  const Score isolated = blended.isolated_pawn_penalty;
+  const Score king_support = blended.passed_pawn_king_bonus;
+  const Score enemy_king_block = blended.passed_pawn_enemy_king_penalty;
+  const Score blockade = blended.passed_pawn_blockade_penalty;
+  if (pawns != 0) {
+    if (doubled != 0) {
+      Bitboard files = pawns;
+      files |= files >> 32;
+      files |= files >> 16;
+      files |= files >> 8;
+      const int occupied_files =
+          bitboard::popcount(files & Bitboard{0xFF});
+      const int doubled_count =
+          bitboard::popcount(pawns) - occupied_files;
+      total -= doubled * doubled_count;
     }
-  }
 
-  const Score isolated = blend(parameters.isolated_pawn_penalty, phase);
-  if (isolated != 0) {
+    const Bitboard enemy_occupied =
+        blockade != 0 ? position.occupancy(types::opposite(color)) : 0;
+    const int direction = color == Color::White ? 1 : -1;
+    const Square king = position.king_square(color);
+    const Square enemy_king =
+        enemy_king_block != 0
+            ? position.king_square(types::opposite(color))
+            : Square::None;
+    const int color_index = color == Color::White ? 0 : 1;
     Bitboard remaining = pawns;
     while (remaining != 0) {
       const Square square = bitboard::pop_lsb(remaining);
-      const int file = types::file_of(square);
-      Bitboard adjacent = 0;
-      if (file > 0) {
-        adjacent |= bitboard::file_bb(file - 1);
-      }
-      if (file < 7) {
-        adjacent |= bitboard::file_bb(file + 1);
-      }
-      if ((pawns & adjacent) == 0) {
+      if (isolated != 0 &&
+          (pawns & kAdjacentFiles[static_cast<std::size_t>(
+                        types::file_of(square))]) == 0) {
         total -= isolated;
       }
-    }
-  }
-
-  const Score king_support = blend(parameters.passed_pawn_king_bonus, phase);
-  const Score enemy_king_block =
-      blend(parameters.passed_pawn_enemy_king_penalty, phase);
-  const Score blockade = blend(parameters.passed_pawn_blockade_penalty, phase);
-  const Bitboard enemy_occupied = position.occupancy(types::opposite(color));
-  const int direction = color == Color::White ? 1 : -1;
-  const Square king = position.king_square(color);
-  const Square enemy_king = position.king_square(types::opposite(color));
-  Bitboard remaining = pawns;
-  while (remaining != 0) {
-    const Square square = bitboard::pop_lsb(remaining);
-    const int color_index = color == Color::White ? 0 : 1;
-    if ((enemy_pawns & kPassedMasks[color_index][static_cast<int>(square)]) ==
-        0) {
-      total += blend(parameters.passed_pawn_bonus[relative_rank(color, square)],
-                     phase);
-      if (king != Square::None && king_support != 0) {
-        const int file_distance =
-            std::abs(types::file_of(square) - types::file_of(king));
-        const int rank_distance =
-            std::abs(types::rank_of(square) - types::rank_of(king));
-        const int distance = std::max(file_distance, rank_distance);
-        if (distance < 5) {
-          total += king_support * (5 - distance);
-        }
-      }
-      if (blockade != 0) {
-        const int advance_rank = types::rank_of(square) + direction;
-        if (advance_rank >= 0 && advance_rank < 8) {
-          const Square advance =
-              types::make_square(types::file_of(square), advance_rank);
-          if ((enemy_occupied & bitboard::square_bb(advance)) != 0) {
-            total -= blockade;
+      if ((enemy_pawns & kPassedMasks[color_index][static_cast<int>(square)]) ==
+          0) {
+        total += blended.passed_pawn_bonus[relative_rank(color, square)];
+        if (king != Square::None && king_support != 0) {
+          const int distance =
+              kKingDistances[static_cast<std::size_t>(king)]
+                            [static_cast<std::size_t>(square)];
+          if (distance < 5) {
+            total += king_support * (5 - distance);
           }
         }
-      }
-      if (enemy_king != Square::None && enemy_king_block != 0) {
-        const int file_distance =
-            std::abs(types::file_of(square) - types::file_of(enemy_king));
-        const int rank_distance =
-            std::abs(types::rank_of(square) - types::rank_of(enemy_king));
-        const int distance = std::max(file_distance, rank_distance);
-        if (distance < 5) {
-          total -= enemy_king_block * (5 - distance);
+        if (blockade != 0) {
+          const int advance_rank = types::rank_of(square) + direction;
+          if (advance_rank >= 0 && advance_rank < 8) {
+            const Square advance =
+                types::make_square(types::file_of(square), advance_rank);
+            if ((enemy_occupied & bitboard::square_bb(advance)) != 0) {
+              total -= blockade;
+            }
+          }
+        }
+        if (enemy_king != Square::None && enemy_king_block != 0) {
+          const int distance =
+              kKingDistances[static_cast<std::size_t>(enemy_king)]
+                            [static_cast<std::size_t>(square)];
+          if (distance < 5) {
+            total -= enemy_king_block * (5 - distance);
+          }
         }
       }
     }
@@ -304,8 +434,8 @@ Score pawn_structure_score(const position::Position& position, Color color,
 }
 
 Score pawn_island_score(const position::Position& position, Color color,
-                        const Parameters& parameters, int phase) noexcept {
-  const Score penalty = blend(parameters.pawn_island_penalty, phase);
+                        const BlendedTerms& blended) noexcept {
+  const Score penalty = blended.pawn_island_penalty;
   if (penalty == 0) {
     return 0;
   }
@@ -329,6 +459,10 @@ struct EvalContext {
   Bitboard occupied = 0;
   std::array<Bitboard, 2> pawn_attacks{};
   std::array<Bitboard, 2> attacks{};
+  // Attack bitboard of the piece standing on each occupied square. Filled
+  // once per evaluation so mobility, king safety, and defender terms do not
+  // recompute slider attacks.
+  std::array<Bitboard, 64> piece_attacks;
 };
 
 EvalContext make_eval_context(const position::Position& position) noexcept {
@@ -337,35 +471,51 @@ EvalContext make_eval_context(const position::Position& position) noexcept {
   for (int color_index = 0; color_index < 2; ++color_index) {
     const Color color =
         color_index == 0 ? Color::White : Color::Black;
-    Bitboard pawn_attacks = 0;
+    Bitboard attacks = 0;
     Bitboard pawns = position.pieces(color, PieceType::Pawn);
     while (pawns != 0) {
-      pawn_attacks |= attack::pawn_attacks(color, bitboard::pop_lsb(pawns));
+      const Square square = bitboard::pop_lsb(pawns);
+      const Bitboard piece_attack = attack::pawn_attacks(color, square);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
-    context.pawn_attacks[static_cast<std::size_t>(color_index)] = pawn_attacks;
-    Bitboard attacks = pawn_attacks;
+    context.pawn_attacks[static_cast<std::size_t>(color_index)] = attacks;
     Bitboard knights = position.pieces(color, PieceType::Knight);
     while (knights != 0) {
-      attacks |= attack::knight_attacks(bitboard::pop_lsb(knights));
+      const Square square = bitboard::pop_lsb(knights);
+      const Bitboard piece_attack = attack::knight_attacks(square);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard bishops = position.pieces(color, PieceType::Bishop);
     while (bishops != 0) {
-      attacks |= attack::bishop_attacks(bitboard::pop_lsb(bishops),
-                                        context.occupied);
+      const Square square = bitboard::pop_lsb(bishops);
+      const Bitboard piece_attack =
+          attack::bishop_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard rooks = position.pieces(color, PieceType::Rook);
     while (rooks != 0) {
-      attacks |= attack::rook_attacks(bitboard::pop_lsb(rooks),
-                                      context.occupied);
+      const Square square = bitboard::pop_lsb(rooks);
+      const Bitboard piece_attack =
+          attack::rook_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard queens = position.pieces(color, PieceType::Queen);
     while (queens != 0) {
-      attacks |= attack::queen_attacks(bitboard::pop_lsb(queens),
-                                       context.occupied);
+      const Square square = bitboard::pop_lsb(queens);
+      const Bitboard piece_attack =
+          attack::queen_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     const Square king = position.king_square(color);
     if (king != Square::None) {
-      attacks |= attack::king_attacks(king);
+      const Bitboard piece_attack = attack::king_attacks(king);
+      context.piece_attacks[static_cast<std::size_t>(king)] = piece_attack;
+      attacks |= piece_attack;
     }
     context.attacks[static_cast<std::size_t>(color_index)] = attacks;
   }
@@ -373,13 +523,13 @@ EvalContext make_eval_context(const position::Position& position) noexcept {
 }
 
 Score hanging_piece_score(const position::Position& position, Color color,
-                          const Parameters& parameters, int phase,
+                          const BlendedTerms& blended,
                           const EvalContext& context) noexcept {
   Score penalties[5] = {};
   bool any = false;
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
-    penalties[index] = blend(parameters.hanging_piece_penalty[index], phase);
+    penalties[index] = blended.hanging_piece_penalty[index];
     if (penalties[index] != 0) {
       any = true;
     }
@@ -412,10 +562,10 @@ Score hanging_piece_score(const position::Position& position, Color color,
 }
 
 Score rook_placement_score(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
-  const Score open = blend(parameters.rook_open_file_bonus, phase);
-  const Score semi = blend(parameters.rook_semi_open_file_bonus, phase);
-  const Score seventh = blend(parameters.rook_seventh_rank_bonus, phase);
+                           const BlendedTerms& blended) noexcept {
+  const Score open = blended.rook_open_file_bonus;
+  const Score semi = blended.rook_semi_open_file_bonus;
+  const Score seventh = blended.rook_seventh_rank_bonus;
   if (open == 0 && semi == 0 && seventh == 0) {
     return 0;
   }
@@ -440,8 +590,8 @@ Score rook_placement_score(const position::Position& position, Color color,
 }
 
 Score knight_outpost_score(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
-  const Score bonus = blend(parameters.knight_outpost_bonus, phase);
+                           const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.knight_outpost_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -472,8 +622,8 @@ Score knight_outpost_score(const position::Position& position, Color color,
 }
 
 Score bishop_outpost_score(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
-  const Score bonus = blend(parameters.bishop_outpost_bonus, phase);
+                           const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.bishop_outpost_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -504,8 +654,8 @@ Score bishop_outpost_score(const position::Position& position, Color color,
 }
 
 Score backward_pawn_score(const position::Position& position, Color color,
-                          const Parameters& parameters, int phase) noexcept {
-  const Score penalty = blend(parameters.backward_pawn_penalty, phase);
+                          const BlendedTerms& blended) noexcept {
+  const Score penalty = blended.backward_pawn_penalty;
   if (penalty == 0) {
     return 0;
   }
@@ -558,8 +708,8 @@ Score backward_pawn_score(const position::Position& position, Color color,
 }
 
 Score central_pawn_score(const position::Position& position, Color color,
-                         const Parameters& parameters, int phase) noexcept {
-  const Score bonus = blend(parameters.central_pawn_bonus, phase);
+                         const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.central_pawn_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -579,8 +729,8 @@ Score central_pawn_score(const position::Position& position, Color color,
 }
 
 Score pawn_storm_score(const position::Position& position, Color color,
-                       const Parameters& parameters, int phase) noexcept {
-  const Score bonus = blend(parameters.pawn_storm_bonus, phase);
+                       const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.pawn_storm_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -604,13 +754,13 @@ Score pawn_storm_score(const position::Position& position, Color color,
 }
 
 Score pawn_threat_score(const position::Position& position, Color color,
-                        const Parameters& parameters, int phase,
+                        const BlendedTerms& blended,
                         const EvalContext& context) noexcept {
   Score penalties[5] = {};
   bool any = false;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
-    penalties[index] = blend(parameters.pawn_threat_penalty[index], phase);
+    penalties[index] = blended.pawn_threat_penalty[index];
     if (penalties[index] != 0) {
       any = true;
     }
@@ -639,8 +789,8 @@ Score pawn_threat_score(const position::Position& position, Color color,
 }
 
 Score connected_pawn_score(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
-  const Score bonus = blend(parameters.connected_pawn_bonus, phase);
+                           const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.connected_pawn_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -678,9 +828,8 @@ Score connected_pawn_score(const position::Position& position, Color color,
 
 Score rook_behind_passed_pawn_score(const position::Position& position,
                                     Color color,
-                                    const Parameters& parameters,
-                                    int phase) noexcept {
-  const Score bonus = blend(parameters.rook_behind_passed_pawn_bonus, phase);
+                                    const BlendedTerms& blended) noexcept {
+  const Score bonus = blended.rook_behind_passed_pawn_bonus;
   if (bonus == 0) {
     return 0;
   }
@@ -710,42 +859,56 @@ Score rook_behind_passed_pawn_score(const position::Position& position,
 }
 
 Score mobility_score(const position::Position& position, Color color,
-                     const Parameters& parameters, int phase,
+                     const Parameters& parameters,
+                     const BlendedTerms& blended,
                      const EvalContext& context) noexcept {
   Score total = 0;
-  const Bitboard occupied = context.occupied;
   const Bitboard own_occupied = position.occupancy(color);
   const int trapped_threshold = parameters.trapped_mobility_threshold;
   bool need_safe = false;
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
-    if (blend(parameters.safe_mobility[index], phase) != 0 ||
+    if (blended.safe_mobility[index] != 0 ||
         (trapped_threshold > 0 &&
-         blend(parameters.trapped_piece_penalty[index], phase) != 0)) {
+         blended.trapped_piece_penalty[index] != 0)) {
       need_safe = true;
       break;
     }
   }
+  if (!need_safe) {
+    for (int index = static_cast<int>(PieceType::Knight);
+         index <= static_cast<int>(PieceType::Queen); ++index) {
+      const Score weight = blended.mobility[index];
+      if (weight == 0) {
+        continue;
+      }
+      Bitboard pieces = position.pieces(color, static_cast<PieceType>(index));
+      while (pieces != 0) {
+        const Square square = bitboard::pop_lsb(pieces);
+        const Bitboard moves =
+            context.piece_attacks[static_cast<std::size_t>(square)] &
+            ~own_occupied;
+        total += weight * static_cast<Score>(bitboard::popcount(moves));
+      }
+    }
+    return total;
+  }
   const Bitboard enemy_pawn_attacks =
-      need_safe
-          ? context.pawn_attacks[static_cast<std::size_t>(
-                types::opposite(color))]
-          : Bitboard{0};
-  const auto accumulate = [&](PieceType type, auto&& attacks_for) noexcept {
+      context.pawn_attacks[static_cast<std::size_t>(types::opposite(color))];
+  const auto accumulate = [&](PieceType type) noexcept {
     const int index = static_cast<int>(type);
-    const Score weight = blend(parameters.mobility[index], phase);
-    const Score safe_weight = blend(parameters.safe_mobility[index], phase);
+    const Score weight = blended.mobility[index];
+    const Score safe_weight = blended.safe_mobility[index];
     const Score trapped_weight =
-        trapped_threshold > 0
-            ? blend(parameters.trapped_piece_penalty[index], phase)
-            : 0;
+        trapped_threshold > 0 ? blended.trapped_piece_penalty[index] : 0;
     if (weight == 0 && safe_weight == 0 && trapped_weight == 0) {
       return;
     }
     Bitboard pieces = position.pieces(color, type);
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
-      const Bitboard attacks = attacks_for(square);
+      const Bitboard attacks =
+          context.piece_attacks[static_cast<std::size_t>(square)];
       const Bitboard moves = attacks & ~own_occupied;
       if (weight != 0 || trapped_weight != 0) {
         const Score moves_count =
@@ -773,22 +936,16 @@ Score mobility_score(const position::Position& position, Color color,
       }
     }
   };
-  accumulate(PieceType::Knight,
-             [](Square square) { return attack::knight_attacks(square); });
-  accumulate(PieceType::Bishop, [&](Square square) {
-    return attack::bishop_attacks(square, occupied);
-  });
-  accumulate(PieceType::Rook, [&](Square square) {
-    return attack::rook_attacks(square, occupied);
-  });
-  accumulate(PieceType::Queen, [&](Square square) {
-    return attack::queen_attacks(square, occupied);
-  });
+  accumulate(PieceType::Knight);
+  accumulate(PieceType::Bishop);
+  accumulate(PieceType::Rook);
+  accumulate(PieceType::Queen);
   return total;
 }
 
 Score king_safety_score(const position::Position& position, Color color,
-                        const Parameters& parameters, int phase,
+                        const Parameters& parameters,
+                        const BlendedTerms& blended,
                         const EvalContext& context) noexcept {
   const Square king = position.king_square(color);
   if (king == Square::None) {
@@ -796,7 +953,7 @@ Score king_safety_score(const position::Position& position, Color color,
   }
   Score total = 0;
 
-  const Score shield = blend(parameters.pawn_shield_bonus, phase);
+  const Score shield = blended.pawn_shield_bonus;
   const bool exposure_scales =
       parameters.king_attack_missing_shield_scale != 0 ||
       parameters.king_attack_queen_scale != 0 ||
@@ -833,7 +990,7 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
-  const Score front_pawn = blend(parameters.king_front_pawn_bonus, phase);
+  const Score front_pawn = blended.king_front_pawn_bonus;
   if (front_pawn != 0) {
     const Bitboard pawns = position.pieces(color, PieceType::Pawn);
     const int direction = color == Color::White ? 1 : -1;
@@ -851,7 +1008,7 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
-  const Score open_file = blend(parameters.king_open_file_penalty, phase);
+  const Score open_file = blended.king_open_file_penalty;
   if (open_file != 0) {
     const Bitboard pawns = position.pieces(color, PieceType::Pawn);
     const int king_file = types::file_of(king);
@@ -866,16 +1023,15 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
-  const Bitboard occupied = position.occupancy();
   const Bitboard king_zone =
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
-  const Score stack = blend(parameters.king_attack_stack_bonus, phase);
+  const Score stack = blended.king_attack_stack_bonus;
   Score attack_penalty = 0;
   int attackers = 0;
   for (int index = static_cast<int>(PieceType::Pawn);
        index < static_cast<int>(PieceType::King); ++index) {
-    const Score weight = blend(parameters.king_attack_weight[index], phase);
+    const Score weight = blended.king_attack_weight[index];
     if (weight == 0 && stack == 0) {
       continue;
     }
@@ -884,7 +1040,7 @@ Score king_safety_score(const position::Position& position, Color color,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks =
-          attack::attacks_from(type, enemy, square, occupied);
+          context.piece_attacks[static_cast<std::size_t>(square)];
       if ((attacks & king_zone) != 0) {
         ++attackers;
         attack_penalty += weight;
@@ -895,9 +1051,8 @@ Score king_safety_score(const position::Position& position, Color color,
     attack_penalty += stack * (attackers - 1);
   }
   const int clamp_attackers = attackers > 8 ? 8 : attackers;
-  attack_penalty +=
-      blend(parameters.king_attacker_count_penalty[clamp_attackers], phase);
-  const Score escape = blend(parameters.king_escape_bonus, phase);
+  attack_penalty += blended.king_attacker_count_penalty[clamp_attackers];
+  const Score escape = blended.king_escape_bonus;
   if (escape != 0) {
     const Bitboard own_occupied = position.occupancy(color);
     const Bitboard enemy_attacks =
@@ -928,14 +1083,12 @@ Score king_safety_score(const position::Position& position, Color color,
 }
 
 Score overloaded_defender_score(const position::Position& position,
-                                Color color, const Parameters& parameters,
-                                int phase,
+                                Color color, const BlendedTerms& blended,
                                 const EvalContext& context) noexcept {
-  const Score penalty = blend(parameters.overloaded_defender_penalty, phase);
+  const Score penalty = blended.overloaded_defender_penalty;
   if (penalty == 0) {
     return 0;
   }
-  const Bitboard occupied = context.occupied;
   const Color enemy = types::opposite(color);
   const Bitboard enemy_attacks =
       context.attacks[static_cast<std::size_t>(enemy)];
@@ -956,7 +1109,7 @@ Score overloaded_defender_score(const position::Position& position,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks =
-          attack::attacks_from(type, color, square, occupied);
+          context.piece_attacks[static_cast<std::size_t>(square)];
       const int defended =
           bitboard::popcount(attacks & targets_mask);
       if (defended >= 2) {
@@ -972,7 +1125,7 @@ struct PawnCacheEntry {
   Score scores[2] = {0, 0};
 };
 
-thread_local std::array<PawnCacheEntry, 4096> pawn_cache{};
+thread_local std::array<PawnCacheEntry, 16384> pawn_cache{};
 
 std::uint64_t pawn_parameters_hash(const Parameters& parameters) noexcept {
   std::uint64_t hash = 1469598103934665603ULL;
@@ -1050,24 +1203,35 @@ std::uint64_t pawn_cache_key(const position::Position& position,
 }
 
 Score pawn_terms_for_color(const position::Position& position, Color color,
-                           const Parameters& parameters, int phase) noexcept {
+                           const BlendedTerms& blended) noexcept {
   Score total = 0;
-  total += pawn_structure_score(position, color, parameters, phase);
-  total += pawn_island_score(position, color, parameters, phase);
-  total += backward_pawn_score(position, color, parameters, phase);
-  total += central_pawn_score(position, color, parameters, phase);
-  total += pawn_storm_score(position, color, parameters, phase);
-  total += connected_pawn_score(position, color, parameters, phase);
+  total += pawn_structure_score(position, color, blended);
+  if (blended.pawn_island_penalty != 0) {
+    total += pawn_island_score(position, color, blended);
+  }
+  if (blended.backward_pawn_penalty != 0) {
+    total += backward_pawn_score(position, color, blended);
+  }
+  if (blended.central_pawn_bonus != 0) {
+    total += central_pawn_score(position, color, blended);
+  }
+  if (blended.pawn_storm_bonus != 0) {
+    total += pawn_storm_score(position, color, blended);
+  }
+  if (blended.connected_pawn_bonus != 0) {
+    total += connected_pawn_score(position, color, blended);
+  }
   return total;
 }
 
 std::array<Score, 2> cached_pawn_terms(const position::Position& position,
                                        const Parameters& parameters,
-                                       int phase) noexcept {
-  const Score blockade = blend(parameters.passed_pawn_blockade_penalty, phase);
+                                       int phase,
+                                       const BlendedTerms& blended) noexcept {
+  const Score blockade = blended.passed_pawn_blockade_penalty;
   if (blockade != 0) {
-    return {pawn_terms_for_color(position, Color::White, parameters, phase),
-            pawn_terms_for_color(position, Color::Black, parameters, phase)};
+    return {pawn_terms_for_color(position, Color::White, blended),
+            pawn_terms_for_color(position, Color::Black, blended)};
   }
   const std::uint64_t tag =
       parameters.pawn_cache_tag != 0 ? parameters.pawn_cache_tag
@@ -1078,8 +1242,8 @@ std::array<Score, 2> cached_pawn_terms(const position::Position& position,
     return {pawn_cache[slot].scores[0], pawn_cache[slot].scores[1]};
   }
   std::array<Score, 2> scores = {
-      pawn_terms_for_color(position, Color::White, parameters, phase),
-      pawn_terms_for_color(position, Color::Black, parameters, phase)};
+      pawn_terms_for_color(position, Color::White, blended),
+      pawn_terms_for_color(position, Color::Black, blended)};
   if (key != 0) {
     pawn_cache[slot].key = key;
     pawn_cache[slot].scores[0] = scores[0];
@@ -1089,7 +1253,8 @@ std::array<Score, 2> cached_pawn_terms(const position::Position& position,
 }
 
 Score score_for_color(const position::Position& position, Color color,
-                      const Parameters& parameters, int phase,
+                      const Parameters& parameters,
+                      const BlendedTerms& blended,
                       const EvalContext& context,
                       Score pawn_terms,
                       const std::array<std::array<Score, 64>, 6>& pst) noexcept {
@@ -1107,20 +1272,28 @@ Score score_for_color(const position::Position& position, Color color,
     }
   }
 
-  if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2) {
-    total += blend(parameters.bishop_pair_bonus, phase);
+  if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2 &&
+      blended.bishop_pair_bonus != 0) {
+    total += blended.bishop_pair_bonus;
   }
   total += pawn_terms;
-  total += mobility_score(position, color, parameters, phase, context);
-  total += king_safety_score(position, color, parameters, phase, context);
-  total += rook_placement_score(position, color, parameters, phase);
-  total += knight_outpost_score(position, color, parameters, phase);
-  total += bishop_outpost_score(position, color, parameters, phase);
-  total += pawn_threat_score(position, color, parameters, phase, context);
-  total += hanging_piece_score(position, color, parameters, phase, context);
-  total += overloaded_defender_score(position, color, parameters, phase,
-                                     context);
-  total += rook_behind_passed_pawn_score(position, color, parameters, phase);
+  total += mobility_score(position, color, parameters, blended, context);
+  total += king_safety_score(position, color, parameters, blended, context);
+  total += rook_placement_score(position, color, blended);
+  if (blended.knight_outpost_bonus != 0) {
+    total += knight_outpost_score(position, color, blended);
+  }
+  if (blended.bishop_outpost_bonus != 0) {
+    total += bishop_outpost_score(position, color, blended);
+  }
+  total += pawn_threat_score(position, color, blended, context);
+  total += hanging_piece_score(position, color, blended, context);
+  if (blended.overloaded_defender_penalty != 0) {
+    total += overloaded_defender_score(position, color, blended, context);
+  }
+  if (blended.rook_behind_passed_pawn_bonus != 0) {
+    total += rook_behind_passed_pawn_score(position, color, blended);
+  }
   return total;
 }
 
@@ -1149,6 +1322,66 @@ std::uint64_t parameter_cache_tag(const Parameters& parameters) noexcept {
       mix(static_cast<std::uint16_t>(value));
     }
   }
+  const auto mix_tapered = [&mix](const TaperedValue& value) noexcept {
+    mix(static_cast<std::uint16_t>(value.middlegame));
+    mix(static_cast<std::uint16_t>(value.endgame));
+  };
+  mix_tapered(parameters.bishop_pair_bonus);
+  mix_tapered(parameters.doubled_pawn_penalty);
+  mix_tapered(parameters.isolated_pawn_penalty);
+  for (const TaperedValue& value : parameters.passed_pawn_bonus) {
+    mix_tapered(value);
+  }
+  for (const TaperedValue& value : parameters.mobility) {
+    mix_tapered(value);
+  }
+  for (const TaperedValue& value : parameters.safe_mobility) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.pawn_shield_bonus);
+  for (const TaperedValue& value : parameters.king_attack_weight) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.rook_open_file_bonus);
+  mix_tapered(parameters.rook_semi_open_file_bonus);
+  mix_tapered(parameters.rook_seventh_rank_bonus);
+  mix_tapered(parameters.knight_outpost_bonus);
+  mix_tapered(parameters.king_attack_stack_bonus);
+  for (const TaperedValue& value : parameters.king_attacker_count_penalty) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.king_escape_bonus);
+  for (const TaperedValue& value : parameters.trapped_piece_penalty) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.passed_pawn_king_bonus);
+  for (const TaperedValue& value : parameters.pawn_threat_penalty) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.connected_pawn_bonus);
+  mix_tapered(parameters.rook_behind_passed_pawn_bonus);
+  mix_tapered(parameters.king_open_file_penalty);
+  mix_tapered(parameters.bishop_outpost_bonus);
+  mix_tapered(parameters.backward_pawn_penalty);
+  mix_tapered(parameters.passed_pawn_enemy_king_penalty);
+  mix_tapered(parameters.central_pawn_bonus);
+  mix_tapered(parameters.pawn_storm_bonus);
+  mix_tapered(parameters.passed_pawn_blockade_penalty);
+  for (const TaperedValue& value : parameters.hanging_piece_penalty) {
+    mix_tapered(value);
+  }
+  mix_tapered(parameters.overloaded_defender_penalty);
+  mix_tapered(parameters.pawn_island_penalty);
+  mix_tapered(parameters.king_front_pawn_bonus);
+  mix_tapered(parameters.tapered_tempo_bonus);
+  mix(static_cast<std::uint16_t>(parameters.trapped_mobility_threshold));
+  mix(static_cast<std::uint16_t>(parameters.king_attack_missing_shield_scale));
+  mix(static_cast<std::uint16_t>(parameters.king_attack_queen_scale));
+  mix(static_cast<std::uint16_t>(parameters.king_attack_off_back_rank_scale));
+  mix(static_cast<std::uint16_t>(parameters.king_attack_exposure_min_attackers));
+  mix(static_cast<std::uint16_t>(parameters.tempo_bonus));
+  mix(static_cast<std::uint16_t>(parameters.eval_scale_permille));
+  mix(static_cast<std::uint16_t>(parameters.enable_kpk_bitbase ? 1 : 0));
   return hash;
 }
 
@@ -1171,8 +1404,22 @@ types::Score evaluate(const position::Position& position,
   }
   const int phase = game_phase(position);
   const EvalContext context = make_eval_context(position);
+  BlendedTerms local_blended;
+  const BlendedTerms* blended_ptr = nullptr;
+  if (parameters.pawn_cache_tag != 0) {
+    BlendCacheEntry& entry = blend_cache[static_cast<std::size_t>(phase)];
+    if (entry.tag != parameters.pawn_cache_tag) {
+      entry.terms = make_blended_terms(parameters, phase);
+      entry.tag = parameters.pawn_cache_tag;
+    }
+    blended_ptr = &entry.terms;
+  } else {
+    local_blended = make_blended_terms(parameters, phase);
+    blended_ptr = &local_blended;
+  }
+  const BlendedTerms& blended = *blended_ptr;
   const std::array<Score, 2> pawn_terms =
-      cached_pawn_terms(position, parameters, phase);
+      cached_pawn_terms(position, parameters, phase, blended);
   std::array<std::array<Score, 64>, 6> local_pst{};
   const std::array<std::array<Score, 64>, 6>* pst = nullptr;
   if (parameters.pawn_cache_tag != 0) {
@@ -1187,16 +1434,15 @@ types::Score evaluate(const position::Position& position,
     pst = &local_pst;
   }
   const Score white =
-      score_for_color(position, Color::White, parameters, phase, context,
+      score_for_color(position, Color::White, parameters, blended, context,
                       pawn_terms[0], *pst);
   const Score black =
-      score_for_color(position, Color::Black, parameters, phase, context,
+      score_for_color(position, Color::Black, parameters, blended, context,
                       pawn_terms[1], *pst);
   const Score difference = white - black;
   const Score relative = position.side_to_move() == Color::White ? difference
                                                                  : -difference;
-  Score score = relative + parameters.tempo_bonus +
-                blend(parameters.tapered_tempo_bonus, phase);
+  Score score = relative + parameters.tempo_bonus + blended.tapered_tempo_bonus;
   if (parameters.eval_scale_permille != 0) {
     score = score * parameters.eval_scale_permille / 1000;
   }
@@ -1260,6 +1506,9 @@ void clear_caches() noexcept {
     entry.key = 0;
   }
   pst_cache.tags.fill(0);
+  for (BlendCacheEntry& entry : blend_cache) {
+    entry.tag = 0;
+  }
 }
 
 }  // namespace trioxide::evaluation

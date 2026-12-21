@@ -173,7 +173,7 @@ types::Score evaluate_skeleton(const position::Position& position) noexcept;
 // Clears per-thread evaluation caches. Call after changing Parameters.
 void clear_caches() noexcept;
 
-// Hashes the pawn-structure parameters into a cache tag.
+// Hashes the evaluation parameters into a cache tag.
 std::uint64_t parameter_cache_tag(const Parameters& parameters) noexcept;
 
 // Exact king and pawn versus king lookup. Returns true when the position has

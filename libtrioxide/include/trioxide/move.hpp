@@ -48,13 +48,11 @@ class Move {
   }
 
   constexpr types::PieceType promotion() const noexcept {
-    switch ((data_ >> 12) & 0x07) {
-      case 1: return types::PieceType::Knight;
-      case 2: return types::PieceType::Bishop;
-      case 3: return types::PieceType::Rook;
-      case 4: return types::PieceType::Queen;
-      default: return types::PieceType::None;
+    const auto code = static_cast<unsigned>((data_ >> 12) & 0x07);
+    if (code == 0 || code > 4) {
+      return types::PieceType::None;
     }
+    return static_cast<types::PieceType>(code);
   }
 
   constexpr MoveFlags flags() const noexcept {
@@ -66,23 +64,23 @@ class Move {
   }
 
   constexpr bool is_promotion() const noexcept {
-    return promotion() != types::PieceType::None;
+    return ((data_ >> 12) & 0x07) != 0;
   }
 
   constexpr bool is_capture() const noexcept {
-    return has_flag(flags(), MoveFlags::Capture);
+    return (data_ & (1u << 16)) != 0;
   }
 
   constexpr bool is_en_passant() const noexcept {
-    return has_flag(flags(), MoveFlags::EnPassant);
+    return (data_ & (1u << 17)) != 0;
   }
 
   constexpr bool is_castle() const noexcept {
-    return has_flag(flags(), MoveFlags::Castle);
+    return (data_ & (1u << 18)) != 0;
   }
 
   constexpr bool is_double_push() const noexcept {
-    return has_flag(flags(), MoveFlags::DoublePush);
+    return (data_ & (1u << 19)) != 0;
   }
 
   constexpr std::uint32_t raw() const noexcept {
@@ -93,13 +91,8 @@ class Move {
 
  private:
   static constexpr std::uint32_t promotion_code(types::PieceType promotion) noexcept {
-    switch (promotion) {
-      case types::PieceType::Knight: return 1;
-      case types::PieceType::Bishop: return 2;
-      case types::PieceType::Rook: return 3;
-      case types::PieceType::Queen: return 4;
-      default: return 0;
-    }
+    const auto value = static_cast<unsigned>(promotion);
+    return value >= 1 && value <= 4 ? value : 0u;
   }
 
   static constexpr std::uint32_t encode(types::Square from, types::Square to,

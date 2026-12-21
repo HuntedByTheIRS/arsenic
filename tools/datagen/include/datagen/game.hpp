@@ -42,6 +42,15 @@ struct GameResult {
 GameResult play_game(const Opening& start, const GameSettings& settings,
                      Rng& rng, const trioxide::search::Evaluator& evaluator);
 
+// Same game play with label searches deferred so callers can schedule them.
+GameResult play_game_unlabeled(
+    const Opening& start, const GameSettings& settings, Rng& rng,
+    const trioxide::search::Evaluator& evaluator);
+
+// Runs the label search for one sampled position.
+void label_sample(Sample& sample, const GameSettings& settings,
+                  const trioxide::search::Evaluator& evaluator);
+
 // Opening from a parsed FEN or the start position with no moves played.
 Opening make_fen_opening(const trioxide::position::Position& position);
 

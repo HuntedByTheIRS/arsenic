@@ -178,6 +178,9 @@ void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
 void generate_quiescence_moves(const position::Position& position,
                                std::vector<move::Move>& moves) {
   moves.clear();
+  if (moves.capacity() < kMoveBufferCapacity) {
+    moves.reserve(kMoveBufferCapacity);
+  }
   const Color us = position.side_to_move();
   const Color them = types::opposite(us);
   const Bitboard own = position.occupancy(us);
@@ -497,12 +500,6 @@ class Searcher {
       continuation_correction_history_.assign(kContinuationCorrectionSize, 0);
     }
     skeleton_eval_ = skeleton_eval;
-    for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
-      move_buffers_[ply].reserve(kMoveBufferCapacity);
-      scored_buffers_[ply].reserve(kMoveBufferCapacity);
-      quiet_buffers_[ply].reserve(kMoveBufferCapacity);
-      losing_buffers_[ply].reserve(kMoveBufferCapacity);
-    }
     std::sort(history_keys_.begin(), history_keys_.end());
     history_keys_.erase(std::unique(history_keys_.begin(), history_keys_.end()),
                         history_keys_.end());
@@ -875,10 +872,8 @@ class Searcher {
     }
   }
 
-  [[gnu::always_inline]] inline ScoredMove score_move(
-      const position::Position& position, const move::Move& move,
-      const move::Move& tt_move, int ply) const noexcept {
-    ScoredMove item = score_move_base(position, move, tt_move, ply);
+  void apply_score_extras(const move::Move& move, int ply,
+                          ScoredMove& item) const noexcept {
     if (ply == 0 && root_ordering_bonus_ != 0 &&
         std::find(root_bonus_moves_.begin(), root_bonus_moves_.end(), move) !=
             root_bonus_moves_.end()) {
@@ -898,6 +893,53 @@ class Searcher {
         }
       }
     }
+  }
+
+  int history_score(const position::Position& position,
+                    const move::Move& move, int ply) const noexcept {
+    const int history =
+        history_[color_index(position.side_to_move())]
+                [static_cast<unsigned>(move.from())]
+                [static_cast<unsigned>(move.to())];
+    int total = std::min(history, kHistoryLimit);
+    if (tuning_.pawn_history_weight != 0 && !pawn_history_.empty()) {
+      const int pawn = pawn_history_[pawn_history_index(
+          pawn_history_bucket(position), position.side_to_move(), move)];
+      total += pawn * tuning_.pawn_history_weight / kPawnHistoryDivisor;
+    }
+    if (tuning_.continuation_history_weight != 0 &&
+        !continuation_history_.empty() && ply > 0 && ply < kMaxPly) {
+      const move::Move previous =
+          move_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType previous_piece =
+          piece_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType current_piece =
+          types::type_of(position.piece_on(move.from()));
+      if (!previous.is_null() && static_cast<int>(previous_piece) < 6 &&
+          static_cast<int>(current_piece) < 6) {
+        const int continuation =
+            continuation_history_[continuation_index(
+                position.side_to_move(), previous_piece, previous.to(),
+                current_piece, move.to())];
+        total += continuation * tuning_.continuation_history_weight /
+                 kContinuationHistoryDivisor;
+      }
+    }
+    return total;
+  }
+
+  [[gnu::always_inline]] inline ScoredMove score_move(
+      const position::Position& position, const move::Move& move,
+      const move::Move& tt_move, int ply) const noexcept {
+    ScoredMove item = score_move_base(position, move, tt_move, ply);
+    apply_score_extras(move, ply, item);
+    return item;
+  }
+
+  ScoredMove quiet_move_score(const position::Position& position,
+                              const move::Move& move, int ply) const noexcept {
+    ScoredMove item{move, history_score(position, move, ply)};
+    apply_score_extras(move, ply, item);
     return item;
   }
 
@@ -947,35 +989,7 @@ class Searcher {
         }
       }
     }
-    const int history =
-        history_[color_index(position.side_to_move())]
-                [static_cast<unsigned>(move.from())]
-                [static_cast<unsigned>(move.to())];
-    int total = std::min(history, kHistoryLimit);
-    if (tuning_.pawn_history_weight != 0 && !pawn_history_.empty()) {
-      const int pawn = pawn_history_[pawn_history_index(
-          pawn_history_bucket(position), position.side_to_move(), move)];
-      total += pawn * tuning_.pawn_history_weight / kPawnHistoryDivisor;
-    }
-    if (tuning_.continuation_history_weight != 0 &&
-        !continuation_history_.empty() && ply > 0 && ply < kMaxPly) {
-      const move::Move previous =
-          move_stack_[static_cast<std::size_t>(ply - 1)];
-      const PieceType previous_piece =
-          piece_stack_[static_cast<std::size_t>(ply - 1)];
-      const PieceType current_piece =
-          types::type_of(position.piece_on(move.from()));
-      if (!previous.is_null() && static_cast<int>(previous_piece) < 6 &&
-          static_cast<int>(current_piece) < 6) {
-        const int continuation =
-            continuation_history_[continuation_index(
-                position.side_to_move(), previous_piece, previous.to(),
-                current_piece, move.to())];
-        total += continuation * tuning_.continuation_history_weight /
-                 kContinuationHistoryDivisor;
-      }
-    }
-    return {move, total};
+    return {move, history_score(position, move, ply)};
   }
 
   void order_moves(const position::Position& position,
@@ -983,6 +997,9 @@ class Searcher {
                    std::vector<ScoredMove>& scored, const move::Move& tt_move,
                    int ply) const {
     scored.clear();
+    if (scored.capacity() < moves.size()) {
+      scored.reserve(kMoveBufferCapacity);
+    }
     for (const move::Move& move : moves) {
       ScoredMove item = score_move(position, move, tt_move, ply);
       if (variant_ != 0 && item.score < kCounterMoveScore) {
@@ -1085,6 +1102,12 @@ class Searcher {
           if (!state.wins_ready) {
             wins.clear();
             losses.clear();
+            if (wins.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              wins.reserve(kMoveBufferCapacity);
+            }
+            if (losses.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              losses.reserve(kMoveBufferCapacity);
+            }
             for (const move::Move& move : legal) {
               if (move == state.tt_move) {
                 continue;
@@ -1167,6 +1190,9 @@ class Searcher {
           auto& quiets = quiet_buffers_[static_cast<std::size_t>(ply)];
           if (!state.quiets_ready) {
             quiets.clear();
+            if (quiets.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              quiets.reserve(kMoveBufferCapacity);
+            }
             const move::Move killer1 =
                 killers_[static_cast<std::size_t>(ply)][0];
             const move::Move killer2 =
@@ -1183,23 +1209,50 @@ class Searcher {
                                   [static_cast<unsigned>(previous.to())];
               }
             }
-            for (const move::Move& move : legal) {
-              if (move == state.tt_move || move == killer1 ||
-                  move == killer2 || move == counter) {
-                continue;
+            const bool extras_possible =
+                tuning_.plan_order_bonus != 0 ||
+                (ply == 0 &&
+                 (root_ordering_bonus_ != 0 ||
+                  (tuning_.root_previous_ordering != 0 &&
+                   !root_previous_scores_.empty())));
+            const bool simple_history =
+                variant_ == 0 && !extras_possible &&
+                tuning_.pawn_history_weight == 0 &&
+                tuning_.continuation_history_weight == 0;
+            if (simple_history) {
+              const int color = color_index(position.side_to_move());
+              for (const move::Move& move : legal) {
+                if (move == state.tt_move || move == killer1 ||
+                    move == killer2 || move == counter) {
+                  continue;
+                }
+                if (move.is_capture() || move.is_promotion()) {
+                  continue;
+                }
+                const int history =
+                    history_[color][static_cast<unsigned>(move.from())]
+                            [static_cast<unsigned>(move.to())];
+                quiets.push_back(
+                    {move, std::min(history, kHistoryLimit)});
               }
-              if (move.is_capture() || move.is_promotion()) {
-                continue;
+            } else {
+              for (const move::Move& move : legal) {
+                if (move == state.tt_move || move == killer1 ||
+                    move == killer2 || move == counter) {
+                  continue;
+                }
+                if (move.is_capture() || move.is_promotion()) {
+                  continue;
+                }
+                ScoredMove item = quiet_move_score(position, move, ply);
+                if (variant_ != 0 && item.score < kCounterMoveScore) {
+                  const std::uint32_t mixed =
+                      static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
+                      static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
+                  item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
+                }
+                quiets.push_back(item);
               }
-              ScoredMove item =
-                  score_move(position, move, move::Move::none(), ply);
-              if (variant_ != 0 && item.score < kCounterMoveScore) {
-                const std::uint32_t mixed =
-                    static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
-                    static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
-                item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
-              }
-              quiets.push_back(item);
             }
             state.quiets_ready = true;
             state.index = 0;
