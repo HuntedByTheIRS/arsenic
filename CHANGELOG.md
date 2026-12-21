@@ -58,7 +58,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Changed
 
-- Kept the NNUE hidden-size cap at 1024 after training 512, 768, and 1024 hidden networks on 1,039,874 depth-4 self-play positions. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, with every confidence interval crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M.
+- Kept the NNUE hidden-size cap at 1024 after training 512, 768, and 1024 hidden networks on 1,039,874 depth-4 self-play positions. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, with every confidence interval crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M (`87d0f51`).
 
 ### Removed
 
