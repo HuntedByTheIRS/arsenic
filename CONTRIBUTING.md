@@ -61,31 +61,34 @@ AGENTS.md                notes for automated agents
 
 ## NNUE training and Trioxide Test
 
-`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, and `tools/nnue/arsenic_nnue.py` generates self-play positions, inspects networks, and submits them to Trioxide Test. A contribution path from a fresh checkout:
+`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, `tools/nnue/validate.py` checks a network on held-out text data, and `tools/nnue/arsenic_nnue.py` inspects networks and submits them to Trioxide Test. A contribution path from a fresh checkout:
 
 ```bash
-./build.sh --release --native arsenic
+./build.sh --release --native arsenic datagen
 python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 (cd tools/nnue/bullet && cargo build --release)
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
-  --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64 --write-scores
+build/datagen/datagen --out build/nnue/selfplay.txt \
+  --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
+  --workers 16 --eval handcrafted --openings tools/openings_random.txt
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
   --input build/nnue/selfplay.bullet.txt --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet shuffle \
+  --input build/nnue/selfplay.data \
+  --output build/nnue/selfplay.shuf.data --seed 1
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.data --out-dir build/nnue/bullet --net-id v4_512 \
-  --hidden 512 --superbatches 100 --batch-size 16384 \
-  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
+  --data build/nnue/selfplay.shuf.data --out-dir build/nnue/bullet \
+  --net-id v4_512 --hidden 512 --superbatches 50 \
+  --batch-size 16384 --batches-per-superbatch 6 \
+  --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
+  build/nnue/bullet/v4_512-50/quantised.bin build/nnue/v4_512.nnue \
   --hidden 512 --buckets 8 --eval-scale 400
 ```
 
-The 20-game example in the docs is only a smoke test. Train on hundreds of thousands of positions for a useful candidate, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
+The examples are a starting recipe from the 2026-12-21 tuning study: use the handcrafted evaluator for self-play until a trained network beats it, label sampled positions deeper than play, shuffle the data, keep `--wdl 0.0` with `--eval-scale 400`, and set `--batches-per-superbatch` to positions divided by 16384 so 10M to 20M training positions run in total. Train on hundreds of thousands to millions of positions for a useful candidate, check it with `validate.py` on held-out deep labels, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and tuning tables, and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
 
 ## Build system rules
 

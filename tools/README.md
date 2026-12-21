@@ -273,7 +273,7 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 
 ## Native NNUE datagen
 
-`build/datagen/datagen` is a C++ self-play generator linked directly against libtrioxide. It uses the embedded NNUE network, plays seeded games from the start position or an opening file, and writes quiet positions labeled with the white-relative search score and game result. `./build.sh datagen` builds it, and `./build.sh test` runs `tools/datagen/tests/datagen_test.cpp`.
+`build/datagen/datagen` is a C++ self-play generator linked directly against libtrioxide. It uses the embedded NNUE network by default, plays seeded games from the start position or an opening file, and writes quiet positions labeled with the white-relative search score and game result. `./build.sh datagen` builds it, and `./build.sh test` runs `tools/datagen/tests/datagen_test.cpp`.
 
 ```bash
 ./build.sh --release --native datagen

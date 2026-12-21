@@ -86,15 +86,15 @@ tools/nnue/bullet/target/release/arsenic-bullet shuffle \
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id v4_512 \
-  --hidden 512 --superbatches 30 \
-  --batch-size 16384 --batches-per-superbatch 24 \
+  --hidden 512 --superbatches 50 \
+  --batch-size 16384 --batches-per-superbatch 6 \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400
 ```
 
-The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, keep `--wdl 0.0` and pass `--eval-scale 400`, then export on that scale. The hidden layer defaults to 512 and the engine and trainer accept up to 1024. The 2026-12-21 tuning sweeps found 128 to 512 hidden units within about 1% on held-out deep HCE labels up to 400k positions, while 768 and 1024 were slightly worse, so widen only after benchmarking a much larger dataset. Output buckets stay at eight.
+The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, keep `--wdl 0.0` and pass `--eval-scale 400`, then export on that scale. The hidden layer defaults to 512 and the engine and trainer accept up to 1024. The 2026-12-21 tuning sweeps found 128 to 768 hidden units within about 1% cp MAE up to 1.2M positions, with 1024 no better, so widen only after benchmarking a much larger dataset. Output buckets stay at eight.
 
-A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to the dataset size divided by 16384 so one superbatch is roughly one pass over the data, then pick `--superbatches` so total positions stay around 10M to 30M for hidden 512 (about 50 to 100 epochs on 100k positions, 20 to 30 on 400k). More training than that overfits the label noise. Check each candidate on a held-out deep-labeled set with `validate.py` rather than trusting the training loss.
+A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to the dataset size divided by 16384 so one superbatch is roughly one pass over the data, then pick `--superbatches` so total positions stay around 10M to 20M for hidden 512 (about 50 to 100 epochs on 100k positions, 20 to 30 on 400k). More training than that overfits the label noise. Check each candidate on a held-out deep-labeled set with `validate.py` rather than trusting the training loss.
 
 The step schedule is available with `--lr-schedule step --lr-gamma 0.3 --lr-step N`, which starts at `--lr` and multiplies by gamma every N superbatches. The trainer prints the schedule and refuses one whose last drop cannot apply before `--superbatches`; lower `--lr-step` when that happens. On the tuning datasets cosine and step landed within noise of each other, so cosine stays the default. `shuffle` reorders the 32-byte records in memory with a fixed seed and rejects inputs over 4 GB, which should be split first. Shuffling mattered most early in training and after short runs on tall, narrow data.
 

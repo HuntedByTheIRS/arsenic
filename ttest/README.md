@@ -100,35 +100,38 @@ Training is offline. The Bullet crate in `tools/nnue/bullet` trains a TROXNNUE v
 Contributors work from an Arsenic checkout:
 
 ```bash
-./build.sh --release --native arsenic
+./build.sh --release --native arsenic datagen
 python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 (cd tools/nnue/bullet && cargo build --release)
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
-  --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64 --write-scores
+build/datagen/datagen --out build/nnue/selfplay.txt \
+  --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
+  --workers 16 --eval handcrafted --openings tools/openings_random.txt
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
   --input build/nnue/selfplay.bullet.txt \
   --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet shuffle \
+  --input build/nnue/selfplay.data \
+  --output build/nnue/selfplay.shuf.data --seed 1
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.data \
+  --data build/nnue/selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 100 \
-  --batch-size 16384 --batches-per-superbatch 2 \
+  --hidden 512 --superbatches 50 \
+  --batch-size 16384 --batches-per-superbatch 6 \
   --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
+  --wdl 0.0 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-100/quantised.bin \
+  build/nnue/bullet/my-net-50/quantised.bin \
   build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect \
   --net build/nnue/my-net.nnue
 ```
 
-The Python helper handles self-play data, inspection, and submission; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. Self-play filters checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside real game results; use `--wdl 0.3 --wdl-end 0.75 --eval-scale 400` for that scored data. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. Set `batches-per-superbatch` to about the number of positions divided by the batch size, and raise `superbatches` for longer runs.
+The Python helper handles inspection and submission, and still has a `selfplay` command, but the native `datagen` build is faster and supports deeper label search; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The tuned recipe uses `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and sets `batches-per-superbatch` to the position count divided by `batch-size` so total training positions stay around 10M to 20M. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
 
-The 20-game example on `/nnue` is a smoke test, not a useful training set. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the self-play options, dataset format, manifest fields, and match command. Validation loss is not comparable across different datasets.
+The 20-game example on `/nnue` is a smoke test, not a useful training set. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the tuning tables, self-play options, dataset format, manifest fields, and match command. `validate.py` gives a comparable loss on a fixed held-out dataset; raw validation loss is not comparable across different datasets.
 
 Contributors create a worker key in `/account` and submit the network with `arsenic_nnue.py submit`. The account must be active; pending accounts get a 403 error until an administrator approves them. The server validates the TROXNNUE header and checksum, stores the file privately under the data directory, and records a pending submission. Pending and rejected networks are not published. Accepted networks appear for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`; the `arsenic-nnue` root is reserved for official releases. Submission status and reviewer notes are listed under "My NNUE submissions" on `/account`.
 

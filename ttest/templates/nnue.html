@@ -91,7 +91,7 @@
     </div>
     <p>Generate self-play games with Arsenic, train a TROXNNUE v4 network with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets.</p>
     <dl class="config-list">
-      <dt>Requirements</dt><dd>Rust and Cargo with the CUDA toolkit for Bullet training, Python 3 with NumPy for self-play and submission, and a built Arsenic binary</dd>
+      <dt>Requirements</dt><dd>Rust and Cargo with the CUDA toolkit for Bullet training, Python 3 with NumPy for inspection and submission, and a built datagen binary</dd>
       <dt>Data</dt><dd>Self-play games become one FEN per line with a result token; the helper deduplicates positions and writes <code>build/nnue/selfplay.txt</code></dd>
       <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases. Track status on your account page.</dd>
     </dl>
@@ -107,8 +107,8 @@
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h2>Build Arsenic and the Bullet trainer</h2>
-        <div class="code-copy"><code>./build.sh --release --native arsenic
+        <h2>Build Arsenic, datagen, and the Bullet trainer</h2>
+        <div class="code-copy"><code>./build.sh --release --native arsenic datagen
 (cd tools/nnue/bullet && cargo build --release)</code></div>
         <p>Run from the repository root. The Arsenic build downloads the official network into the binary; python3 and curl or wget are needed unless <code>NNUE_FILE</code> names a local network. The Bullet crate pins the trainer revision and enables CUDA by default.</p>
       </div>
@@ -126,12 +126,10 @@
       <div class="step-num">3</div>
       <div class="step-body">
         <h2>Generate self-play positions</h2>
-        <p>This small run is a smoke test, roughly 480 positions. For usable data, run many more games at higher depth and sample more positions, for example <code>--games 500 --depth 6 --positions-per-game 64</code>. Serious runs need hundreds of thousands of positions.</p>
-        <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
-  --engine build/arsenic/arsenic \
-  --out build/nnue/selfplay.txt \
-  --games 20 --depth 4 --max-plies 100 \
-  --positions-per-game 24 --write-scores</code></div>
+        <p>This small run is a smoke test, roughly 600 positions. For usable data, scale the games up and keep shallow play with a deeper label search; the tuned recipe uses depth 4 play, depth 6 labels, the handcrafted evaluator, and 32 positions per game. Serious runs need hundreds of thousands to millions of positions.</p>
+        <div class="code-copy"><code>build/datagen/datagen --out build/nnue/selfplay.txt \
+  --games 20 --depth 4 --label-depth 6 --positions-per-game 32 \
+  --workers 4 --eval handcrafted --openings tools/openings_random.txt</code></div>
       </div>
     </div>
     <div class="step">
@@ -143,14 +141,17 @@
 tools/nnue/bullet/target/release/arsenic-bullet convert \
   --input build/nnue/selfplay.bullet.txt \
   --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet shuffle \
+  --input build/nnue/selfplay.data \
+  --output build/nnue/selfplay.shuf.data --seed 1
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.data \
+  --data build/nnue/selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 100 \
-  --batch-size 16384 --batches-per-superbatch 2 \
+  --hidden 512 --superbatches 50 \
+  --batch-size 16384 --batches-per-superbatch 1 \
   --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.3 --wdl-end 0.75 --eval-scale 400</code></div>
-        <p>Self-play filters checks and tactical moves by default, and <code>--write-scores</code> keeps white-relative search scores alongside real game results; use the taper flags shown for that scored data. Two-column static labels keep the trainer defaults. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
+  --wdl 0.0 --eval-scale 400</code></div>
+        <p>The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data and shuffles the data before training. For real runs set <code>batches-per-superbatch</code> to the number of positions divided by <code>batch-size</code> so one superbatch is about one epoch, and raise <code>superbatches</code> until total training positions are around 10M to 20M. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
       </div>
     </div>
     <div class="step">
@@ -158,7 +159,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
       <div class="step-body">
         <h2>Export the TROXNNUE v4 network</h2>
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-100/quantised.bin \
+  build/nnue/bullet/my-net-50/quantised.bin \
   build/nnue/my-net.nnue \
   --hidden 512 --buckets 8 --eval-scale 400</code></div>
         <p>Use the same hidden size, buckets, and eval scale as the training run. The export writes a checksummed TROXNNUE v4 file with dual-perspective SCReLU evaluation and eight material output buckets.</p>
