@@ -978,18 +978,37 @@ __attribute__((target("avx2"))) Score evaluate16_avx2(
   std::int64_t total = network.output_bias;
   const __m256i zero = _mm256_setzero_si256();
   const __m256i limit = _mm256_set1_epi16(kActivationLimit);
-  __m256i sum = _mm256_setzero_si256();
+  __m256i sum0 = _mm256_setzero_si256();
+  __m256i sum1 = _mm256_setzero_si256();
   int index = 0;
-  for (; index + 16 <= network.hidden; index += 16) {
+  for (; index + 32 <= network.hidden; index += 32) {
+    for (int block = 0; block < 2; ++block) {
+      const int offset = index + block * 16;
+      __m256i values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
+          &accumulator.values[static_cast<std::size_t>(offset)]));
+      values = _mm256_srai_epi16(values, kActivationShift);
+      values = _mm256_max_epi16(values, zero);
+      values = _mm256_min_epi16(values, limit);
+      const __m256i weights = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(network.output_weights.data() +
+                                           offset));
+      __m256i& sum = block == 0 ? sum0 : sum1;
+      sum = _mm256_add_epi32(sum, _mm256_madd_epi16(values, weights));
+    }
+  }
+  if (index + 16 <= network.hidden) {
     __m256i values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
         &accumulator.values[static_cast<std::size_t>(index)]));
     values = _mm256_srai_epi16(values, kActivationShift);
     values = _mm256_max_epi16(values, zero);
     values = _mm256_min_epi16(values, limit);
     const __m256i weights = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(network.output_weights.data() + index));
-    sum = _mm256_add_epi32(sum, _mm256_madd_epi16(values, weights));
+        reinterpret_cast<const __m256i*>(network.output_weights.data() +
+                                         index));
+    sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(values, weights));
+    index += 16;
   }
+  const __m256i sum = _mm256_add_epi32(sum0, sum1);
   alignas(32) std::int32_t lanes[8];
   _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
   for (const std::int32_t lane : lanes) {
@@ -1018,25 +1037,61 @@ __attribute__((target("avx2"))) Score evaluate_dual16_avx2(
     const __m256i limit = _mm256_set1_epi16(kDualActivationLimit);
     // Each int32 lane sums at most 256 terms of |weight| * 255^2 with
     // |weight| <= 127, which stays below INT32_MAX for hidden <= kMaxHidden.
-    __m256i sum = _mm256_setzero_si256();
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
+    __m256i sum2 = _mm256_setzero_si256();
+    __m256i sum3 = _mm256_setzero_si256();
+    const std::int16_t* ntm_weights = weights + hidden;
     std::size_t index = 0;
-    for (; index + 16 <= hidden; index += 16) {
+    for (; index + 32 <= hidden; index += 32) {
       for (int side = 0; side < 2; ++side) {
         const Accumulator16& accumulator = side == 0 ? stm : ntm;
-        const std::int16_t* side_weights =
-            weights + (side == 0 ? 0 : hidden) + index;
+        const std::int16_t* base_weights = side == 0 ? weights : ntm_weights;
         __m256i activations = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(&accumulator.values[index]));
         activations =
             _mm256_min_epi16(_mm256_max_epi16(activations, zero), limit);
         const __m256i packed_weights = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(side_weights));
-        const __m256i products =
-            _mm256_mullo_epi16(packed_weights, activations);
-        const __m256i pairs = _mm256_madd_epi16(products, activations);
-        sum = _mm256_add_epi32(sum, pairs);
+            reinterpret_cast<const __m256i*>(base_weights + index));
+        __m256i& sum = side == 0 ? sum0 : sum1;
+        sum = _mm256_add_epi32(
+            sum, _mm256_madd_epi16(
+                     _mm256_mullo_epi16(packed_weights, activations),
+                     activations));
+
+        __m256i activations_b = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(&accumulator.values[index + 16]));
+        activations_b =
+            _mm256_min_epi16(_mm256_max_epi16(activations_b, zero), limit);
+        const __m256i packed_weights_b = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(base_weights + index + 16));
+        __m256i& sum_b = side == 0 ? sum2 : sum3;
+        sum_b = _mm256_add_epi32(
+            sum_b, _mm256_madd_epi16(
+                       _mm256_mullo_epi16(packed_weights_b, activations_b),
+                       activations_b));
       }
     }
+    if (index + 16 <= hidden) {
+      for (int side = 0; side < 2; ++side) {
+        const Accumulator16& accumulator = side == 0 ? stm : ntm;
+        const std::int16_t* base_weights = side == 0 ? weights : ntm_weights;
+        __m256i activations = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(&accumulator.values[index]));
+        activations =
+            _mm256_min_epi16(_mm256_max_epi16(activations, zero), limit);
+        const __m256i packed_weights = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(base_weights + index));
+        __m256i& sum = side == 0 ? sum0 : sum1;
+        sum = _mm256_add_epi32(
+            sum, _mm256_madd_epi16(
+                     _mm256_mullo_epi16(packed_weights, activations),
+                     activations));
+      }
+      index += 16;
+    }
+    const __m256i sum = _mm256_add_epi32(_mm256_add_epi32(sum0, sum1),
+                                         _mm256_add_epi32(sum2, sum3));
     alignas(32) std::int32_t lanes[8];
     _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
     std::int64_t total = 0;
@@ -1113,24 +1168,73 @@ __attribute__((target("avx2,avxvnni"))) Score evaluate_dual16_avxvnni(
   const __m256i limit = _mm256_set1_epi16(kDualActivationLimit);
   // Each int32 lane sums at most 256 terms of |weight| * 255^2 with
   // |weight| <= 127, which stays below INT32_MAX for hidden <= kMaxHidden.
-  __m256i sum = _mm256_setzero_si256();
+  // Independent accumulators per side and per 16-column block keep the
+  // vpdpwssd dependency chain off the critical path.
+  __m256i sum_stm0 = _mm256_setzero_si256();
+  __m256i sum_ntm0 = _mm256_setzero_si256();
+  __m256i sum_stm1 = _mm256_setzero_si256();
+  __m256i sum_ntm1 = _mm256_setzero_si256();
+  const std::int16_t* ntm_weights = weights + hidden;
   std::size_t index = 0;
-  for (; index + 16 <= hidden; index += 16) {
-    for (int side = 0; side < 2; ++side) {
-      const Accumulator16& accumulator = side == 0 ? stm : ntm;
-      const std::int16_t* side_weights =
-          weights + (side == 0 ? 0 : hidden) + index;
-      __m256i activations = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(&accumulator.values[index]));
-      activations =
-          _mm256_min_epi16(_mm256_max_epi16(activations, zero), limit);
-      const __m256i packed_weights = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(side_weights));
-      const __m256i products =
-          _mm256_mullo_epi16(packed_weights, activations);
-      sum = _mm256_dpwssd_epi32(sum, products, activations);
-    }
+  for (; index + 32 <= hidden; index += 32) {
+    __m256i activations = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&stm.values[index]));
+    activations = _mm256_min_epi16(_mm256_max_epi16(activations, zero), limit);
+    __m256i packed_weights = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(weights + index));
+    sum_stm0 = _mm256_dpwssd_epi32(
+        sum_stm0, _mm256_mullo_epi16(packed_weights, activations),
+        activations);
+
+    __m256i activations_b = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&ntm.values[index]));
+    activations_b = _mm256_min_epi16(_mm256_max_epi16(activations_b, zero), limit);
+    __m256i packed_weights_b = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(ntm_weights + index));
+    sum_ntm0 = _mm256_dpwssd_epi32(
+        sum_ntm0, _mm256_mullo_epi16(packed_weights_b, activations_b),
+        activations_b);
+
+    __m256i activations_c = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&stm.values[index + 16]));
+    activations_c = _mm256_min_epi16(_mm256_max_epi16(activations_c, zero), limit);
+    __m256i packed_weights_c = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(weights + index + 16));
+    sum_stm1 = _mm256_dpwssd_epi32(
+        sum_stm1, _mm256_mullo_epi16(packed_weights_c, activations_c),
+        activations_c);
+
+    __m256i activations_d = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&ntm.values[index + 16]));
+    activations_d = _mm256_min_epi16(_mm256_max_epi16(activations_d, zero), limit);
+    __m256i packed_weights_d = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(ntm_weights + index + 16));
+    sum_ntm1 = _mm256_dpwssd_epi32(
+        sum_ntm1, _mm256_mullo_epi16(packed_weights_d, activations_d),
+        activations_d);
   }
+  if (index + 16 <= hidden) {
+    __m256i activations = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&stm.values[index]));
+    activations = _mm256_min_epi16(_mm256_max_epi16(activations, zero), limit);
+    __m256i packed_weights = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(weights + index));
+    sum_stm0 = _mm256_dpwssd_epi32(
+        sum_stm0, _mm256_mullo_epi16(packed_weights, activations),
+        activations);
+    __m256i activations_b = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(&ntm.values[index]));
+    activations_b = _mm256_min_epi16(_mm256_max_epi16(activations_b, zero), limit);
+    __m256i packed_weights_b = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(ntm_weights + index));
+    sum_ntm0 = _mm256_dpwssd_epi32(
+        sum_ntm0, _mm256_mullo_epi16(packed_weights_b, activations_b),
+        activations_b);
+    index += 16;
+  }
+  const __m256i sum = _mm256_add_epi32(
+      _mm256_add_epi32(sum_stm0, sum_stm1),
+      _mm256_add_epi32(sum_ntm0, sum_ntm1));
   alignas(32) std::int32_t lanes[8];
   _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
   std::int64_t total = 0;
