@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,60 @@ std::uint32_t fnv1a(std::span<const std::uint8_t> bytes) noexcept {
     hash *= 16777619U;
   }
   return hash;
+}
+
+constexpr int kMaxPositionPieces = 32;
+
+// Conservative bound over any position with at most 32 pieces: each hidden
+// unit can select up to 32 distinct feature rows. The largest possible sum is
+// the bias plus the 32 largest positive weights; the smallest is the bias plus
+// the 32 most negative weights.
+bool compute_accumulator_fits_int16(const Network& network) noexcept {
+  if (network.hidden <= 0) {
+    return false;
+  }
+  constexpr int kTerms = kInputs < kMaxPositionPieces ? kInputs
+                                                       : kMaxPositionPieces;
+  std::array<std::int32_t, kInputs> weights{};
+  const auto hidden = static_cast<std::size_t>(network.hidden);
+  for (int unit = 0; unit < network.hidden; ++unit) {
+    for (int feature = 0; feature < kInputs; ++feature) {
+      weights[static_cast<std::size_t>(feature)] =
+          network.feature_weights[static_cast<std::size_t>(feature) * hidden +
+                                  static_cast<std::size_t>(unit)];
+    }
+    const std::int64_t bias =
+        network.feature_bias[static_cast<std::size_t>(unit)];
+    std::nth_element(weights.begin(), weights.begin() + kTerms,
+                     weights.end(), std::greater<std::int32_t>{});
+    std::int64_t maximum = bias;
+    for (int index = 0; index < kTerms; ++index) {
+      const std::int32_t weight = weights[static_cast<std::size_t>(index)];
+      if (weight <= 0) {
+        break;
+      }
+      maximum += weight;
+    }
+    for (int feature = 0; feature < kInputs; ++feature) {
+      weights[static_cast<std::size_t>(feature)] =
+          network.feature_weights[static_cast<std::size_t>(feature) * hidden +
+                                  static_cast<std::size_t>(unit)];
+    }
+    std::nth_element(weights.begin(), weights.begin() + kTerms,
+                     weights.end());
+    std::int64_t minimum = bias;
+    for (int index = 0; index < kTerms; ++index) {
+      const std::int32_t weight = weights[static_cast<std::size_t>(index)];
+      if (weight >= 0) {
+        break;
+      }
+      minimum += weight;
+    }
+    if (maximum > 32767 || minimum < -32768) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void append_i16(std::vector<std::uint8_t>& bytes, std::int16_t value) {
@@ -183,28 +238,25 @@ void IncrementalEvaluator::bind(const Network& network) noexcept {
   network_ = &network;
   initialized_ = false;
   depth_ = 0;
+  stack16_active_ = false;
 }
 
 void IncrementalEvaluator::reset() noexcept {
   network_ = nullptr;
   initialized_ = false;
   depth_ = 0;
+  stack16_active_ = false;
 }
 
 void IncrementalEvaluator::push_root(
     const Network& network, const position::Position& position) noexcept {
   network_ = &network;
   depth_ = 0;
+  stack16_active_ = network.accumulator_fits_int16;
   if (!network.is_loaded()) {
     return;
   }
-  if (stack_.empty()) {
-    stack_.resize(1);
-  }
-  NodeState& root = stack_.front();
-  reset_accumulator(root.white, network);
-  reset_accumulator(root.black, network);
-  root.board = board_words_of(position);
+  const std::array<std::uint64_t, 8> words = board_words_of(position);
   FeatureChange changes[64];
   int count = 0;
   const auto& current_board = position.board();
@@ -214,7 +266,25 @@ void IncrementalEvaluator::push_root(
       changes[count++] = FeatureChange{piece, static_cast<Square>(index), true};
     }
   }
-  update_accumulators(root.white, root.black, network, changes, count);
+  if (stack16_active_) {
+    if (stack16_.empty()) {
+      stack16_.resize(1);
+    }
+    NodeState16& root = stack16_.front();
+    reset_accumulator(root.white, network);
+    reset_accumulator(root.black, network);
+    root.board = words;
+    update_accumulators(root.white, root.black, network, changes, count);
+  } else {
+    if (stack_.empty()) {
+      stack_.resize(1);
+    }
+    NodeState& root = stack_.front();
+    reset_accumulator(root.white, network);
+    reset_accumulator(root.black, network);
+    root.board = words;
+    update_accumulators(root.white, root.black, network, changes, count);
+  }
   depth_ = 1;
 }
 
@@ -227,17 +297,29 @@ void IncrementalEvaluator::push_child(
   if (!network.is_loaded() || network_ != &network) {
     return;
   }
-  if (stack_.size() <= depth_) {
-    stack_.resize(depth_ + 1);
-  }
-  const NodeState& parent = stack_[depth_ - 1];
-  NodeState& child = stack_[depth_];
   const std::array<std::uint64_t, 8> words = board_words_of(position);
   FeatureChange changes[128];
-  const int count = diff_board_words(parent.board, words, changes);
-  update_accumulators(child.white, child.black, parent.white, parent.black,
-                      network, changes, count);
-  child.board = words;
+  if (stack16_active_) {
+    if (stack16_.size() <= depth_) {
+      stack16_.resize(depth_ + 1);
+    }
+    const NodeState16& parent = stack16_[depth_ - 1];
+    NodeState16& child = stack16_[depth_];
+    const int count = diff_board_words(parent.board, words, changes);
+    update_accumulators(child.white, child.black, parent.white, parent.black,
+                        network, changes, count);
+    child.board = words;
+  } else {
+    if (stack_.size() <= depth_) {
+      stack_.resize(depth_ + 1);
+    }
+    const NodeState& parent = stack_[depth_ - 1];
+    NodeState& child = stack_[depth_];
+    const int count = diff_board_words(parent.board, words, changes);
+    update_accumulators(child.white, child.black, parent.white, parent.black,
+                        network, changes, count);
+    child.board = words;
+  }
   ++depth_;
 }
 
@@ -253,8 +335,18 @@ Score IncrementalEvaluator::evaluate(
     if (!network.is_loaded()) {
       return 0;
     }
-    const NodeState& node = stack_[depth_ - 1];
     const bool white_to_move = position.side_to_move() == Color::White;
+    if (stack16_active_) {
+      const NodeState16& node = stack16_[depth_ - 1];
+      const Accumulator16& active = white_to_move ? node.white : node.black;
+      if (network.format_version == static_cast<int>(kFormatVersionV4)) {
+        const Accumulator16& other = white_to_move ? node.black : node.white;
+        return evaluate_dual(network, active, other,
+                             output_bucket_for(network, position));
+      }
+      return trioxide::nnue::evaluate(network, active);
+    }
+    const NodeState& node = stack_[depth_ - 1];
     const Accumulator& active = white_to_move ? node.white : node.black;
     if (network.format_version == static_cast<int>(kFormatVersionV4)) {
       const Accumulator& other = white_to_move ? node.black : node.white;
@@ -431,6 +523,7 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     }
   }
   network.output_weights_fit_int8 = fits_int8;
+  network.accumulator_fits_int16 = compute_accumulator_fits_int16(network);
   if (dual) {
     network.output_biases.resize(buckets);
     for (std::int32_t& bias : network.output_biases) {
