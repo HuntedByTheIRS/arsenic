@@ -40,6 +40,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Optional structural correction history in shared search, exposed as `Correction History` on Ratsbane (0 disables, 64 applies full strength), with tuning tests and an SPSA config entry (`348bcbf`).
 - Optional search telemetry in `libtrioxide`: `search::Limits::stats` points at a `search::Stats` collector that counts nodes, quiescence nodes, table probes and hits, cutoffs, first move cutoffs, null move, reverse futility, ProbCut, late move pruning, futility, LMR, quiescence stand pat and delta prunes, and singular searches, while leaving ordinary searches untouched (`952c6ae`).
 - UCI `benchstats [depth]` runs the bench positions with telemetry enabled and prints per-position and summary counters as stable `key value` pairs (`dbabf46`).
+- Optional internal iterative reduction, adaptive null-move reduction, and transposition-aware LMR in shared search, exposed as `IIR Min Depth`, `Null Adaptive Margin`, and `TT LMR Weight` on Ratsbane, with tuning tests, a search parity test, and SPSA entries (`0ba34c8`).
 
 ### Removed
 

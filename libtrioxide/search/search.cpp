@@ -51,6 +51,7 @@ constexpr int kSoftMaxFactorPermille = 1500;
 constexpr int kSoftNearScoreChange = 10;
 constexpr int kSoftMidScoreChange = 25;
 constexpr int kSoftWideScoreChange = 60;
+constexpr int kNullAdaptiveMaxExtra = 2;
 
 struct ScoredMove {
   move::Move move;
@@ -1505,6 +1506,10 @@ class Searcher {
     }
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
+    if (tuning_.iir_min_depth > 0 && tt_move.is_null() && !in_check &&
+        depth >= tuning_.iir_min_depth && depth > 1) {
+      --depth;
+    }
 
     Score static_eval = 0;
     Score raw_static_eval = 0;
@@ -1602,9 +1607,18 @@ class Searcher {
         if (stats_ != nullptr) {
           ++stats_->null_move_attempts;
         }
-        const Depth reduction =
+        int reduction =
             tuning_.null_reduction_base +
             (depth >= tuning_.null_extra_reduction_depth ? 1 : 0);
+        if (tuning_.null_adaptive_margin > 0 && eval_score > beta) {
+          const int extra =
+              (eval_score - beta) / tuning_.null_adaptive_margin;
+          reduction += std::clamp(extra, 0, kNullAdaptiveMaxExtra);
+          const int max_reduction = depth > 1 ? depth - 1 : 0;
+          if (reduction > max_reduction) {
+            reduction = max_reduction;
+          }
+        }
         move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
         piece_stack_[static_cast<std::size_t>(ply)] = PieceType::None;
         position::Position null_position = position;
@@ -1843,6 +1857,15 @@ class Searcher {
             reduction = std::max(0, reduction - tuning_.eval_gap_lmr_delta);
           } else if (eval_gap_low) {
             reduction += tuning_.eval_gap_extra_reduction;
+          }
+        }
+        if (tuning_.tt_lmr_weight > 0 && entry.found && !tt_move.is_null() &&
+            entry.depth >= depth - 1) {
+          if (entry.bound == tt::Bound::Upper) {
+            reduction = std::max(0, reduction - tuning_.tt_lmr_weight);
+          } else if (entry.bound == tt::Bound::Lower ||
+                     entry.bound == tt::Bound::Exact) {
+            reduction += tuning_.tt_lmr_weight;
           }
         }
         const Depth max_reduction =

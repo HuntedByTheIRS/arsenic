@@ -84,6 +84,12 @@ void set_option(std::string_view name, int value) noexcept {
     settings.eval_gap_prune = value != 0 ? 1 : 0;
   } else if (key == "eval gap extra reduction") {
     settings.eval_gap_extra_reduction = value;
+  } else if (key == "iir min depth") {
+    settings.iir_min_depth = value;
+  } else if (key == "null adaptive margin") {
+    settings.null_adaptive_margin = value;
+  } else if (key == "tt lmr weight") {
+    settings.tt_lmr_weight = value;
   }
 }
 

@@ -36,6 +36,10 @@ int main() {
   check(limits.tuning.defensive_prune_permille == 1000,
         "defensive pruning starts symmetric");
   check(limits.tuning.eval_gap_threshold == 0, "eval gap gate starts off");
+  check(limits.tuning.iir_min_depth == 0, "iir starts off");
+  check(limits.tuning.null_adaptive_margin == 0,
+        "adaptive null reduction starts off");
+  check(limits.tuning.tt_lmr_weight == 0, "tt lmr starts off");
 
   set_option("LMR Scale", 45);
   set_option("RFP Margin", 80);
@@ -52,6 +56,9 @@ int main() {
   set_option("Eval Gap LMR Delta", 2);
   set_option("Eval Gap Prune", 0);
   set_option("Eval Gap Extra Reduction", 1);
+  set_option("IIR Min Depth", 4);
+  set_option("Null Adaptive Margin", 90);
+  set_option("TT LMR Weight", 2);
   apply(limits);
   check(limits.tuning.lmr_scale == 45, "lmr option reaches limits");
   check(limits.tuning.rfp_margin == 80, "rfp option reaches limits");
@@ -79,6 +86,10 @@ int main() {
         "eval gap prune option reaches limits");
   check(limits.tuning.eval_gap_extra_reduction == 1,
         "eval gap extra reduction option reaches limits");
+  check(limits.tuning.iir_min_depth == 4, "iir option reaches limits");
+  check(limits.tuning.null_adaptive_margin == 90,
+        "adaptive null option reaches limits");
+  check(limits.tuning.tt_lmr_weight == 2, "tt lmr option reaches limits");
 
   set_option("unknown option", 7);
   apply(limits);
@@ -88,6 +99,10 @@ int main() {
   apply(limits);
   check(limits.tuning.lmr_scale == 30 && limits.tuning.root_previous_ordering == 0,
         "reset restores defaults");
+  check(limits.tuning.iir_min_depth == 0 &&
+            limits.tuning.null_adaptive_margin == 0 &&
+            limits.tuning.tt_lmr_weight == 0,
+        "reset turns experimental reductions off");
 
   if (failures != 0) {
     return 1;
