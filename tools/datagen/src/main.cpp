@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <cstdint>
@@ -335,6 +336,33 @@ bool validate_config(const Config& config, std::string& error) {
 
 std::optional<trioxide::nnue::Network> active_network;
 
+struct HandcraftedCacheEntry {
+  std::uint64_t key = 0;
+  trioxide::types::Score score = 0;
+};
+
+constexpr std::size_t kHandcraftedCacheSize = 1u << 16;
+thread_local std::array<HandcraftedCacheEntry, kHandcraftedCacheSize>
+    handcrafted_cache{};
+
+trioxide::types::Score evaluate_handcrafted(
+    const trioxide::position::Position& position) noexcept {
+  const std::uint64_t key = position.key();
+  if (key == 0) {
+    return trioxide::evaluation::evaluate(position);
+  }
+  HandcraftedCacheEntry& entry =
+      handcrafted_cache[static_cast<std::size_t>(key) &
+                        (kHandcraftedCacheSize - 1)];
+  if (entry.key == key) {
+    return entry.score;
+  }
+  const trioxide::types::Score score = trioxide::evaluation::evaluate(position);
+  entry.key = key;
+  entry.score = score;
+  return score;
+}
+
 struct NnueThreadState {
   trioxide::nnue::IncrementalEvaluator evaluator;
   bool bound = false;
@@ -418,7 +446,7 @@ int main(int argc, char** argv) {
     evaluator.push = &push_nnue;
     evaluator.pop = &pop_nnue;
   } else {
-    evaluator.evaluate = &trioxide::evaluation::evaluate;
+    evaluator.evaluate = &evaluate_handcrafted;
     evaluator.push = nullptr;
     evaluator.pop = nullptr;
   }
