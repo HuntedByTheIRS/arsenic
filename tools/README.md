@@ -405,4 +405,6 @@ to another path, or to an empty string to disable the book. The config also
 enables Lichess endgame tablebase probing through `UseTablebase`; set
 `LICHESS_TABLEBASE=0` to turn it off. It sets lichess-bot's `move_overhead` to
 200 ms; `LICHESS_MOVE_OVERHEAD` overrides that value. Pondering is enabled by
-default and `LICHESS_PONDER=0` disables it.
+default and `LICHESS_PONDER=0` disables it. Pass `--config PATH` to use an
+existing lichess-bot config instead of generating one. The file is left
+untouched, and `LICHESS_API_KEY` is only needed with `--setup-bot`.

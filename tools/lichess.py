@@ -27,7 +27,7 @@ TABLEBASE = os.environ.get("LICHESS_TABLEBASE", "1")
 
 def usage() -> None:
     print(
-        "usage: tools/lichess.py [--bot=arsenic|ratsbane] [arsenic|ratsbane] [--setup] [--setup-bot]"
+        "usage: tools/lichess.py [--bot=arsenic|ratsbane] [arsenic|ratsbane] [--config PATH] [--setup] [--setup-bot]"
     )
     print()
     print(
@@ -35,6 +35,12 @@ def usage() -> None:
     )
     print(
         "chosen engine, and runs the bot. LICHESS_API_KEY must be set in the environment."
+    )
+    print(
+        "  --config PATH use an existing lichess-bot config instead of generating one"
+    )
+    print(
+        "                (LICHESS_API_KEY is not required unless --setup-bot is used)"
     )
     print(
         "  --setup       prepare everything and write the config, but do not connect"
@@ -170,6 +176,7 @@ def main() -> int:
     engine = "arsenic"
     setup_only = False
     setup_bot = False
+    config_override: Path | None = None
 
     args = sys.argv[1:]
     index = 0
@@ -187,6 +194,20 @@ def main() -> int:
                 return 2
             engine = select_bot(args[index])
             index += 1
+        elif arg.startswith("--config="):
+            value = arg[len("--config=") :]
+            if not value:
+                print("--config requires a path", file=sys.stderr)
+                usage()
+                return 2
+            config_override = Path(value)
+        elif arg == "--config":
+            if index >= len(args):
+                print("--config requires a path", file=sys.stderr)
+                usage()
+                return 2
+            config_override = Path(args[index])
+            index += 1
         elif arg == "--setup":
             setup_only = True
         elif arg == "--setup-bot":
@@ -199,14 +220,28 @@ def main() -> int:
             usage()
             return 2
 
+    config_path = CONFIG
+    if config_override is not None:
+        config_path = config_override.expanduser().resolve()
+        if not config_path.is_file():
+            print(f"error: config file not found: {config_path}", file=sys.stderr)
+            return 1
+
     token = os.environ.get("LICHESS_API_KEY", "")
     if not token:
-        print("error: LICHESS_API_KEY is not set", file=sys.stderr)
-        print(
-            "create a token at https://lichess.org/account/oauth/token and export LICHESS_API_KEY",
-            file=sys.stderr,
-        )
-        return 1
+        if config_override is None:
+            print("error: LICHESS_API_KEY is not set", file=sys.stderr)
+            print(
+                "create a token at https://lichess.org/account/oauth/token and export LICHESS_API_KEY",
+                file=sys.stderr,
+            )
+            return 1
+        if setup_bot:
+            print(
+                "error: LICHESS_API_KEY is not set, and --setup-bot needs it",
+                file=sys.stderr,
+            )
+            return 1
 
     if not BOT_DIR.is_dir():
         BOT_DIR.parent.mkdir(parents=True, exist_ok=True)
@@ -264,20 +299,23 @@ def main() -> int:
             )
         stamp.touch()
 
-    print(f"writing lichess-bot config for {engine}")
-    write_config(
-        BOT_DIR / "config.yml.default",
-        CONFIG,
-        token,
-        ROOT / "build" / engine,
-        engine,
-        os.environ.get("LICHESS_HASH") or "256",
-        os.environ.get("LICHESS_THREADS") or "8",
-        BOOK_PATH,
-        TABLEBASE,
-        os.environ.get("LICHESS_MOVE_OVERHEAD") or "200",
-        os.environ.get("LICHESS_PONDER") or "1",
-    )
+    if config_override is None:
+        print(f"writing lichess-bot config for {engine}")
+        write_config(
+            BOT_DIR / "config.yml.default",
+            config_path,
+            token,
+            ROOT / "build" / engine,
+            engine,
+            os.environ.get("LICHESS_HASH") or "256",
+            os.environ.get("LICHESS_THREADS") or "8",
+            BOOK_PATH,
+            TABLEBASE,
+            os.environ.get("LICHESS_MOVE_OVERHEAD") or "200",
+            os.environ.get("LICHESS_PONDER") or "1",
+        )
+    else:
+        print(f"using lichess-bot config {config_path}")
 
     if setup_bot:
         username, title = fetch_account(token)
@@ -299,8 +337,8 @@ def main() -> int:
 
     if setup_only:
         print("setup complete")
-        print(f"config: {CONFIG}")
-        print(f"run: {venv_python} {BOT_DIR / 'lichess-bot.py'} --config {CONFIG}")
+        print(f"config: {config_path}")
+        print(f"run: {venv_python} {BOT_DIR / 'lichess-bot.py'} --config {config_path}")
         return 0
 
     return subprocess.call(
@@ -308,7 +346,7 @@ def main() -> int:
             str(venv_python),
             str(BOT_DIR / "lichess-bot.py"),
             "--config",
-            str(CONFIG),
+            str(config_path),
         ],
         cwd=str(BOT_DIR),
     )
