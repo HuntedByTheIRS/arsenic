@@ -104,7 +104,7 @@ python3 -m venv ~/.venvs/nnue
 (cd tools/nnue/bullet && cargo build --release)
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64
+  --games 500 --depth 6 --positions-per-game 64 --write-scores
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
@@ -115,15 +115,15 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 2 \
-  --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 271.5856
+  --lr 0.001 --final-lr 0.00001
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/my-net-100/quantised.bin \
-  build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 271.5856
+  build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect \
   --net build/nnue/my-net.nnue
 ```
 
-The Python helper handles self-play data, inspection, and submission; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. `bullet_data.py` converts both probabilities and result tokens into white-relative centipawn targets with the Arsenic WDL scale (`0.00368208`), so use `--eval-scale 271.5856` (the reciprocal) and `--wdl 0.0` for all labels in this workflow. Set `batches-per-superbatch` to about the number of positions divided by the batch size, and raise `superbatches` for longer runs.
+The Python helper handles self-play data, inspection, and submission; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. Self-play filters checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside results for the default WDL taper from 0.3 to 0.75 at eval scale 400. For two-column static labels without search scores, pass `--wdl 0.0 --eval-scale 271.5856` to training and export. Set `batches-per-superbatch` to about the number of positions divided by the batch size, and raise `superbatches` for longer runs.
 
 The 20-game example on `/nnue` is a smoke test, not a useful training set. Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the self-play options, dataset format, manifest fields, and match command. Validation loss is not comparable across different datasets.
 

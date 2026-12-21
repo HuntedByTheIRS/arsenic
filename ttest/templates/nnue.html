@@ -131,7 +131,7 @@
   --engine build/arsenic/arsenic \
   --out build/nnue/selfplay.txt \
   --games 20 --depth 4 --max-plies 100 \
-  --positions-per-game 24</code></div>
+  --positions-per-game 24 --write-scores</code></div>
       </div>
     </div>
     <div class="step">
@@ -148,9 +148,8 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 2 \
-  --lr 0.001 --final-lr 0.00001 --wdl 0.0 \
-  --eval-scale 271.5856</code></div>
-        <p><code>bullet_data.py</code> converts probabilities and result tokens into white-relative centipawn targets using the Arsenic WDL scale. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
+  --lr 0.001 --final-lr 0.00001</code></div>
+        <p>Self-play filters checks and tactical moves by default, and <code>--write-scores</code> keeps white-relative search scores alongside game results for the default WDL taper from 0.3 to 0.75 at eval scale 400. Set <code>batches-per-superbatch</code> to about the number of positions divided by <code>batch-size</code>, and raise <code>superbatches</code> for longer runs. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>.</p>
       </div>
     </div>
     <div class="step">
@@ -160,7 +159,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/my-net-100/quantised.bin \
   build/nnue/my-net.nnue \
-  --hidden 512 --buckets 8 --eval-scale 271.5856</code></div>
+  --hidden 512 --buckets 8 --eval-scale 400</code></div>
         <p>Use the same hidden size, buckets, and eval scale as the training run. The export writes a checksummed TROXNNUE v4 file with dual-perspective SCReLU evaluation and eight material output buckets.</p>
       </div>
     </div>

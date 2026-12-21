@@ -70,7 +70,7 @@ python3 -m venv ~/.venvs/nnue
 (cd tools/nnue/bullet && cargo build --release)
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64
+  --games 500 --depth 6 --positions-per-game 64 --write-scores
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
@@ -78,11 +78,10 @@ tools/nnue/bullet/target/release/arsenic-bullet convert \
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/selfplay.data --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 100 --batch-size 16384 \
-  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.0 --eval-scale 271.5856
+  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
-  --hidden 512 --buckets 8 --eval-scale 271.5856
+  --hidden 512 --buckets 8 --eval-scale 400
 ```
 
 The 20-game example in the docs is only a smoke test. Train on hundreds of thousands of positions for a useful candidate, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
