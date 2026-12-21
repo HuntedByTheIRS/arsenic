@@ -185,63 +185,84 @@ void generate_quiescence_moves(const position::Position& position,
   const Bitboard occupied = own | enemy;
   const Square ep_square = position.ep_square();
   const int rank_step = us == Color::White ? 1 : -1;
-  const int promotion_rank = us == Color::White ? 7 : 0;
 
+  const Bitboard promotion_source =
+      us == Color::White ? (Bitboard{0xFFULL} << 48) : (Bitboard{0xFFULL} << 8);
+  const Bitboard ep_bit = ep_square == Square::None
+                              ? Bitboard{0}
+                              : bitboard::square_bb(ep_square);
   Bitboard pawns = position.pieces(us, PieceType::Pawn);
   while (pawns != 0) {
     const Square from = bitboard::pop_lsb(pawns);
-    const int file = types::file_of(from);
-    const int rank = types::rank_of(from);
-    const int next_rank = rank + rank_step;
-    if (next_rank < 0 || next_rank >= 8) {
-      continue;
-    }
-    for (int file_delta = -1; file_delta <= 1; file_delta += 2) {
-      const int target_file = file + file_delta;
-      if (target_file < 0 || target_file >= 8) {
-        continue;
+    const Bitboard attacks = attack::pawn_attacks(us, from);
+    const bool promotes = (bitboard::square_bb(from) & promotion_source) != 0;
+    Bitboard targets = attacks & enemy;
+    if (promotes) {
+      while (targets != 0) {
+        const Square to = bitboard::pop_lsb(targets);
+        add_promotions(moves, from, to, move::MoveFlags::Capture);
       }
-      const Square to = types::make_square(target_file, next_rank);
-      const types::Piece occupant = position.piece_on(to);
-      if (occupant != types::Piece::None) {
-        if (types::color_of(occupant) != them) {
-          continue;
-        }
-        if (next_rank == promotion_rank) {
-          add_promotions(moves, from, to, move::MoveFlags::Capture);
-        } else {
-          moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
-        }
-      } else if (to == ep_square) {
-        const Square captured = types::make_square(target_file, rank);
-        if (position.piece_on(captured) ==
-            types::make_piece(them, PieceType::Pawn)) {
-          moves.emplace_back(from, to, PieceType::None,
-                             move::MoveFlags::Capture | move::MoveFlags::EnPassant);
-        }
-      }
-    }
-    if (next_rank == promotion_rank) {
-      const Square to = types::make_square(file, next_rank);
-      if (position.is_empty(to)) {
-        add_promotions(moves, from, to, move::MoveFlags::None);
-      }
-    }
-  }
-
-  constexpr PieceType kCapturePieceTypes[] = {
-      PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen,
-  };
-  for (const PieceType type : kCapturePieceTypes) {
-    Bitboard pieces = position.pieces(us, type);
-    while (pieces != 0) {
-      const Square from = bitboard::pop_lsb(pieces);
-      Bitboard targets =
-          attack::attacks_from(type, us, from, occupied) & enemy;
+    } else {
       while (targets != 0) {
         const Square to = bitboard::pop_lsb(targets);
         moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
       }
+    }
+    if (promotes) {
+      const Square to = types::make_square(types::file_of(from),
+                                           types::rank_of(from) + rank_step);
+      if (static_cast<unsigned>(to) < 64 && position.is_empty(to)) {
+        add_promotions(moves, from, to, move::MoveFlags::None);
+      }
+    }
+    if ((attacks & ep_bit) != 0 && position.is_empty(ep_square)) {
+      const int captured_rank = rank_of(from);
+      const Square captured = types::make_square(types::file_of(ep_square),
+                                                 captured_rank);
+      if (position.piece_on(captured) ==
+          types::make_piece(them, PieceType::Pawn)) {
+        moves.emplace_back(from, ep_square, PieceType::None,
+                           move::MoveFlags::Capture | move::MoveFlags::EnPassant);
+      }
+    }
+  }
+
+  Bitboard pieces = position.pieces(us, PieceType::Knight);
+  while (pieces != 0) {
+    const Square from = bitboard::pop_lsb(pieces);
+    Bitboard targets = attack::knight_attacks(from) & enemy;
+    while (targets != 0) {
+      const Square to = bitboard::pop_lsb(targets);
+      moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
+    }
+  }
+  pieces = position.pieces(us, PieceType::Bishop);
+  while (pieces != 0) {
+    const Square from = bitboard::pop_lsb(pieces);
+    Bitboard targets = attack::bishop_attacks(from, occupied) & enemy;
+    while (targets != 0) {
+      const Square to = bitboard::pop_lsb(targets);
+      moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
+    }
+  }
+  pieces = position.pieces(us, PieceType::Rook);
+  while (pieces != 0) {
+    const Square from = bitboard::pop_lsb(pieces);
+    Bitboard targets = attack::rook_attacks(from, occupied) & enemy;
+    while (targets != 0) {
+      const Square to = bitboard::pop_lsb(targets);
+      moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
+    }
+  }
+  pieces = position.pieces(us, PieceType::Queen);
+  while (pieces != 0) {
+    const Square from = bitboard::pop_lsb(pieces);
+    Bitboard targets = (attack::bishop_attacks(from, occupied) |
+                        attack::rook_attacks(from, occupied)) &
+                       enemy;
+    while (targets != 0) {
+      const Square to = bitboard::pop_lsb(targets);
+      moves.emplace_back(from, to, PieceType::None, move::MoveFlags::Capture);
     }
   }
 
