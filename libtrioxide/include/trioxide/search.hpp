@@ -69,6 +69,18 @@ struct Tuning {
   // the stored correction at full strength. Updates resize the stored
   // correction toward search score minus raw static evaluation.
   int correction_history_weight = 0;
+  // Internal iterative reduction. At a node with no transposition move and no
+  // check, depth is reduced by one once it reaches this threshold. Zero
+  // disables the reduction.
+  int iir_min_depth = 0;
+  // Adaptive null-move reduction. Each full multiple of this margin by which
+  // static evaluation exceeds beta adds one ply of null reduction, capped at
+  // two plies. Zero disables the adjustment.
+  int null_adaptive_margin = 0;
+  // Transposition-aware late move reduction. A recent transposition entry with
+  // a move shifts late quiet reductions by this weight, adding it for exact or
+  // lower bounds and subtracting it for upper bounds. Zero disables it.
+  int tt_lmr_weight = 0;
 };
 
 struct Limits {

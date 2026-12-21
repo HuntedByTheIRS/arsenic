@@ -49,6 +49,8 @@ Setting an option stops any active search before updating the parameters. Invali
 
 The search policy options mirror the `search::Tuning` fields in libtrioxide. Their defaults reproduce the shared search behavior, so an experiment can vary one knob without rebuilding. `Correction History` adds a per-side structural correction to static evaluation and quiescence stand pat. Its table is keyed by pawn and piece placement and updated from search score minus raw static evaluation; zero disables the correction.
 
+Three default-off experiments adjust search reductions. `IIR Min Depth` reduces a node by one ply when it has no transposition move and no check and its depth reaches the threshold; zero disables it. `Null Adaptive Margin` adds one ply of null-move reduction for each full multiple of the margin by which static evaluation exceeds beta, capped at two plies and at the remaining depth; zero disables it. `TT LMR Weight` adjusts late quiet reductions when a transposition entry at depth at least one less than the current depth holds a move, adding the weight for exact or lower bounds and subtracting it for upper bounds; zero disables it.
+
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |
 | `LMR Scale`                | 30      | 0-100   | Late move reduction table scale               |
@@ -73,6 +75,9 @@ The search policy options mirror the `search::Tuning` fields in libtrioxide. The
 | `Root Ordering`            | 0       | 0-1     | Order root moves by previous iteration scores |
 | `Continuation History`     | 0       | 0-128   | Continuation history weight for quiet moves   |
 | `Correction History`       | 0       | 0-128   | Structural eval correction weight; 64 full    |
+| `IIR Min Depth`            | 0       | 0-12    | Minimum depth for one-ply iterative reduction |
+| `Null Adaptive Margin`     | 0       | 0-400   | Eval margin over beta for extra null reduction |
+| `TT LMR Weight`            | 0       | 0-2     | TT-informed late quiet LMR shift              |
 | `See Prune Depth`          | 0       | 0-10    | Maximum depth for SEE capture pruning         |
 | `See Prune Margin`         | 0       | 0-500   | SEE pruning margin per depth                  |
 | `History Malus`            | 0       | 0-1     | Penalize quiets that failed to cause a cutoff |

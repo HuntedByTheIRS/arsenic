@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr std::array<trioxide::uci::SpinOption, 53> kExperimentOptions{{
+constexpr std::array<trioxide::uci::SpinOption, 56> kExperimentOptions{{
     {"King Attack Scale", 150, 25, 300},
     {"King Attack Stack Scale", 200, 0, 400},
     {"Mobility Scale", 125, 0, 250},
@@ -46,6 +46,9 @@ constexpr std::array<trioxide::uci::SpinOption, 53> kExperimentOptions{{
     {"Root Ordering", 0, 0, 1},
     {"Continuation History", 0, 0, 128},
     {"Correction History", 0, 0, 128},
+    {"IIR Min Depth", 0, 0, 12},
+    {"Null Adaptive Margin", 0, 0, 400},
+    {"TT LMR Weight", 0, 0, 2},
     {"See Prune Depth", 0, 0, 10},
     {"See Prune Margin", 0, 0, 500},
     {"History Malus", 0, 0, 1},

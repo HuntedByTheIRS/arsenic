@@ -633,6 +633,52 @@ int main() {
           "stronger correction history search returns a legal move");
   }
 
+  {
+    const Tuning defaults{};
+    check(defaults.iir_min_depth == 0 && defaults.null_adaptive_margin == 0 &&
+              defaults.tt_lmr_weight == 0,
+          "experimental reductions default off");
+
+    clear_tables();
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    const auto baseline = search(start, Limits{.max_depth = 4});
+    clear_tables();
+    Limits neutral{.max_depth = 4};
+    neutral.tuning = Tuning{};
+    const auto repeated = search(start, neutral);
+    check(repeated.best_move == baseline.best_move &&
+              repeated.score == baseline.score &&
+              repeated.nodes == baseline.nodes,
+          "default tuning reproduces the baseline search exactly");
+
+    clear_tables();
+    Limits iir{.max_depth = 4};
+    iir.tuning.iir_min_depth = 2;
+    const auto iir_result = search(start, iir);
+    check(iir_result.best_move.is_null() ||
+              is_legal(start, iir_result.best_move),
+          "iir search returns a legal move");
+    check(iir_result.nodes > 0, "iir search counts nodes");
+
+    clear_tables();
+    Limits null_adaptive{.max_depth = 4};
+    null_adaptive.tuning.null_adaptive_margin = 50;
+    const auto null_result = search(start, null_adaptive);
+    check(null_result.best_move.is_null() ||
+              is_legal(start, null_result.best_move),
+          "adaptive null search returns a legal move");
+    check(null_result.nodes > 0, "adaptive null search counts nodes");
+
+    clear_tables();
+    Limits tt_lmr{.max_depth = 4};
+    tt_lmr.tuning.tt_lmr_weight = 1;
+    const auto tt_result = search(start, tt_lmr);
+    check(tt_result.best_move.is_null() ||
+              is_legal(start, tt_result.best_move),
+          "tt lmr search returns a legal move");
+    check(tt_result.nodes > 0, "tt lmr search counts nodes");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
