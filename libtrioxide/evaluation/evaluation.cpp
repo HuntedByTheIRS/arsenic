@@ -124,6 +124,41 @@ constexpr std::array<std::array<Bitboard, 64>, 2> make_passed_masks() noexcept {
 
 constexpr auto kPassedMasks = make_passed_masks();
 
+constexpr std::array<Bitboard, 8> make_adjacent_files() noexcept {
+  std::array<Bitboard, 8> masks{};
+  for (int file = 0; file < 8; ++file) {
+    Bitboard mask = 0;
+    if (file > 0) {
+      mask |= bitboard::file_bb(file - 1);
+    }
+    if (file < 7) {
+      mask |= bitboard::file_bb(file + 1);
+    }
+    masks[static_cast<std::size_t>(file)] = mask;
+  }
+  return masks;
+}
+
+constexpr auto kAdjacentFiles = make_adjacent_files();
+
+constexpr std::array<std::array<std::uint8_t, 64>, 64>
+make_king_distances() noexcept {
+  std::array<std::array<std::uint8_t, 64>, 64> table{};
+  for (int a = 0; a < 64; ++a) {
+    for (int b = 0; b < 64; ++b) {
+      const int file_distance = (a & 7) - (b & 7);
+      const int rank_distance = (a >> 3) - (b >> 3);
+      const int file_abs = file_distance < 0 ? -file_distance : file_distance;
+      const int rank_abs = rank_distance < 0 ? -rank_distance : rank_distance;
+      table[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)] =
+          static_cast<std::uint8_t>(file_abs > rank_abs ? file_abs : rank_abs);
+    }
+  }
+  return table;
+}
+
+constexpr auto kKingDistances = make_king_distances();
+
 Parameters make_default_parameters() noexcept {
   Parameters parameters;
   parameters.enable_kpk_bitbase = true;
@@ -329,77 +364,68 @@ Score pawn_structure_score(const position::Position& position, Color color,
       position.pieces(types::opposite(color), PieceType::Pawn);
 
   const Score doubled = blended.doubled_pawn_penalty;
-  if (doubled != 0) {
-    for (int file = 0; file < 8; ++file) {
-      const int count =
-          bitboard::popcount(pawns & bitboard::file_bb(file));
-      if (count > 1) {
-        total -= doubled * (count - 1);
-      }
-    }
-  }
-
   const Score isolated = blended.isolated_pawn_penalty;
-  if (isolated != 0) {
-    Bitboard remaining = pawns;
-    while (remaining != 0) {
-      const Square square = bitboard::pop_lsb(remaining);
-      const int file = types::file_of(square);
-      Bitboard adjacent = 0;
-      if (file > 0) {
-        adjacent |= bitboard::file_bb(file - 1);
-      }
-      if (file < 7) {
-        adjacent |= bitboard::file_bb(file + 1);
-      }
-      if ((pawns & adjacent) == 0) {
-        total -= isolated;
-      }
-    }
-  }
-
   const Score king_support = blended.passed_pawn_king_bonus;
   const Score enemy_king_block = blended.passed_pawn_enemy_king_penalty;
   const Score blockade = blended.passed_pawn_blockade_penalty;
-  const Bitboard enemy_occupied = position.occupancy(types::opposite(color));
-  const int direction = color == Color::White ? 1 : -1;
-  const Square king = position.king_square(color);
-  const Square enemy_king = position.king_square(types::opposite(color));
-  Bitboard remaining = pawns;
-  while (remaining != 0) {
-    const Square square = bitboard::pop_lsb(remaining);
+  if (pawns != 0) {
+    if (doubled != 0) {
+      Bitboard files = pawns;
+      files |= files >> 32;
+      files |= files >> 16;
+      files |= files >> 8;
+      const int occupied_files =
+          bitboard::popcount(files & Bitboard{0xFF});
+      const int doubled_count =
+          bitboard::popcount(pawns) - occupied_files;
+      total -= doubled * doubled_count;
+    }
+
+    const Bitboard enemy_occupied =
+        blockade != 0 ? position.occupancy(types::opposite(color)) : 0;
+    const int direction = color == Color::White ? 1 : -1;
+    const Square king = position.king_square(color);
+    const Square enemy_king =
+        enemy_king_block != 0
+            ? position.king_square(types::opposite(color))
+            : Square::None;
     const int color_index = color == Color::White ? 0 : 1;
-    if ((enemy_pawns & kPassedMasks[color_index][static_cast<int>(square)]) ==
-        0) {
-      total += blended.passed_pawn_bonus[relative_rank(color, square)];
-      if (king != Square::None && king_support != 0) {
-        const int file_distance =
-            std::abs(types::file_of(square) - types::file_of(king));
-        const int rank_distance =
-            std::abs(types::rank_of(square) - types::rank_of(king));
-        const int distance = std::max(file_distance, rank_distance);
-        if (distance < 5) {
-          total += king_support * (5 - distance);
-        }
+    Bitboard remaining = pawns;
+    while (remaining != 0) {
+      const Square square = bitboard::pop_lsb(remaining);
+      if (isolated != 0 &&
+          (pawns & kAdjacentFiles[static_cast<std::size_t>(
+                        types::file_of(square))]) == 0) {
+        total -= isolated;
       }
-      if (blockade != 0) {
-        const int advance_rank = types::rank_of(square) + direction;
-        if (advance_rank >= 0 && advance_rank < 8) {
-          const Square advance =
-              types::make_square(types::file_of(square), advance_rank);
-          if ((enemy_occupied & bitboard::square_bb(advance)) != 0) {
-            total -= blockade;
+      if ((enemy_pawns & kPassedMasks[color_index][static_cast<int>(square)]) ==
+          0) {
+        total += blended.passed_pawn_bonus[relative_rank(color, square)];
+        if (king != Square::None && king_support != 0) {
+          const int distance =
+              kKingDistances[static_cast<std::size_t>(king)]
+                            [static_cast<std::size_t>(square)];
+          if (distance < 5) {
+            total += king_support * (5 - distance);
           }
         }
-      }
-      if (enemy_king != Square::None && enemy_king_block != 0) {
-        const int file_distance =
-            std::abs(types::file_of(square) - types::file_of(enemy_king));
-        const int rank_distance =
-            std::abs(types::rank_of(square) - types::rank_of(enemy_king));
-        const int distance = std::max(file_distance, rank_distance);
-        if (distance < 5) {
-          total -= enemy_king_block * (5 - distance);
+        if (blockade != 0) {
+          const int advance_rank = types::rank_of(square) + direction;
+          if (advance_rank >= 0 && advance_rank < 8) {
+            const Square advance =
+                types::make_square(types::file_of(square), advance_rank);
+            if ((enemy_occupied & bitboard::square_bb(advance)) != 0) {
+              total -= blockade;
+            }
+          }
+        }
+        if (enemy_king != Square::None && enemy_king_block != 0) {
+          const int distance =
+              kKingDistances[static_cast<std::size_t>(enemy_king)]
+                            [static_cast<std::size_t>(square)];
+          if (distance < 5) {
+            total -= enemy_king_block * (5 - distance);
+          }
         }
       }
     }
