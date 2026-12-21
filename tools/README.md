@@ -1,5 +1,7 @@
 # Tools
 
+The tools run on Windows, macOS, and Linux with Python 3.9 or newer. On Windows, use `python` in place of `python3` and the virtualenv's `Scripts` directory.
+
 ## Match harness
 
 `tools/match.py` runs a UCI match between two engines. It uses only the Python

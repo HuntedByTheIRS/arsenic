@@ -96,7 +96,7 @@
     <div class="code-copy"><code id="cmd-train">python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/public-selfplay.data</code><button type="button" class="btn btn-sm" data-copy-target="cmd-train">Copy</button></div>
-    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun <code>python3 build.py net</code> before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
+    <p class="muted small">On Windows, use <code>python</code> in place of <code>python3</code>. The dataset keeps growing while contributors run the script. Rerun <code>python3 build.py net</code> before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
   </section>
 </div>
 
@@ -110,7 +110,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
       <div class="step-num">1</div>
       <div class="step-body">
         <h2>Get a worker key and checkout</h2>
-        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. Clone the Arsenic checkout and run the worker from it, or pass <code>--repo PATH</code>. The worker needs Python 3, git, bash, Ninja, a C++23 compiler, and network access on the first run; it builds <code>build/datagen/datagen</code> automatically. Windows contributors should use WSL2 or MSYS2 and pass <code>--datagen PATH</code> to a prebuilt <code>datagen.exe</code>.</p>
+        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. Clone the Arsenic checkout and run the worker from it, or pass <code>--repo PATH</code>. The worker needs Python 3, git, Ninja, a C++23 compiler, and network access on the first run; it builds <code>build/datagen/datagen</code> automatically with <code>build.py</code> on Windows, macOS, and Linux. On Windows, use <code>python</code> in place of <code>python3</code>, or pass <code>--datagen PATH</code> to a prebuilt <code>datagen.exe</code>.</p>
       </div>
     </div>
     <div class="step">

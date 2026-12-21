@@ -59,6 +59,8 @@ TTEST_ADMIN_TOKEN=dev-token \
   --no-secure-cookies
 ```
 
+On Windows, run `python` in place of `python3` and use the virtualenv's `Scripts` directory.
+
 Create an administrator through the CLI:
 
 ```bash
@@ -128,6 +130,8 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --net build/nnue/my-net.nnue
 ```
 
+On Windows, use `python` in place of `python3` and `~/.venvs/nnue/Scripts/python.exe` in place of `~/.venvs/nnue/bin/python`.
+
 `python3 build.py net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
 
 The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and chooses `superbatches` so total training positions stay around 10M to 20M; with the current dataset one epoch is roughly one superbatch. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
@@ -164,6 +168,8 @@ export TTEST_WORKER_KEY='YOUR_WORKER_KEY'
 python3 selfplay_worker.py --server https://ttest.spectoria.dev --background
 ```
 
+On Windows, use `python` in place of `python3`.
+
 `--background` survives closing the terminal but not reboot. On Linux, run it under a systemd user service so it restarts on login:
 
 ```ini
@@ -185,7 +191,7 @@ Nice=10
 WantedBy=default.target
 ```
 
-Put `TTEST_WORKER_KEY=...` in `~/.config/ttest-selfplay.env` with mode 600, then run `systemctl --user daemon-reload && systemctl --user enable --now ttest-selfplay.service`. On macOS use a launchd plist with `KeepAlive` pointing at the same command; on Windows use Task Scheduler at logon. Plain Windows PowerShell/cmd cannot run `build.py`: use WSL2 or MSYS2, or pass `--datagen PATH` to a prebuilt `datagen.exe`, and `--stop` uses `taskkill /T` to terminate the datagen child.
+Put `TTEST_WORKER_KEY=...` in `~/.config/ttest-selfplay.env` with mode 600, then run `systemctl --user daemon-reload && systemctl --user enable --now ttest-selfplay.service`. On macOS use a launchd plist with `KeepAlive` pointing at the same command; on Windows use Task Scheduler at logon. The worker and `build.py` run natively on Windows with `python` in place of `python3` when Ninja and a C++23 compiler are installed; pass `--datagen PATH` to a prebuilt `datagen.exe` to skip the build, and `--stop` uses `taskkill /T` to terminate the datagen child.
 
 The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in immutable gzip shards under the fileserver publish directory (`/mnt/storage/files/arsenic-dataset` by default, configurable with `TTEST_SELFPLAY_PUBLISH_DIR`), and increments the live dataset version. Each shard has two representations: `shards/shard-NNNNNN.txt.gz` with normalized `FEN | score | result` lines and `shards/shard-NNNNNN.data.gz` containing 32-byte BulletFormat `ChessBoard` records (scores clipped to ±10000 and results mapped to 0, 0.5, or 1, matching `bullet_data.py` then `arsenic-bullet convert`). The server writes the current `manifest.json`, combined text `arsenic-selfplay.txt.gz`, and combined binary `arsenic-selfplay.data.gz` there on startup and after every accepted batch, and the fileserver serves them from `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`). Trioxide Test also serves fallback downloads at `/selfplay/arsenic-selfplay.txt.gz`, `/selfplay/arsenic-selfplay.data.gz`, `/selfplay/manifest.json`, and per-shard routes at `/selfplay/shards/<batch_id>.txt.gz` and `.data.gz`; the combined downloads set `X-Dataset-Version` to the current version.
 

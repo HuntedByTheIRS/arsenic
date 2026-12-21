@@ -110,7 +110,7 @@
         <h2>Build Arsenic and the Bullet trainer</h2>
         <div class="code-copy"><code>python3 build.py --release --native arsenic
 (cd tools/nnue/bullet && cargo build --release)</code></div>
-        <p>Run from the repository root. The Arsenic build downloads the official network into the binary; python3 and curl or wget are needed unless <code>NNUE_FILE</code> names a local network. The Bullet crate pins the trainer revision and enables CUDA by default. Add <code>datagen</code> to the build command only if you want extra local positions.</p>
+        <p>Run from the repository root. The Arsenic build downloads the official network into the binary using only the Python standard library, so curl and wget are not needed; set <code>NNUE_FILE</code> to use a local network instead. The Bullet crate pins the trainer revision and enables CUDA by default. Add <code>datagen</code> to the build command only if you want extra local positions.</p>
       </div>
     </div>
     <div class="step">
@@ -119,7 +119,7 @@
         <h2>Install the Python helper dependencies</h2>
         <div class="code-copy"><code>python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt</code></div>
-        <p>The Python requirements are only NumPy for export, inspection, and submission. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are served at <code>/worker/arsenic_nnue.py</code> and <code>/worker/nnue_requirements.txt</code>. Training itself uses the Rust <code>arsenic-bullet</code> binary, and <code>python3 build.py net</code> needs only Python 3 with the standard library.</p>
+        <p>The Python requirements are only NumPy for export, inspection, and submission. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are served at <code>/worker/arsenic_nnue.py</code> and <code>/worker/nnue_requirements.txt</code>. Training itself uses the Rust <code>arsenic-bullet</code> binary, and <code>python3 build.py net</code> needs only Python 3 with the standard library. On Windows, run <code>python</code> in place of <code>python3</code> and use <code>~/.venvs/nnue/Scripts/python.exe</code> in place of <code>~/.venvs/nnue/bin/python</code>.</p>
       </div>
     </div>
     <div class="step">

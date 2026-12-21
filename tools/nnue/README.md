@@ -17,6 +17,8 @@ python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 ```
 
+On Windows, run `python` in place of `python3`; the virtualenv uses `~/.venvs/nnue/Scripts/python.exe` and `~/.venvs/nnue/Scripts/pip.exe`. `train_big.py` resolves that layout automatically.
+
 Build the Bullet trainer. The crate pins Bullet revision `d8a6bee2654fa47c2ac826a5562d72287d703016` and enables CUDA by default, so training needs Cargo and a CUDA toolkit:
 
 ```bash
@@ -205,9 +207,11 @@ The dataset updates as contributors upload new batches, so rerun the helper befo
 `tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
 
 ```bash
-nohup tools/nnue/train_big.py > build/nnue/big.log 2>&1 &
+nohup python3 tools/nnue/train_big.py > build/nnue/big.log 2>&1 &
 tail -f build/nnue/big/logs/train.log
 ```
+
+On Windows, run `python tools/nnue/train_big.py` directly; `nice` is skipped and progress still goes to `logs/train.log`.
 
 Use `--games`, `--workers`, `--hidden`, and `--epochs` to change the run, for example `--games 60000 --workers 8 --hidden 1024 --epochs 3`. Pass `--val path/to/val.txt` to run `validate.py` on the exported network. The finished file is written to `build/nnue/big/<net-id>.nnue`; match it against the embedded network with `tools/match.py` before submitting.
 

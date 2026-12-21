@@ -12,7 +12,7 @@ Both engines pass their own values into libtrioxide and use the results.
 
 Requirements: Python 3.9 or newer, Ninja, and a C++23 compiler (g++ or clang++). The build scripts run on Windows, macOS, and Linux. The NNUE network download and source generation use the Python standard library, so curl and wget are not required. CMake is not used.
 
-On Windows, run `python` in place of `python3` in the commands below.
+On Windows, run `python` in place of `python3` in the commands below, and use the virtualenv's `Scripts` directory for `pip` and `python`.
 
 ```bash
 python3 build.py                # debug build (default)

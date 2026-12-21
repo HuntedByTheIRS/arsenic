@@ -32,6 +32,7 @@
       <div class="code-copy"><code>mkdir -p ~/ttest-worker && cd ~/ttest-worker
 curl -O {{ base_url }}/worker/worker.py
 curl -O {{ base_url }}/worker/match.py</code></div>
+      <p class="muted">On Windows, create the directory with <code>New-Item -ItemType Directory</code>, download with <code>Invoke-WebRequest</code>, and run <code>python worker.py</code> in the next step.</p>
     </div>
   </section>
 
