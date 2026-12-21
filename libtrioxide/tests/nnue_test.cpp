@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -88,6 +89,8 @@ int main() {
   check(embedded_network.has_value() && embedded_network->is_loaded(),
         "embedded network loads");
   if (embedded_network.has_value()) {
+    check(embedded_network->accumulator_fits_int16,
+          "embedded network fits the int16 accumulator");
     const auto roundtrip = serialize(*embedded_network);
     check(roundtrip == std::vector<std::uint8_t>(embedded.begin(), embedded.end()),
           "embedded network round trips");
@@ -415,6 +418,471 @@ int main() {
       check(compared > 0, "stack test compared legal moves");
       path.pop();
       check(!path.stack_active(), "stack is empty after root pop");
+    }
+  }
+
+  // Sixteen-bit accumulator fast path matches the 32-bit path only when the
+  // network's conservative worst-case bound fits signed int16.
+  {
+    auto reload = [](const Network& network) {
+      const auto bytes = serialize(network);
+      const auto parsed = deserialize(bytes);
+      check(parsed.has_value(), "reload serialized network");
+      return parsed.has_value() ? *parsed : Network{};
+    };
+
+    const auto make_changes = [](const position::Position& pos) {
+      std::vector<FeatureChange> changes;
+      for (int index = 0; index < 64; ++index) {
+        const auto square = static_cast<Square>(index);
+        const Piece piece = pos.piece_on(square);
+        if (piece != Piece::None) {
+          changes.push_back(FeatureChange{piece, square, true});
+        }
+      }
+      return changes;
+    };
+
+    const auto startpos = fen::parse_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    const auto startpos_black = fen::parse_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1");
+    const auto endgame = fen::parse_fen(
+        "4k3/8/8/8/4P3/8/8/4K3 w - - 0 1");
+    check(startpos.has_value() && startpos_black.has_value() &&
+              endgame.has_value(),
+          "16-bit test FENs parse");
+
+    const position::Position* positions[] = {
+        white_pawn.has_value() ? &*white_pawn : nullptr,
+        black_to_move.has_value() ? &*black_to_move : nullptr,
+        kiwipete.has_value() ? &*kiwipete : nullptr,
+        startpos.has_value() ? &*startpos : nullptr,
+        endgame.has_value() ? &*endgame : nullptr,
+    };
+
+    for (const int version : {1, 2}) {
+      Network small = make_network(37);
+      small.format_version = version;
+      for (std::size_t index = 0; index < small.feature_weights.size();
+           ++index) {
+        small.feature_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 53) % 1001 -
+                                      500);
+      }
+      for (std::size_t index = 0; index < small.feature_bias.size();
+           ++index) {
+        small.feature_bias[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 29) % 401 -
+                                      200);
+      }
+      for (std::size_t index = 0; index < small.output_weights.size();
+           ++index) {
+        small.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 43) % 4001 -
+                                      2000);
+      }
+      small.output_bias = 1234;
+      check(!small.accumulator_fits_int16,
+            "manual network defaults to the 32-bit accumulator path");
+      const Network loaded = reload(small);
+      check(loaded.accumulator_fits_int16,
+            "deserialized small v1/v2 network fits int16");
+
+      for (const position::Position* pos : positions) {
+        if (pos == nullptr) {
+          continue;
+        }
+        const auto changes = make_changes(*pos);
+        Accumulator wide_white;
+        Accumulator wide_black;
+        reset_accumulator(wide_white, loaded);
+        reset_accumulator(wide_black, loaded);
+        update_accumulators(wide_white, wide_black, loaded, changes.data(),
+                            static_cast<int>(changes.size()));
+        Accumulator16 narrow_white;
+        Accumulator16 narrow_black;
+        reset_accumulator(narrow_white, loaded);
+        reset_accumulator(narrow_black, loaded);
+        update_accumulators(narrow_white, narrow_black, loaded,
+                            changes.data(),
+                            static_cast<int>(changes.size()));
+        for (int index = 0; index < loaded.hidden; ++index) {
+          check(narrow_white.values[static_cast<std::size_t>(index)] ==
+                    wide_white.values[static_cast<std::size_t>(index)] &&
+                    narrow_black.values[static_cast<std::size_t>(index)] ==
+                        wide_black.values[static_cast<std::size_t>(index)],
+                "16-bit accumulator values match 32-bit values");
+        }
+        const bool white_to_move = pos->side_to_move() == Color::White;
+        const Accumulator& active_wide = white_to_move ? wide_white : wide_black;
+        const Accumulator16& active_narrow =
+            white_to_move ? narrow_white : narrow_black;
+        check(evaluate(loaded, active_narrow) ==
+                  evaluate(loaded, active_wide),
+              "v1/v2 16-bit evaluation matches 32-bit evaluation");
+        check(evaluate(loaded, *pos) == evaluate(loaded, active_narrow),
+              "v1/v2 16-bit evaluation matches full evaluation");
+      }
+
+      // Boundary network: one hidden unit reaches +32767 and one reaches
+      // -32768 on a 32-feature board.
+      Network boundary = make_network(37);
+      boundary.format_version = version;
+      for (int feature = 0; feature < 31; ++feature) {
+        set_feature_weight(boundary, feature, 0, 1024);
+      }
+      set_feature_weight(boundary, 31, 0, 1023);
+      for (int feature = 0; feature < 32; ++feature) {
+        set_feature_weight(boundary, feature, 1, -1024);
+      }
+      boundary.feature_bias.assign(37, 0);
+      boundary.output_weights.assign(37, 0);
+      for (int index = 0; index < 37; ++index) {
+        boundary.output_weights[static_cast<std::size_t>(index)] =
+            static_cast<std::int16_t>(1024 - index * 17);
+      }
+      boundary.output_bias = -4096;
+      const Network loaded_boundary = reload(boundary);
+      check(loaded_boundary.accumulator_fits_int16,
+            "deserialized boundary v1/v2 network fits int16");
+
+      std::vector<FeatureChange> boundary_changes;
+      for (int square = 0; square < 32; ++square) {
+        boundary_changes.push_back(FeatureChange{Piece::WhitePawn,
+                                                 static_cast<Square>(square),
+                                                 true});
+      }
+      Accumulator16 boundary16_white;
+      Accumulator16 boundary16_black;
+      Accumulator boundary32_white;
+      Accumulator boundary32_black;
+      reset_accumulator(boundary16_white, loaded_boundary);
+      reset_accumulator(boundary16_black, loaded_boundary);
+      reset_accumulator(boundary32_white, loaded_boundary);
+      reset_accumulator(boundary32_black, loaded_boundary);
+      update_accumulators(boundary16_white, boundary16_black,
+                          loaded_boundary, boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      update_accumulators(boundary32_white, boundary32_black,
+                          loaded_boundary, boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      check(boundary16_white.values[0] == 32767 &&
+                boundary16_white.values[1] == -32768,
+            "boundary accumulators hit both int16 limits");
+      check(evaluate(loaded_boundary, boundary16_white) ==
+                evaluate(loaded_boundary, boundary32_white),
+            "boundary v1/v2 scores match 32-bit");
+
+      Accumulator16 fused_src_white;
+      Accumulator16 fused_src_black;
+      Accumulator16 fused_dst_white;
+      Accumulator16 fused_dst_black;
+      reset_accumulator(fused_src_white, loaded_boundary);
+      reset_accumulator(fused_src_black, loaded_boundary);
+      update_accumulators(fused_dst_white, fused_dst_black, fused_src_white,
+                          fused_src_black, loaded_boundary,
+                          boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      bool fused_match = true;
+      for (int index = 0; index < loaded_boundary.hidden; ++index) {
+        fused_match =
+            fused_match &&
+            fused_dst_white.values[static_cast<std::size_t>(index)] ==
+                boundary16_white.values[static_cast<std::size_t>(index)] &&
+            fused_dst_black.values[static_cast<std::size_t>(index)] ==
+                boundary16_black.values[static_cast<std::size_t>(index)];
+      }
+      check(fused_match, "fused source-to-destination updates match in place");
+      for (FeatureChange& change : boundary_changes) {
+        change.add = false;
+      }
+      Accumulator16 restore_white;
+      Accumulator16 restore_black;
+      reset_accumulator(restore_white, loaded_boundary);
+      reset_accumulator(restore_black, loaded_boundary);
+      Accumulator16 removed_white;
+      Accumulator16 removed_black;
+      update_accumulators(removed_white, removed_black, boundary16_white,
+                          boundary16_black, loaded_boundary,
+                          boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      bool removed_match = true;
+      for (int index = 0; index < loaded_boundary.hidden; ++index) {
+        removed_match =
+            removed_match &&
+            removed_white.values[static_cast<std::size_t>(index)] ==
+                restore_white.values[static_cast<std::size_t>(index)] &&
+            removed_black.values[static_cast<std::size_t>(index)] ==
+                restore_black.values[static_cast<std::size_t>(index)];
+      }
+      check(removed_match, "multi-chunk removal returns to the bias");
+    }
+
+    // Dual v4 networks: small int8-fittable output weights, wide output
+    // weights, and boundary accumulators.
+    {
+      Network dual = make_network(37);
+      dual.format_version = static_cast<int>(kFormatVersionV4);
+      dual.output_buckets = 2;
+      dual.eval_scale = 400 * 256;
+      for (std::size_t index = 0; index < dual.feature_weights.size();
+           ++index) {
+        dual.feature_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 59) % 1001 -
+                                      500);
+      }
+      for (std::size_t index = 0; index < dual.feature_bias.size(); ++index) {
+        dual.feature_bias[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 31) % 301 -
+                                      150);
+      }
+      dual.output_weights.resize(
+          static_cast<std::size_t>(2) * 2 *
+          static_cast<std::size_t>(dual.hidden));
+      for (std::size_t index = 0; index < dual.output_weights.size();
+           ++index) {
+        dual.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 37) % 255 -
+                                      127);
+      }
+      dual.output_biases = {250, -125};
+      const Network small_loaded = reload(dual);
+      check(small_loaded.accumulator_fits_int16,
+            "deserialized small dual network fits int16");
+      check(small_loaded.output_weights_fit_int8,
+            "deserialized small dual output weights fit int8");
+
+      Network wide = dual;
+      for (std::size_t index = 0; index < wide.output_weights.size();
+           ++index) {
+        wide.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 97) % 2001 -
+                                      1000);
+      }
+      const Network wide_loaded = reload(wide);
+      check(wide_loaded.accumulator_fits_int16,
+            "deserialized wide-output dual network fits int16");
+      check(!wide_loaded.output_weights_fit_int8,
+            "deserialized wide-output dual network does not fit int8");
+
+      const position::Position* dual_positions[] = {
+          startpos.has_value() ? &*startpos : nullptr,
+          startpos_black.has_value() ? &*startpos_black : nullptr,
+          endgame.has_value() ? &*endgame : nullptr,
+          kiwipete.has_value() ? &*kiwipete : nullptr,
+      };
+      for (const Network* candidate : {&small_loaded, &wide_loaded}) {
+        for (const position::Position* pos : dual_positions) {
+          if (pos == nullptr) {
+            continue;
+          }
+          const auto changes = make_changes(*pos);
+          Accumulator wide_white;
+          Accumulator wide_black;
+          reset_accumulator(wide_white, *candidate);
+          reset_accumulator(wide_black, *candidate);
+          update_accumulators(wide_white, wide_black, *candidate,
+                              changes.data(),
+                              static_cast<int>(changes.size()));
+          Accumulator16 narrow_white;
+          Accumulator16 narrow_black;
+          reset_accumulator(narrow_white, *candidate);
+          reset_accumulator(narrow_black, *candidate);
+          update_accumulators(narrow_white, narrow_black, *candidate,
+                              changes.data(),
+                              static_cast<int>(changes.size()));
+          for (int bucket = 0; bucket < candidate->output_buckets;
+               ++bucket) {
+            check(evaluate_dual(*candidate, narrow_white, narrow_black,
+                                bucket) ==
+                      evaluate_dual(*candidate, wide_white, wide_black,
+                                    bucket),
+                  "dual 16-bit evaluation matches 32-bit evaluation");
+          }
+          const bool white_to_move = pos->side_to_move() == Color::White;
+          const Accumulator16& stm16 =
+              white_to_move ? narrow_white : narrow_black;
+          const Accumulator16& ntm16 =
+              white_to_move ? narrow_black : narrow_white;
+          const Accumulator& stm32 = white_to_move ? wide_white : wide_black;
+          const Accumulator& ntm32 = white_to_move ? wide_black : wide_white;
+          const int pieces = static_cast<int>(changes.size());
+          const int divisor = (32 + candidate->output_buckets - 1) /
+                              candidate->output_buckets;
+          const int bucket =
+              std::clamp((pieces - 2) / divisor, 0,
+                         candidate->output_buckets - 1);
+          check(evaluate_dual(*candidate, stm16, ntm16, bucket) ==
+                    evaluate_dual(*candidate, stm32, ntm32, bucket),
+                "dual 16-bit perspective order matches 32-bit");
+          check(evaluate(*candidate, *pos) ==
+                    evaluate_dual(*candidate, stm16, ntm16, bucket),
+                "dual 16-bit full evaluation matches position evaluation");
+        }
+      }
+
+      Network boundary_dual = make_network(37);
+      boundary_dual.format_version =
+          static_cast<int>(kFormatVersionV4);
+      boundary_dual.output_buckets = 2;
+      boundary_dual.eval_scale = 400 * 256;
+      for (int feature = 0; feature < 31; ++feature) {
+        set_feature_weight(boundary_dual, feature, 0, 1024);
+      }
+      set_feature_weight(boundary_dual, 31, 0, 1023);
+      for (int feature = 0; feature < 32; ++feature) {
+        set_feature_weight(boundary_dual, feature, 1, -1024);
+      }
+      boundary_dual.feature_bias.assign(37, 0);
+      boundary_dual.output_weights.resize(
+          static_cast<std::size_t>(2) * 2 * 37);
+      for (std::size_t index = 0; index < boundary_dual.output_weights.size();
+           ++index) {
+        boundary_dual.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 23) % 255 -
+                                      127);
+      }
+      boundary_dual.output_biases = {100, -200};
+      const Network boundary_loaded = reload(boundary_dual);
+      check(boundary_loaded.accumulator_fits_int16,
+            "deserialized boundary dual network fits int16");
+      std::vector<FeatureChange> boundary_changes;
+      for (int square = 0; square < 32; ++square) {
+        boundary_changes.push_back(FeatureChange{Piece::WhitePawn,
+                                                 static_cast<Square>(square),
+                                                 true});
+      }
+      Accumulator16 boundary16_white;
+      Accumulator16 boundary16_black;
+      Accumulator boundary32_white;
+      Accumulator boundary32_black;
+      reset_accumulator(boundary16_white, boundary_loaded);
+      reset_accumulator(boundary16_black, boundary_loaded);
+      reset_accumulator(boundary32_white, boundary_loaded);
+      reset_accumulator(boundary32_black, boundary_loaded);
+      update_accumulators(boundary16_white, boundary16_black,
+                          boundary_loaded, boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      update_accumulators(boundary32_white, boundary32_black,
+                          boundary_loaded, boundary_changes.data(),
+                          static_cast<int>(boundary_changes.size()));
+      check(boundary16_white.values[0] == 32767 &&
+                boundary16_white.values[1] == -32768,
+            "dual boundary accumulators hit both int16 limits");
+      for (int bucket = 0; bucket < 2; ++bucket) {
+        check(evaluate_dual(boundary_loaded, boundary16_white,
+                            boundary16_black, bucket) ==
+                  evaluate_dual(boundary_loaded, boundary32_white,
+                                boundary32_black, bucket),
+              "boundary dual scores match 32-bit");
+      }
+    }
+
+    // Search-stack and arbitrary-order diff paths agree with full evaluation
+    // for compatible networks, and the stack uses the int16 state.
+    if (kiwipete.has_value() && startpos.has_value()) {
+      Network stack_network = make_network(37);
+      stack_network.format_version = static_cast<int>(kFormatVersionV2);
+      for (std::size_t index = 0;
+           index < stack_network.feature_weights.size(); ++index) {
+        stack_network.feature_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 61) % 1001 -
+                                      500);
+      }
+      for (std::size_t index = 0; index < stack_network.feature_bias.size();
+           ++index) {
+        stack_network.feature_bias[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 17) % 301 -
+                                      150);
+      }
+      for (std::size_t index = 0; index < stack_network.output_weights.size();
+           ++index) {
+        stack_network.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 41) % 4001 -
+                                      2000);
+      }
+      stack_network.output_bias = 2048;
+      const Network loaded = reload(stack_network);
+      check(loaded.accumulator_fits_int16,
+            "deserialized stack network fits int16");
+      IncrementalEvaluator evaluator;
+      evaluator.bind(loaded);
+      for (const std::string_view fen_text :
+           {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "4k3/8/8/8/4P3/8/8/4K3 b - - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"}) {
+        const auto pos = fen::parse_fen(std::string(fen_text));
+        check(pos.has_value(), "stack 16-bit FEN parses");
+        if (pos.has_value()) {
+          check(evaluator.evaluate(loaded, *pos) ==
+                    evaluate(loaded, *pos),
+                "arbitrary-order diff path matches full evaluation");
+        }
+      }
+      evaluator.bind(loaded);
+      evaluator.push_root(loaded, *kiwipete);
+      check(evaluator.evaluate(loaded, *kiwipete) ==
+                evaluate(loaded, *kiwipete),
+            "16-bit stack root evaluation matches full evaluation");
+      const auto moves = movegen::generate_legal(*kiwipete);
+      int compared = 0;
+      for (const move::Move& move : moves) {
+        position::Position child = *kiwipete;
+        child.apply_move(move);
+        evaluator.push_child(loaded, child);
+        check(evaluator.evaluate(loaded, child) ==
+                  evaluate(loaded, child),
+              "16-bit stack child evaluation matches full evaluation");
+        const auto replies = movegen::generate_legal(child);
+        if (!replies.empty()) {
+          position::Position grandchild = child;
+          grandchild.apply_move(replies.front());
+          evaluator.push_child(loaded, grandchild);
+          check(evaluator.evaluate(loaded, grandchild) ==
+                    evaluate(loaded, grandchild),
+                "16-bit stack grandchild evaluation matches full evaluation");
+          evaluator.pop();
+        }
+        evaluator.pop();
+        ++compared;
+      }
+      check(compared > 0, "16-bit stack test compared legal moves");
+    }
+
+    // A network whose feature weights can overflow int16 falls back to the
+    // 32-bit path and still matches full evaluation on the stack.
+    if (kiwipete.has_value()) {
+      Network incompatible = make_network(37);
+      incompatible.format_version = static_cast<int>(kFormatVersionV2);
+      for (int feature = 0; feature < 32; ++feature) {
+        set_feature_weight(incompatible, feature, 0, 2000);
+      }
+      for (std::size_t index = 0; index < incompatible.output_weights.size();
+           ++index) {
+        incompatible.output_weights[index] =
+            static_cast<std::int16_t>(((static_cast<int>(index) * 7) % 11) -
+                                      5);
+      }
+      const Network loaded_incompatible = reload(incompatible);
+      check(!loaded_incompatible.accumulator_fits_int16,
+            "wide feature weights disable the int16 fast path");
+      IncrementalEvaluator fallback;
+      fallback.bind(loaded_incompatible);
+      fallback.push_root(loaded_incompatible, *kiwipete);
+      check(fallback.evaluate(loaded_incompatible, *kiwipete) ==
+                evaluate(loaded_incompatible, *kiwipete),
+            "incompatible network root matches full evaluation");
+      const auto moves = movegen::generate_legal(*kiwipete);
+      for (const move::Move& move : moves) {
+        position::Position child = *kiwipete;
+        child.apply_move(move);
+        fallback.push_child(loaded_incompatible, child);
+        check(fallback.evaluate(loaded_incompatible, child) ==
+                  evaluate(loaded_incompatible, child),
+              "incompatible network child matches full evaluation");
+        fallback.pop();
+      }
     }
   }
 

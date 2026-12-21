@@ -80,6 +80,12 @@ struct Network {
   // the weight before squaring without overflowing int16. Deserialize computes
   // it; manual constructions default to the wide fallback.
   bool output_weights_fit_int8 = false;
+  // True when every hidden unit stays within signed int16 for any position
+  // with at most 32 pieces: the bias plus the 32 largest positive feature
+  // weights and the 32 most negative feature weights must both fit int16.
+  // Deserialize computes it; manual constructions default to the 32-bit
+  // fallback.
+  bool accumulator_fits_int16 = false;
 
   bool is_loaded() const noexcept {
     const bool dual = format_version == static_cast<int>(kFormatVersionV4);
@@ -104,6 +110,13 @@ struct Network {
 
 struct Accumulator {
   std::array<std::int32_t, kMaxHidden> values{};
+};
+
+// Compact accumulator used when Network::accumulator_fits_int16 is set. The
+// values are exact for every board with at most 32 pieces, so evaluation
+// returns the same integer score as the 32-bit accumulator.
+struct Accumulator16 {
+  std::array<std::int16_t, kMaxHidden> values{};
 };
 
 // One piece addition or removal applied to both perspective accumulators.
@@ -147,13 +160,21 @@ class IncrementalEvaluator {
     std::array<std::uint64_t, 8> board{};
   };
 
+  struct NodeState16 {
+    Accumulator16 white{};
+    Accumulator16 black{};
+    std::array<std::uint64_t, 8> board{};
+  };
+
   const Network* network_ = nullptr;
   bool initialized_ = false;
   std::array<std::uint64_t, 8> board_{};
   Accumulator white_{};
   Accumulator black_{};
   std::vector<NodeState> stack_;
+  std::vector<NodeState16> stack16_;
   std::size_t depth_ = 0;
+  bool stack16_active_ = false;
 };
 
 // Returns -1 for Piece::None or an invalid square. color_relative selects the
@@ -162,6 +183,8 @@ int feature_index(types::Piece piece, types::Square square,
                   types::Color perspective, bool color_relative = false) noexcept;
 
 void reset_accumulator(Accumulator& accumulator,
+                       const Network& network) noexcept;
+void reset_accumulator(Accumulator16& accumulator,
                        const Network& network) noexcept;
 void add_piece(Accumulator& accumulator, const Network& network,
                types::Piece piece, types::Square square,
@@ -186,14 +209,31 @@ void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
                          const Accumulator& src_black, const Network& network,
                          const FeatureChange* changes, int count) noexcept;
 
+// Sixteen-bit accumulator equivalents. Callers must only use these when
+// network.accumulator_fits_int16 is set.
+void update_accumulators(Accumulator16& white, Accumulator16& black,
+                         const Network& network,
+                         const FeatureChange* changes, int count) noexcept;
+void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
+                         const Accumulator16& src_white,
+                         const Accumulator16& src_black,
+                         const Network& network,
+                         const FeatureChange* changes, int count) noexcept;
+
 // Score in centipawns from the perspective used to build the accumulator.
 types::Score evaluate(const Network& network,
                       const Accumulator& accumulator) noexcept;
+types::Score evaluate(const Network& network,
+                      const Accumulator16& accumulator) noexcept;
 // Version 4 dual-perspective SCReLU output:
 // both accumulators contribute through the selected output bucket.
 types::Score evaluate_dual(const Network& network,
                            const Accumulator& stm,
                            const Accumulator& ntm,
+                           int output_bucket) noexcept;
+types::Score evaluate_dual(const Network& network,
+                           const Accumulator16& stm,
+                           const Accumulator16& ntm,
                            int output_bucket) noexcept;
 types::Score evaluate(const Network& network,
                       const position::Position& position) noexcept;
