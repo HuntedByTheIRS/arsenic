@@ -679,7 +679,9 @@ int main() {
   {
     const Tuning defaults{};
     check(defaults.iir_min_depth == 0 && defaults.null_adaptive_margin == 0 &&
-              defaults.tt_lmr_weight == 0,
+              defaults.tt_lmr_weight == 0 &&
+              defaults.continuation_correction_weight == 0 &&
+              defaults.lmr_fractional_weight == 0,
           "experimental reductions default off");
 
     clear_tables();
@@ -693,6 +695,16 @@ int main() {
               repeated.score == baseline.score &&
               repeated.nodes == baseline.nodes,
           "default tuning reproduces the baseline search exactly");
+
+    clear_tables();
+    Limits clamped_limits{.max_depth = 4};
+    clamped_limits.tuning.continuation_correction_weight = -5;
+    clamped_limits.tuning.lmr_fractional_weight = -5;
+    const auto clamped = search(start, clamped_limits);
+    check(clamped.best_move == baseline.best_move &&
+              clamped.score == baseline.score &&
+              clamped.nodes == baseline.nodes,
+          "negative experiment weights behave as disabled");
 
     clear_tables();
     Limits iir{.max_depth = 4};
@@ -720,6 +732,52 @@ int main() {
               is_legal(start, tt_result.best_move),
           "tt lmr search returns a legal move");
     check(tt_result.nodes > 0, "tt lmr search counts nodes");
+
+    clear_tables();
+    const Position capture_start =
+        must_parse("4k3/8/8/8/3q4/5N2/8/4K3 w - - 0 1");
+    Limits continuation_correction{.max_depth = 4};
+    continuation_correction.tuning.continuation_correction_weight = 64;
+    const auto continuation_result =
+        search(capture_start, continuation_correction);
+    check(continuation_result.best_move.is_null() ||
+              is_legal(capture_start, continuation_result.best_move),
+          "continuation correction search returns a legal move");
+    check(continuation_result.nodes > 0,
+          "continuation correction search counts nodes");
+    continuation_correction.tuning.continuation_correction_weight = 128;
+    continuation_correction.tuning.correction_history_weight = 64;
+    const auto continuation_strong =
+        search(capture_start, continuation_correction);
+    check(continuation_strong.best_move.is_null() ||
+              is_legal(capture_start, continuation_strong.best_move),
+          "combined continuation correction search returns a legal move");
+    check(continuation_strong.nodes > 0,
+          "combined continuation correction search counts nodes");
+
+    clear_tables();
+    Limits fractional_lmr{.max_depth = 4};
+    fractional_lmr.tuning.lmr_fractional_weight = 64;
+    const auto fractional_result = search(start, fractional_lmr);
+    check(fractional_result.best_move.is_null() ||
+              is_legal(start, fractional_result.best_move),
+          "fractional lmr search returns a legal move");
+    check(fractional_result.nodes > 0,
+          "fractional lmr search counts nodes");
+    clear_tables();
+    const auto fractional_repeat = search(start, fractional_lmr);
+    check(fractional_repeat.best_move == fractional_result.best_move &&
+              fractional_repeat.score == fractional_result.score &&
+              fractional_repeat.nodes == fractional_result.nodes,
+          "fractional lmr search is deterministic");
+    fractional_lmr.tuning.lmr_fractional_weight = 128;
+    clear_tables();
+    const auto fractional_strong = search(start, fractional_lmr);
+    check(fractional_strong.best_move.is_null() ||
+              is_legal(start, fractional_strong.best_move),
+          "stronger fractional lmr search returns a legal move");
+    check(fractional_strong.nodes > 0,
+          "stronger fractional lmr search counts nodes");
   }
 
   if (failures != 0) {

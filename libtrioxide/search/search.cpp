@@ -52,6 +52,10 @@ constexpr int kSoftNearScoreChange = 10;
 constexpr int kSoftMidScoreChange = 25;
 constexpr int kSoftWideScoreChange = 60;
 constexpr int kNullAdaptiveMaxExtra = 2;
+constexpr int kLmrFractionDivisor = 64;
+constexpr int kLmrFractionUnit = 100;
+constexpr int kCorrectionWeightMax = 128;
+constexpr int kLmrWeightMax = 128;
 
 struct ScoredMove {
   move::Move move;
@@ -346,18 +350,37 @@ constexpr int log2_fixed(int value) noexcept {
 
 using LmrTable =
     std::array<std::array<std::uint8_t, kLmrMaxMove>, kLmrMaxDepth>;
+using LmrFractionTable =
+    std::array<std::array<std::uint16_t, kLmrMaxMove>, kLmrMaxDepth>;
+
+int lmr_schedule_hundredths(int depth, int move_number, int scale) noexcept {
+  const int depth_log = log2_fixed(depth);
+  const int move_log = log2_fixed(move_number);
+  return 75 + (depth_log * move_log * scale) / 65536;
+}
 
 LmrTable make_lmr_table(int scale) noexcept {
   LmrTable table{};
   for (int depth = 1; depth < kLmrMaxDepth; ++depth) {
     for (int move_number = 1; move_number < kLmrMaxMove; ++move_number) {
-      const int depth_log = log2_fixed(depth);
-      const int move_log = log2_fixed(move_number);
       const int hundredths =
-          75 + (depth_log * move_log * scale) / 65536;
+          lmr_schedule_hundredths(depth, move_number, scale);
       table[static_cast<std::size_t>(depth)]
            [static_cast<std::size_t>(move_number)] =
           static_cast<std::uint8_t>(hundredths / 100);
+    }
+  }
+  return table;
+}
+
+LmrFractionTable make_lmr_fraction_table(int scale) noexcept {
+  LmrFractionTable table{};
+  for (int depth = 1; depth < kLmrMaxDepth; ++depth) {
+    for (int move_number = 1; move_number < kLmrMaxMove; ++move_number) {
+      table[static_cast<std::size_t>(depth)]
+           [static_cast<std::size_t>(move_number)] =
+          static_cast<std::uint16_t>(
+              lmr_schedule_hundredths(depth, move_number, scale));
     }
   }
   return table;
@@ -435,9 +458,13 @@ class Searcher {
         root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()),
         tuning_(tuning),
         lmr_table_(make_lmr_table(tuning.lmr_scale)),
+        lmr_fraction_table_(make_lmr_fraction_table(tuning.lmr_scale)),
         stats_(stats) {
     if (tuning_.continuation_history_weight != 0) {
       continuation_history_.assign(kContinuationHistorySize, 0);
+    }
+    if (tuning_.continuation_correction_weight != 0) {
+      continuation_correction_history_.assign(kContinuationCorrectionSize, 0);
     }
     skeleton_eval_ = skeleton_eval;
     for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
@@ -538,6 +565,9 @@ class Searcher {
     root_best_nodes_ = 0;
     const types::Key key = position.key();
     path_keys_[0] = key;
+    if (std::clamp(tuning_.lmr_fractional_weight, 0, kLmrWeightMax) != 0) {
+      lmr_fraction_accumulator_[1] = 0;
+    }
     const tt::Probe entry = tt::probe(key);
     record_tt_probe(entry.found);
     const move::Move tt_move =
@@ -687,6 +717,9 @@ class Searcher {
   static constexpr std::size_t kHistoryFilterBits = 4096;
   static constexpr std::size_t kContinuationHistorySize =
       2ULL * 6 * 64 * 6 * 64;
+  static constexpr std::size_t kContinuationCorrectionBuckets = 65536;
+  static constexpr std::size_t kContinuationCorrectionSize =
+      2 * kContinuationCorrectionBuckets;
 
   static std::uint64_t mix_key(types::Key key) noexcept {
     std::uint64_t mixed = key * 0x9E3779B97F4A7C15ULL;
@@ -714,6 +747,15 @@ class Searcher {
     return static_cast<int>(
         lmr_table_[static_cast<std::size_t>(clamped_depth)]
                   [static_cast<std::size_t>(clamped_move)]);
+  }
+
+  int lmr_fraction_hundredths(Depth depth, int move_number) const noexcept {
+    const int clamped_depth = std::clamp(depth, 1, kLmrMaxDepth - 1);
+    const int clamped_move = std::clamp(move_number, 1, kLmrMaxMove - 1);
+    return static_cast<int>(
+               lmr_fraction_table_[static_cast<std::size_t>(clamped_depth)]
+                                  [static_cast<std::size_t>(clamped_move)]) %
+           kLmrFractionUnit;
   }
 
   // A Bloom filter rejects nearly every non-history key before the binary
@@ -1280,6 +1322,53 @@ class Searcher {
     return stored * weight / 64;
   }
 
+  std::size_t continuation_correction_bucket(
+      Color side, std::size_t structural_bucket, PieceType previous_piece,
+      Square previous_from, Square previous_to) const noexcept {
+    std::uint64_t key = static_cast<std::uint64_t>(structural_bucket);
+    key |= static_cast<std::uint64_t>(
+           static_cast<unsigned>(previous_piece)) << 16;
+    key |= static_cast<std::uint64_t>(static_cast<unsigned>(previous_from))
+           << 20;
+    key |= static_cast<std::uint64_t>(static_cast<unsigned>(previous_to))
+           << 26;
+    key |= static_cast<std::uint64_t>(color_index(side)) << 32;
+    const std::uint64_t mixed = mix_correction_key(key);
+    return static_cast<std::size_t>(color_index(side)) *
+               kContinuationCorrectionBuckets +
+           static_cast<std::size_t>(mixed & (kContinuationCorrectionBuckets - 1));
+  }
+
+  int continuation_correction_weight() const noexcept {
+    return std::clamp(tuning_.continuation_correction_weight, 0,
+                      kCorrectionWeightMax);
+  }
+
+  Score continuation_correction_value(std::size_t bucket) const noexcept {
+    const int weight = continuation_correction_weight();
+    if (weight == 0 || continuation_correction_history_.empty()) {
+      return 0;
+    }
+    return static_cast<Score>(continuation_correction_history_[bucket]) *
+           weight / 64;
+  }
+
+  void update_continuation_correction(std::size_t bucket, Score delta,
+                                      Depth depth) noexcept {
+    if (continuation_correction_weight() == 0 ||
+        continuation_correction_history_.empty()) {
+      return;
+    }
+    const Score clamped =
+        std::clamp<Score>(delta, -kCorrectionLimit, kCorrectionLimit);
+    std::int16_t& entry = continuation_correction_history_[bucket];
+    const int rate = std::clamp(4 + depth * 2, 4, 32);
+    const Score updated = std::clamp<Score>(
+        static_cast<Score>(entry) + (clamped - entry) * rate / 64,
+        -kCorrectionLimit, kCorrectionLimit);
+    entry = static_cast<std::int16_t>(updated);
+  }
+
   void update_correction(const position::Position& position, std::size_t bucket,
                          Score delta, Depth depth) noexcept {
     if (tuning_.correction_history_weight == 0) {
@@ -1341,11 +1430,32 @@ class Searcher {
       return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
 
+    const bool structural_correction =
+        tuning_.correction_history_weight != 0;
+    const bool continuation_correction =
+        continuation_correction_weight() != 0 &&
+        !continuation_correction_history_.empty();
     Score stand_pat = -kInfinity;
     if (!in_check) {
       stand_pat = eval_cached(position);
-      if (tuning_.correction_history_weight != 0) {
-        stand_pat += correction_value(position, correction_bucket(position));
+      if (structural_correction || continuation_correction) {
+        const std::size_t structural_bucket = correction_bucket(position);
+        if (structural_correction) {
+          stand_pat += correction_value(position, structural_bucket);
+        }
+        if (continuation_correction && ply > 0) {
+          const move::Move previous =
+              move_stack_[static_cast<std::size_t>(ply - 1)];
+          const PieceType previous_piece =
+              piece_stack_[static_cast<std::size_t>(ply - 1)];
+          if (!previous.is_null() &&
+              static_cast<int>(previous_piece) < 6) {
+            const std::size_t bucket = continuation_correction_bucket(
+                position.side_to_move(), structural_bucket, previous_piece,
+                previous.from(), previous.to());
+            stand_pat += continuation_correction_value(bucket);
+          }
+        }
       }
       if (stand_pat >= beta) {
         if (stats_ != nullptr) {
@@ -1394,7 +1504,13 @@ class Searcher {
         }
       }
       position::Position next = position;
+      const PieceType moving_piece =
+          types::type_of(position.piece_on(move.from()));
       next.apply_move(move);
+      if (continuation_correction) {
+        move_stack_[static_cast<std::size_t>(ply)] = move;
+        piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
+      }
       EvalNodeGuard eval_guard(eval_, next);
       const Score score = -quiescence(next, -beta, -alpha, ply + 1);
       if (stopped_) {
@@ -1454,8 +1570,34 @@ class Searcher {
         attack::is_in_check(position, position.side_to_move());
     const bool correction_enabled =
         tuning_.correction_history_weight != 0;
+    const bool continuation_enabled =
+        continuation_correction_weight() != 0 &&
+        !continuation_correction_history_.empty();
     const std::size_t correction_bucket_index =
-        correction_enabled ? correction_bucket(position) : 0;
+        (correction_enabled || continuation_enabled)
+            ? correction_bucket(position)
+            : 0;
+    std::size_t continuation_correction_index = 0;
+    bool have_continuation_correction = false;
+    if (continuation_enabled && ply > 0) {
+      const move::Move previous =
+          move_stack_[static_cast<std::size_t>(ply - 1)];
+      const PieceType previous_piece =
+          piece_stack_[static_cast<std::size_t>(ply - 1)];
+      if (!previous.is_null() &&
+          static_cast<int>(previous_piece) < 6) {
+        continuation_correction_index = continuation_correction_bucket(
+            position.side_to_move(), correction_bucket_index, previous_piece,
+            previous.from(), previous.to());
+        have_continuation_correction = true;
+      }
+    }
+    const int lmr_fractional_weight =
+        std::clamp(tuning_.lmr_fractional_weight, 0, kLmrWeightMax);
+    const int lmr_fraction_in =
+        lmr_fractional_weight != 0
+            ? lmr_fraction_accumulator_[static_cast<std::size_t>(ply)]
+            : 0;
     if (position.halfmove_clock() >= 100) {
       if (!in_check) {
         return 0;
@@ -1523,10 +1665,14 @@ class Searcher {
       have_static_eval = true;
     }
     if (have_static_eval) {
-      static_eval = raw_static_eval +
-                    (correction_enabled
-                         ? correction_value(position, correction_bucket_index)
-                         : 0);
+      static_eval = raw_static_eval;
+      if (correction_enabled) {
+        static_eval += correction_value(position, correction_bucket_index);
+      }
+      if (have_continuation_correction) {
+        static_eval +=
+            continuation_correction_value(continuation_correction_index);
+      }
     }
     static_eval_stack_[static_cast<std::size_t>(ply)] =
         (in_check || !have_static_eval) ? static_cast<Score>(kUnknownEval)
@@ -1535,10 +1681,14 @@ class Searcher {
       if (!have_static_eval) {
         raw_static_eval = eval_cached(position);
         have_static_eval = true;
-        static_eval = raw_static_eval +
-                      (correction_enabled
-                           ? correction_value(position, correction_bucket_index)
-                           : 0);
+        static_eval = raw_static_eval;
+        if (correction_enabled) {
+          static_eval += correction_value(position, correction_bucket_index);
+        }
+        if (have_continuation_correction) {
+          static_eval +=
+              continuation_correction_value(continuation_correction_index);
+        }
         static_eval_stack_[static_cast<std::size_t>(ply)] = static_eval;
       }
       return static_eval;
@@ -1621,6 +1771,10 @@ class Searcher {
         }
         move_stack_[static_cast<std::size_t>(ply)] = move::Move::none();
         piece_stack_[static_cast<std::size_t>(ply)] = PieceType::None;
+        if (lmr_fractional_weight != 0) {
+          lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
+              lmr_fraction_in;
+        }
         position::Position null_position = position;
         null_position.set_side_to_move(types::opposite(position.side_to_move()));
         null_position.set_ep_square(Square::None);
@@ -1676,6 +1830,10 @@ class Searcher {
           return 0;
         }
         if (score >= prob_beta) {
+          if (lmr_fractional_weight != 0) {
+            lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
+                lmr_fraction_in;
+          }
           score = -negamax(next, depth - 4, -prob_beta, -prob_beta + 1,
                            ply + 1, true);
           if (stopped_) {
@@ -1740,6 +1898,10 @@ class Searcher {
           EvalNodeGuard eval_guard(eval_, next);
           move_stack_[static_cast<std::size_t>(ply)] = candidate;
           piece_stack_[static_cast<std::size_t>(ply)] = singular_piece;
+          if (lmr_fractional_weight != 0) {
+            lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
+                lmr_fraction_in;
+          }
           const Score value =
               -negamax(next, singular_depth - 1, -singular_beta,
                        -singular_beta + 1, ply + 1, true);
@@ -1837,6 +1999,7 @@ class Searcher {
       }
 
       int reduction = 0;
+      int child_lmr_fraction = lmr_fraction_in;
       if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
         reduction = lmr_reduction(depth, move_index + 1);
         // Killer and counter moves keep full depth even when ordered late.
@@ -1868,6 +2031,15 @@ class Searcher {
             reduction += tuning_.tt_lmr_weight;
           }
         }
+        if (lmr_fractional_weight != 0 && reduction > 0) {
+          const int fraction =
+              lmr_fraction_hundredths(depth, move_index + 1);
+          const int accumulated =
+              child_lmr_fraction +
+              fraction * lmr_fractional_weight / kLmrFractionDivisor;
+          reduction += accumulated / kLmrFractionUnit;
+          child_lmr_fraction = accumulated % kLmrFractionUnit;
+        }
         const Depth max_reduction =
             base_child_depth > 1 ? base_child_depth - 1 : 0;
         if (reduction > max_reduction) {
@@ -1878,6 +2050,10 @@ class Searcher {
         }
       }
       const Depth child_depth = base_child_depth - reduction;
+      if (lmr_fractional_weight != 0) {
+        lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
+            child_lmr_fraction;
+      }
       move_stack_[static_cast<std::size_t>(ply)] = move;
       piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
       EvalNodeGuard eval_guard(eval_, next);
@@ -1950,6 +2126,11 @@ class Searcher {
       update_correction(position, correction_bucket_index,
                         best_score - raw_static_eval, depth);
     }
+    if (have_continuation_correction && have_static_eval && !in_check &&
+        best_score > -kMateBound && best_score < kMateBound) {
+      update_continuation_correction(continuation_correction_index,
+                                     best_score - raw_static_eval, depth);
+    }
     return best_score;
   }
 
@@ -1981,6 +2162,8 @@ class Searcher {
   std::array<std::array<std::array<move::Move, 64>, 64>, 2> counter_moves_{};
   std::array<move::Move, static_cast<std::size_t>(kMaxPly)> move_stack_{};
   std::array<PieceType, static_cast<std::size_t>(kMaxPly)> piece_stack_{};
+  std::array<int, static_cast<std::size_t>(kMaxPly)>
+      lmr_fraction_accumulator_{};
   std::array<std::array<move::Move, kMoveBufferCapacity>,
              static_cast<std::size_t>(kMaxPly)>
       quiet_tried_{};
@@ -2007,8 +2190,10 @@ class Searcher {
   std::vector<ScoredMove> root_previous_scores_;
   Tuning tuning_;
   LmrTable lmr_table_;
+  LmrFractionTable lmr_fraction_table_;
   EvalFunction skeleton_eval_ = nullptr;
   std::vector<std::int16_t> continuation_history_;
+  std::vector<std::int16_t> continuation_correction_history_;
   std::array<std::uint64_t, kHistoryFilterBits / 64> history_filter_{};
   std::array<types::Key, static_cast<std::size_t>(kMaxPly)> path_keys_{};
   Stats* stats_ = nullptr;
