@@ -26,7 +26,17 @@ Build the Bullet trainer. The crate pins Bullet revision `d8a6bee2654fa47c2ac826
 
 ## Generating self-play data
 
-Build the engine first, then generate positions from self-play:
+The native C++ generator `build/datagen/datagen` links against libtrioxide and writes the same `FEN | score | result` lines without UCI subprocesses:
+
+```bash
+./build.sh --release --native datagen
+build/datagen/datagen --out build/nnue/selfplay.txt \
+  --games 500 --depth 6 --positions-per-game 64 --workers 8
+```
+
+It supports startpos or `--openings`, depth and node budgets, quiet filtering, deduplication, append merging, and text or binary output. See `tools/README.md` for the full option list and binary format.
+
+The Python helper remains available. Build the engine first, then generate positions from self-play:
 
 ```bash
 ./build.sh --release --native arsenic

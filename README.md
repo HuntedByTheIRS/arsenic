@@ -120,7 +120,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 
 ## Build
 
-`build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default mode. Builds that include Arsenic or tests download the official NNUE network into `build/nnue/arsenic.nnue`, read the expected SHA-256 from `manifest.json`, verify the network, generate `build/nnue/embedded_network.cpp`, and link the bytes into the binary. The download uses `curl` or `wget`, and source generation uses `python3`. Set `NNUE_FILE` to use a local network file instead, optionally with `NNUE_SHA256`; set `NNUE_SHA256` to pin a downloaded network, or `NNUE_URL`, `NNUE_MANIFEST_URL`, or `NNUE_BASE_URL` for another location. `./build.sh --check` and Ratsbane-only builds skip the network download.
+`build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default mode. Builds that include Arsenic, datagen, or tests download the official NNUE network into `build/nnue/arsenic.nnue`, read the expected SHA-256 from `manifest.json`, verify the network, generate `build/nnue/embedded_network.cpp`, and link the bytes into the binary. The download uses `curl` or `wget`, and source generation uses `python3`. Set `NNUE_FILE` to use a local network file instead, optionally with `NNUE_SHA256`; set `NNUE_SHA256` to pin a downloaded network, or `NNUE_URL`, `NNUE_MANIFEST_URL`, or `NNUE_BASE_URL` for another location. `./build.sh --check` and Ratsbane-only builds skip the network download.
 
 ```bash
 ./build.sh                # debug build of everything
@@ -130,6 +130,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 ./build.sh --release --native --pgo  # profile-guided release build
 ./build.sh arsenic        # build only arsenic (and libtrioxide)
 ./build.sh ratsbane       # build only ratsbane (and libtrioxide)
+./build.sh datagen        # build the native NNUE self-play datagen tool
 ./build.sh --check        # syntax and warning check only, builds nothing
 ./build.sh test           # build and run tests
 ./build.sh --check test   # check all code, then build and run tests
@@ -143,7 +144,7 @@ Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizer
 
 `tools/match.py` runs UCI games between two engines using only the Python standard library. It handles legality, mate, stalemate, threefold repetition, the fifty-move rule, insufficient material, move limits, crashes, timeouts, and illegal moves, and it reports score, Elo, confidence intervals, and optional SPRT decisions. Games can run in parallel, and engines can use fixed depth, movetime, or full UCI clock time controls.
 
-`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/fastchess_ab.py` runs paired matches through fastchess when speed matters, `tools/openings_to_epd.py` converts opening suites to EPD for fastchess, `tools/spsa.py` drives config-based parameter tuning, `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, and `tools/test_tools.py` exercises the tooling.
+`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/fastchess_ab.py` runs paired matches through fastchess when speed matters, `tools/openings_to_epd.py` converts opening suites to EPD for fastchess, `tools/spsa.py` drives config-based parameter tuning, `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, `build/datagen/datagen` is the native C++ NNUE self-play datagen tool, and `tools/test_tools.py` exercises the tooling.
 
 ```bash
 tools/match.py --a arsenic --b stockfish --games 100 --a-depth 5 --b-depth 2 --parallel 8 --openings tools/openings_random.txt
@@ -185,7 +186,7 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
-tools/                   match harness, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
+tools/                   match harness, native NNUE datagen, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow
 STYLEGUIDE.md            code and file conventions

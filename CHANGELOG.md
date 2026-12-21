@@ -38,6 +38,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - TROXNNUE v4 supports hidden sizes up to 1024 and selects the Lizard SCReLU AVX2 output kernel when output weights fit signed int8. The Bullet trainer keeps eval scale 271.5856 and a constant WDL blend of 0.0 by default, with `--wdl-end` available for a linear taper when scored game outcomes are present. Self-play filters checks and tactical moves by default and can write `FEN | score | result` lines, and the exporter warns when output weights leave the int8 range (`7c114e0`, `a59a9bf`, `21cbeeb`).
 - `bullet_data.py` accepts result tokens such as `1-0`, `0-1`, and `1/2-1/2` in three-column input and normalizes them for Bullet (`7c114e0`).
 - Optional structural correction history in shared search, exposed as `Correction History` on Ratsbane (0 disables, 64 applies full strength), with tuning tests and an SPSA config entry (`348bcbf`).
+- Native C++ NNUE datagen executable under `tools/datagen/` linked against libtrioxide, with seeded self-play from startpos or opening files, depth and node budgets, quiet filtering, white-relative score and result output, first-four-FEN-field deduplication, text and binary formats, append merging, and worker threads; `build.sh` gains a `datagen` target and datagen tests (`86fb949`).
 
 ### Removed
 
