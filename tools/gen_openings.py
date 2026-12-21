@@ -133,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  tools/gen_openings.py --count 20 --plies 6 --seed 1\n"
-            "  tools/gen_openings.py --count 400 --plies 6 --seed 20261216 "
+            "  tools/gen_openings.py --count 4096 --plies 6 --seed 20261216 "
             "--out tools/openings_random.txt\n"
             "  tools/gen_openings.py --count 10 --first-move e2e4,d2d4"
         ),
