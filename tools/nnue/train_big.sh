@@ -137,6 +137,11 @@ if [[ -z "$NET_ID" ]]; then
   NET_ID="big_${FORMAT}_${HIDDEN}"
 fi
 
+DATA_DIR="$OUT_DIR/data"
+LOG_DIR="$OUT_DIR/logs"
+mkdir -p "$DATA_DIR" "$LOG_DIR"
+exec > >(tee "$LOG_DIR/train.log") 2>&1
+
 echo "Building datagen (no-op if current)..."
 (cd "$ROOT" && ./build.sh --release --native datagen >/dev/null)
 if [[ ! -x "$BULLET" ]]; then
@@ -149,10 +154,6 @@ if [[ ! -x "$PY" ]]; then
   "$HOME/.venvs/nnue/bin/pip" install -r "$ROOT/tools/nnue/requirements.txt"
   PY="$HOME/.venvs/nnue/bin/python"
 fi
-
-DATA_DIR="$OUT_DIR/data"
-LOG_DIR="$OUT_DIR/logs"
-mkdir -p "$DATA_DIR" "$LOG_DIR"
 NICE_CMD=()
 if (( NICE_LEVEL > 0 )); then
   NICE_CMD=(nice -n "$NICE_LEVEL")
@@ -260,7 +261,7 @@ else
   if [[ "$FORMAT" == "v5" ]]; then
     TRAIN_ARGS+=(--king-buckets 8)
   fi
-  "${NICE_CMD[@]}" "$BULLET" "${TRAIN_ARGS[@]}" 2>&1 | tee "$LOG_DIR/train.log"
+  "${NICE_CMD[@]}" "$BULLET" "${TRAIN_ARGS[@]}"
 fi
 
 if [[ ! -s "$CKPT" ]]; then

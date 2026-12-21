@@ -169,7 +169,7 @@ Other settings, measured on the 99,547-position pool unless noted:
 
 ## Larger runs in the background
 
-`tools/nnue/train_big.sh` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun.
+`tools/nnue/train_big.sh` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
 
 ```bash
 nohup tools/nnue/train_big.sh > build/nnue/big.log 2>&1 &
