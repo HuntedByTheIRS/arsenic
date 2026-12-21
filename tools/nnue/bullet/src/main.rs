@@ -14,7 +14,8 @@ use bullet_lib::{
     trainer::{
         save::SavedFormat,
         schedule::{
-            TrainingSchedule, TrainingSteps, lr::CosineDecayLR,
+            TrainingSchedule, TrainingSteps,
+            lr::{CosineDecayLR, LrScheduler, StepLR},
             wdl::{self, WdlScheduler},
         },
         settings::LocalSettings,
@@ -88,6 +89,9 @@ struct Config {
     batches_per_superbatch: usize,
     lr: f32,
     final_lr: f32,
+    lr_schedule: LrScheduleKind,
+    lr_gamma: f32,
+    lr_step: Option<usize>,
     // Passing --wdl alone keeps a constant blend; --wdl with --wdl-end
     // gives a linear taper for datasets with real game outcomes.
     wdl: Option<f32>,
@@ -96,6 +100,34 @@ struct Config {
     batch_queue_size: usize,
     eval_scale: f32,
     save_rate: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LrScheduleKind {
+    Cosine,
+    Step,
+}
+
+#[derive(Clone, Debug)]
+enum LrSchedule {
+    Cosine(CosineDecayLR),
+    Step(StepLR),
+}
+
+impl LrScheduler for LrSchedule {
+    fn lr(&self, batch: usize, superbatch: usize) -> f32 {
+        match self {
+            LrSchedule::Cosine(schedule) => schedule.lr(batch, superbatch),
+            LrSchedule::Step(schedule) => schedule.lr(batch, superbatch),
+        }
+    }
+
+    fn colourful(&self) -> String {
+        match self {
+            LrSchedule::Cosine(schedule) => schedule.colourful(),
+            LrSchedule::Step(schedule) => schedule.colourful(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -112,6 +144,9 @@ impl Default for Config {
             batches_per_superbatch: 1000,
             lr: 0.001,
             final_lr: 0.00001,
+            lr_schedule: LrScheduleKind::Cosine,
+            lr_gamma: 0.3,
+            lr_step: None,
             wdl: None,
             wdl_end: None,
             threads: 4,
@@ -125,9 +160,11 @@ impl Default for Config {
 fn usage() -> ! {
     eprintln!(
         r#"usage: arsenic-bullet convert --input FILE --output FILE
+              arsenic-bullet shuffle --input FILE --output FILE [--seed N]
               arsenic-bullet --data FILE [--data FILE ...] [options]
 
 convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .data
+shuffle randomly reorders the 32-byte records of a BulletFormat .data file
 
 options:
   --out-dir DIR       checkpoint root (default: checkpoints)
@@ -139,7 +176,10 @@ options:
   --batch-size N      positions per batch (default: 16384)
   --batches-per-superbatch N  batches per superbatch (default: 1000)
   --lr F              initial learning rate (default: 0.001)
-  --final-lr F        final learning rate (default: 0.00001)
+  --final-lr F        final learning rate for cosine decay (default: 0.00001)
+  --lr-schedule M     cosine|step (default: cosine)
+  --lr-gamma F        step decay factor (default: 0.3)
+  --lr-step N         step length in superbatches (default: superbatches / 3)
   --wdl F             constant WDL blend (default: 0.0)
   --wdl-end F         optional end for a linear taper; requires --wdl START
   --threads N         loader threads (default: 4)
@@ -197,6 +237,91 @@ fn convert_text(input: &str, output: &str) -> Result<(), String> {
     }
     println!("wrote {parsed} positions to {output}");
     Ok(())
+}
+
+fn shuffle_records(data: &mut [u8], seed: u64) {
+    let record = std::mem::size_of::<ChessBoard>();
+    assert_eq!(data.len() % record, 0);
+    let count = data.len() / record;
+    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for index in (1..count).rev() {
+        let other = (next() % (index as u64 + 1)) as usize;
+        for byte in 0..record {
+            data.swap(index * record + byte, other * record + byte);
+        }
+    }
+}
+
+fn shuffle_cli(args: &[String]) -> ! {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut seed = 20261221u64;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let mut next = |flag: &str| -> String {
+            index += 1;
+            if index >= args.len() {
+                eprintln!("missing value for {flag}");
+                usage();
+            }
+            args[index].clone()
+        };
+        match flag {
+            "--input" | "-i" => input = Some(next(flag)),
+            "--output" | "-o" => output = Some(next(flag)),
+            "--seed" => {
+                let value = next(flag);
+                seed = value
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid --seed: {value}"));
+            }
+            "-h" | "--help" => usage(),
+            other => {
+                eprintln!("unknown shuffle option: {other}");
+                usage();
+            }
+        }
+        index += 1;
+    }
+    let (Some(input), Some(output)) = (input, output) else {
+        eprintln!("shuffle requires --input and --output");
+        usage();
+    };
+    if input == output {
+        eprintln!("shuffle input and output must differ");
+        std::process::exit(1);
+    }
+    let metadata = std::fs::metadata(&input)
+        .unwrap_or_else(|error| panic!("cannot read {input}: {error}"));
+    let bytes = metadata.len();
+    if bytes % std::mem::size_of::<ChessBoard>() as u64 != 0 {
+        eprintln!("{input}: size {bytes} is not a multiple of the 32-byte record");
+        std::process::exit(1);
+    }
+    const MAX_SHUFFLE_BYTES: u64 = 4_000_000_000;
+    if bytes > MAX_SHUFFLE_BYTES {
+        eprintln!(
+            "{input}: {bytes} bytes exceeds the 4 GB in-memory shuffle limit; split first"
+        );
+        std::process::exit(1);
+    }
+    let mut data = std::fs::read(&input)
+        .unwrap_or_else(|error| panic!("cannot read {input}: {error}"));
+    shuffle_records(&mut data, seed);
+    std::fs::write(&output, &data)
+        .unwrap_or_else(|error| panic!("cannot write {output}: {error}"));
+    println!(
+        "shuffled {} positions to {output} (seed {seed})",
+        data.len() / std::mem::size_of::<ChessBoard>()
+    );
+    std::process::exit(0);
 }
 
 fn convert_cli(args: &[String]) -> ! {
@@ -285,6 +410,17 @@ fn parse_args() -> Config {
             }
             "--lr" => cfg.lr = parse_f32(&next(flag), flag),
             "--final-lr" => cfg.final_lr = parse_f32(&next(flag), flag),
+            "--lr-schedule" => {
+                cfg.lr_schedule = match next(flag).as_str() {
+                    "cosine" => LrScheduleKind::Cosine,
+                    "step" => LrScheduleKind::Step,
+                    other => {
+                        panic!("invalid --lr-schedule: {other} (expected cosine or step)")
+                    }
+                };
+            }
+            "--lr-gamma" => cfg.lr_gamma = parse_f32(&next(flag), flag),
+            "--lr-step" => cfg.lr_step = Some(parse_usize(&next(flag), flag)),
             "--wdl" => cfg.wdl = Some(parse_f32(&next(flag), flag)),
             "--wdl-end" => cfg.wdl_end = Some(parse_f32(&next(flag), flag)),
             "--threads" => cfg.threads = parse_usize(&next(flag), flag),
@@ -305,6 +441,23 @@ fn parse_args() -> Config {
     }
     if cfg.hidden == 0 || cfg.hidden > MAX_HIDDEN {
         panic!("--hidden must be in 1..={MAX_HIDDEN}");
+    }
+    if cfg.lr_schedule == LrScheduleKind::Step {
+        let step = cfg.lr_step.unwrap_or((cfg.superbatches / 3).max(1));
+        if step == 0 {
+            panic!("--lr-step must be positive");
+        }
+        let reached = cfg.superbatches.saturating_sub(1) / step;
+        let intended = cfg.superbatches / step;
+        if reached < intended {
+            panic!(
+                "--lr-schedule step with step {step} over {} superbatches reaches {} drops, not the intended {}; pass --lr-step at most {} so the last drop applies",
+                cfg.superbatches,
+                reached,
+                intended,
+                cfg.superbatches.saturating_sub(1) / intended.max(1)
+            );
+        }
     }
     match cfg.format {
         FormatVersion::V4 => {
@@ -367,6 +520,28 @@ where
         (Some(start), Some(end)) => WdlSchedule::Linear(wdl::LinearWDL { start, end }),
         (None, Some(_)) => panic!("--wdl-end requires --wdl START"),
     };
+    let lr_scheduler = match cfg.lr_schedule {
+        LrScheduleKind::Cosine => LrSchedule::Cosine(CosineDecayLR {
+            initial_lr: cfg.lr,
+            final_lr: cfg.final_lr,
+            final_superbatch: cfg.superbatches,
+        }),
+        LrScheduleKind::Step => {
+            let step = cfg.lr_step.unwrap_or((cfg.superbatches / 3).max(1));
+            println!(
+                "step learning rate: start={} gamma={} step={} superbatches (lowest rate from superbatch {})",
+                cfg.lr,
+                cfg.lr_gamma,
+                step,
+                step * 3 + 1
+            );
+            LrSchedule::Step(StepLR {
+                start: cfg.lr,
+                gamma: cfg.lr_gamma,
+                step,
+            })
+        }
+    };
     let schedule = TrainingSchedule {
         net_id: cfg.net_id.clone(),
         eval_scale: cfg.eval_scale,
@@ -377,11 +552,7 @@ where
             end_superbatch: cfg.superbatches,
         },
         wdl_scheduler: wdl_schedule,
-        lr_scheduler: CosineDecayLR {
-            initial_lr: cfg.lr,
-            final_lr: cfg.final_lr,
-            final_superbatch: cfg.superbatches,
-        },
+        lr_scheduler,
         save_rate: cfg.save_rate,
     };
     let settings = LocalSettings {
@@ -400,6 +571,9 @@ fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if args.first().map(String::as_str) == Some("convert") {
         convert_cli(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("shuffle") {
+        shuffle_cli(&args[1..]);
     }
     let cfg = parse_args();
     match cfg.format {
