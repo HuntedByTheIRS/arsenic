@@ -3,7 +3,7 @@
 
 The ``selfplay`` command runs Arsenic against itself and writes one FEN per
 line with a result token. The ``inspect`` command validates TROXNNUE v1, v2,
-and v4 files and prints their metadata. The ``submit`` command uploads a
+v4, and v5 files and prints their metadata. The ``submit`` command uploads a
 finished network to Trioxide Test.
 
 Training lives in the Bullet crate under ``tools/nnue/bullet``; see
@@ -54,7 +54,9 @@ FORMAT_VERSION = 2
 V4_ACTIVATION_LIMIT = 255
 V4_OUTPUT_WEIGHT_SCALE = 64
 V4_MAX_OUTPUT_BUCKETS = 8
-SUPPORTED_FORMAT_VERSIONS = (1, 2, 4)
+V5_KING_BUCKET_LAYOUT_SIZE = 32
+V5_MAX_KING_BUCKETS = 16
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 4, 5)
 WDL_SCALE = 0.00368208
 
 PIECE_INDEX = {piece: index for index, piece in enumerate("PNBRQK")}
@@ -114,7 +116,7 @@ def fnv1a32(data: bytes) -> int:
     return digest
 
 
-def network_info(data: bytes) -> dict[str, int]:
+def network_info(data: bytes) -> dict[str, Any]:
     if len(data) < 28 or data[:8] != MAGIC:
         raise ValueError("not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
@@ -124,7 +126,7 @@ def network_info(data: bytes) -> dict[str, int]:
         raise ValueError(f"network has {inputs} inputs, expected {INPUTS}")
     if not 1 <= hidden <= MAX_HIDDEN:
         raise ValueError(f"hidden must be between 1 and {MAX_HIDDEN}")
-    if version == 4:
+    if version in (4, 5):
         if len(data) < 32:
             raise ValueError("network header is truncated")
         buckets, eval_scale_q8 = struct.unpack_from("<II", data, 20)
@@ -134,30 +136,60 @@ def network_info(data: bytes) -> dict[str, int]:
             )
         if eval_scale_q8 <= 0:
             raise ValueError("eval scale must be positive")
-        expected = (
-            28
-            + INPUTS * hidden * 2
-            + hidden * 2
-            + buckets * 2 * hidden * 2
-            + buckets * 4
-            + 4
-        )
+        if version == 5:
+            if len(data) < 64:
+                raise ValueError("v5 network header is truncated")
+            king_buckets = struct.unpack_from("<I", data, 28)[0]
+            if not 1 <= king_buckets <= V5_MAX_KING_BUCKETS:
+                raise ValueError(
+                    f"king buckets must be between 1 and {V5_MAX_KING_BUCKETS}"
+                )
+            layout = list(data[32:64])
+            if any(entry >= king_buckets for entry in layout):
+                raise ValueError("king bucket layout entry out of range")
+            if set(layout) != set(range(king_buckets)):
+                raise ValueError("king bucket layout must use every bucket")
+            expected = (
+                64
+                + INPUTS * king_buckets * hidden * 2
+                + hidden * 2
+                + buckets * 2 * hidden * 2
+                + buckets * 4
+                + 4
+            )
+        else:
+            king_buckets = 1
+            layout = [0] * V5_KING_BUCKET_LAYOUT_SIZE
+            expected = (
+                28
+                + INPUTS * hidden * 2
+                + hidden * 2
+                + buckets * 2 * hidden * 2
+                + buckets * 4
+                + 4
+            )
     else:
         buckets = 1
         eval_scale_q8 = 400 * 256
+        king_buckets = 1
+        layout = [0] * V5_KING_BUCKET_LAYOUT_SIZE
         expected = 28 + 2 * hidden * (INPUTS + 2)
     if len(data) != expected:
         raise ValueError(f"network size {len(data)} does not match hidden {hidden}")
     checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
     if checksum != fnv1a32(data[:-4]):
         raise ValueError("network checksum does not match")
-    return {
+    info: dict[str, Any] = {
         "version": int(version),
         "inputs": int(inputs),
         "hidden": int(hidden),
         "output_buckets": int(buckets),
         "eval_scale_q8": int(eval_scale_q8),
     }
+    if version == 5:
+        info["king_buckets"] = int(king_buckets)
+        info["king_bucket_layout"] = layout
+    return info
 
 
 def nnue_format_version(data: bytes) -> int:
@@ -165,20 +197,26 @@ def nnue_format_version(data: bytes) -> int:
 
 
 def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
-    """Parse a TROXNNUE v1, v2, or v4 file into float weights."""
+    """Parse a TROXNNUE v1, v2, v4, or v5 file into float weights."""
     info = network_info(data)
     version = info["version"]
     hidden = info["hidden"]
-    if version == 4:
+    if version in (4, 5):
         buckets = info["output_buckets"]
-        offset = 28
+        feature_buckets = info.get("king_buckets", 1)
+        offset = 64 if version == 5 else 28
         feature_weights = (
-            np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
-            .reshape((INPUTS, hidden))
+            np.frombuffer(
+                data,
+                dtype="<i2",
+                count=feature_buckets * INPUTS * hidden,
+                offset=offset,
+            )
+            .reshape((feature_buckets * INPUTS, hidden))
             .astype(np.float32)
             / float(V4_ACTIVATION_LIMIT)
         )
-        offset += INPUTS * hidden * 2
+        offset += feature_buckets * INPUTS * hidden * 2
         feature_bias = (
             np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
             .astype(np.float32)
@@ -752,9 +790,12 @@ def submit_network(args: argparse.Namespace) -> int:
     metadata.setdefault("format_version", version)
     metadata.setdefault("inputs", INPUTS)
     metadata.setdefault("hidden", hidden)
-    if version == 4:
+    if version in (4, 5):
         metadata.setdefault("output_buckets", info["output_buckets"])
         metadata.setdefault("eval_scale", info["eval_scale_q8"] / 256.0)
+    if version == 5:
+        metadata.setdefault("king_buckets", info["king_buckets"])
+        metadata.setdefault("king_bucket_layout", info["king_bucket_layout"])
     metadata.setdefault("sha256", hashlib.sha256(blob).hexdigest())
     metadata.setdefault("size", len(blob))
     if args.notes:
@@ -836,10 +877,13 @@ def inspect_network(args: argparse.Namespace) -> int:
         "sha256": hashlib.sha256(blob).hexdigest(),
         "manifest": str(manifest_path) if manifest is not None else None,
     }
-    if info_data["version"] == 4:
+    if info_data["version"] in (4, 5):
         info["output_buckets"] = info_data["output_buckets"]
         info["eval_scale_q8"] = info_data["eval_scale_q8"]
         info["eval_scale"] = round(info_data["eval_scale_q8"] / 256.0, 6)
+    if info_data["version"] == 5:
+        info["king_buckets"] = info_data["king_buckets"]
+        info["king_bucket_layout"] = info_data["king_bucket_layout"]
     if isinstance(manifest, dict):
         for field, value in manifest.items():
             if field not in info:
