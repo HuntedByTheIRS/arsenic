@@ -93,7 +93,7 @@ The user-facing guide is at `/worker`. Workers register once, save credentials i
 
 ## NNUE training and submissions
 
-Training is offline. The Bullet crate in `tools/nnue/bullet` trains a TROXNNUE v4 network (`(768 -> hidden) x2 -> 1`, SCReLU, eight material output buckets) from self-play data, and `tools/nnue/bullet_export.py` converts its quantised checkpoint into a `.nnue` file. The server validates TROXNNUE v1, v2, and v4 submissions, stores pending files privately, and lets administrators review and promote accepted networks. Distributed NNUE training is not part of Trioxide Test.
+Training is offline. The Bullet crate in `tools/nnue/bullet` trains a TROXNNUE v4 network (`(768 -> hidden) x2 -> 1`, SCReLU, eight material output buckets) or a v5 mirrored king-bucket network (`--format v5 --king-buckets 8` or `16`) from self-play data, and `tools/nnue/bullet_export.py` converts its quantised checkpoint into a `.nnue` file. The server validates TROXNNUE v1, v2, and v4 submissions, stores pending files privately, and lets administrators review and promote accepted networks. Version 5 networks load in Arsenic directly; server-side validation and promotion metadata are not updated for v5 yet. Distributed NNUE training is not part of Trioxide Test.
 
 Contributors work from an Arsenic checkout:
 

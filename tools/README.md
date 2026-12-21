@@ -289,7 +289,7 @@ Each game derives its own seed from `--seed` and its game index, so results do n
 
 ## NNUE tooling
 
-`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, inspection, and submission; its only dependency is NumPy.
+`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, inspection, and submission; its only dependency is NumPy.
 
 ```bash
 (cd tools/nnue/bullet && cargo build --release)
@@ -311,7 +311,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/v4_512.nnue
 ```
 
-The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`. Self-play filters out checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside real game results; use `--wdl 0.3 --wdl-end 0.75 --eval-scale 400` for that scored data. `bullet_data.py` accepts `FEN | probability`, `FEN | result`, or `FEN | score | result` lines and writes Bullet text; two-column static labels keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. Hidden sizes up to 1024 are supported; benchmark 768 and 1024 matches before raising the hidden width. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, conversion, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`. Self-play filters out checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside real game results; use `--wdl 0.3 --wdl-end 0.75 --eval-scale 400` for that scored data. `bullet_data.py` accepts `FEN | probability`, `FEN | result`, or `FEN | score | result` lines and writes Bullet text; two-column static labels keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. Hidden sizes up to 1024 are supported; benchmark 768 and 1024 matches before raising the hidden width. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. For v5 training add `--format v5 --king-buckets 8` to the trainer and `--format v5 --king-buckets 8` to `bullet_export.py`. Self-play options, the input format, conversion, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 
