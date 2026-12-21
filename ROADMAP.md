@@ -8,7 +8,7 @@ Goals for the first three milestones:
 
 Milestones are the minor version. Work inside a milestone is split into mini-goals, and each mini-goal bumps the patch number once: 0.1.1, 0.1.2, and so on. A milestone closes when its last mini-goal lands.
 
-Current state: 0.4.0 and 0.4.1 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety. Unreleased 0.4.2 work adds shared NNUE inference in libtrioxide, Arsenic's `EvalFile` option, TROXNNUE v4 dual-perspective SCReLU networks with material output buckets, search-aligned accumulator stacks, the Lizard SCReLU output kernel, a guarded 16-bit accumulator path, hidden sizes up to 1024, the Bullet trainer in `tools/nnue/bullet`, native NNUE datagen, search telemetry and `benchstats`, structural correction history, and experimental search reductions.
+Current state: 0.4.0 and 0.4.1 complete. Milestone 0.4 covers tablebases, evaluation speed, and clock safety. Unreleased 0.4.2 work adds shared NNUE inference in libtrioxide, Arsenic's `EvalFile` option, TROXNNUE v4 dual-perspective SCReLU networks with material output buckets, TROXNNUE v5 mirrored king buckets with Finny accumulator caches, search-aligned accumulator stacks, the Lizard SCReLU output kernel, a guarded 16-bit accumulator path, hidden sizes up to 1024, the Bullet trainer in `tools/nnue/bullet`, native NNUE datagen, search telemetry and `benchstats`, structural correction history, and experimental search reductions.
 
 ## 0.1 — Basic functioning usable engine
 

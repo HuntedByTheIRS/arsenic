@@ -21,9 +21,14 @@ using types::Score;
 using types::Square;
 
 constexpr std::size_t kHeaderSize = kMagicSize + 3 * sizeof(std::uint32_t);
-// A 512-wide network is about 0.8 MB; the cap leaves room for future versions
-// while keeping a hostile length field from forcing a huge allocation.
-constexpr std::size_t kMaxFileSize = 16 * 1024 * 1024;
+constexpr std::size_t kDualHeaderSize = kHeaderSize + 2 * sizeof(std::uint32_t);
+constexpr std::size_t kV5HeaderSize =
+    kDualHeaderSize + sizeof(std::uint32_t) +
+    static_cast<std::size_t>(kKingBucketLayoutSize);
+// A 16-bucket 1024-wide network is about 25 MB; the cap leaves room for
+// future versions while keeping a hostile length field from forcing a huge
+// allocation.
+constexpr std::size_t kMaxFileSize = 64 * 1024 * 1024;
 
 void append_u16(std::vector<std::uint8_t>& bytes, std::uint16_t value) {
   bytes.push_back(static_cast<std::uint8_t>(value & 0xFFU));
@@ -72,43 +77,55 @@ bool compute_accumulator_fits_int16(const Network& network) noexcept {
   }
   constexpr int kTerms = kInputs < kMaxPositionPieces ? kInputs
                                                        : kMaxPositionPieces;
+  const int buckets =
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? network.king_buckets
+          : 1;
   std::array<std::int32_t, kInputs> weights{};
   const auto hidden = static_cast<std::size_t>(network.hidden);
   for (int unit = 0; unit < network.hidden; ++unit) {
-    for (int feature = 0; feature < kInputs; ++feature) {
-      weights[static_cast<std::size_t>(feature)] =
-          network.feature_weights[static_cast<std::size_t>(feature) * hidden +
-                                  static_cast<std::size_t>(unit)];
-    }
     const std::int64_t bias =
         network.feature_bias[static_cast<std::size_t>(unit)];
-    std::nth_element(weights.begin(), weights.begin() + kTerms,
-                     weights.end(), std::greater<std::int32_t>{});
-    std::int64_t maximum = bias;
-    for (int index = 0; index < kTerms; ++index) {
-      const std::int32_t weight = weights[static_cast<std::size_t>(index)];
-      if (weight <= 0) {
-        break;
+    for (int bucket = 0; bucket < buckets; ++bucket) {
+      for (int feature = 0; feature < kInputs; ++feature) {
+        const std::size_t row =
+            static_cast<std::size_t>(bucket) * static_cast<std::size_t>(kInputs) +
+            static_cast<std::size_t>(feature);
+        weights[static_cast<std::size_t>(feature)] =
+            network.feature_weights[row * hidden +
+                                    static_cast<std::size_t>(unit)];
       }
-      maximum += weight;
-    }
-    for (int feature = 0; feature < kInputs; ++feature) {
-      weights[static_cast<std::size_t>(feature)] =
-          network.feature_weights[static_cast<std::size_t>(feature) * hidden +
-                                  static_cast<std::size_t>(unit)];
-    }
-    std::nth_element(weights.begin(), weights.begin() + kTerms,
-                     weights.end());
-    std::int64_t minimum = bias;
-    for (int index = 0; index < kTerms; ++index) {
-      const std::int32_t weight = weights[static_cast<std::size_t>(index)];
-      if (weight >= 0) {
-        break;
+      std::nth_element(weights.begin(), weights.begin() + kTerms,
+                       weights.end(), std::greater<std::int32_t>{});
+      std::int64_t maximum = bias;
+      for (int index = 0; index < kTerms; ++index) {
+        const std::int32_t weight = weights[static_cast<std::size_t>(index)];
+        if (weight <= 0) {
+          break;
+        }
+        maximum += weight;
       }
-      minimum += weight;
-    }
-    if (maximum > 32767 || minimum < -32768) {
-      return false;
+      for (int feature = 0; feature < kInputs; ++feature) {
+        const std::size_t row =
+            static_cast<std::size_t>(bucket) * static_cast<std::size_t>(kInputs) +
+            static_cast<std::size_t>(feature);
+        weights[static_cast<std::size_t>(feature)] =
+            network.feature_weights[row * hidden +
+                                    static_cast<std::size_t>(unit)];
+      }
+      std::nth_element(weights.begin(), weights.begin() + kTerms,
+                       weights.end());
+      std::int64_t minimum = bias;
+      for (int index = 0; index < kTerms; ++index) {
+        const std::int32_t weight = weights[static_cast<std::size_t>(index)];
+        if (weight >= 0) {
+          break;
+        }
+        minimum += weight;
+      }
+      if (maximum > 32767 || minimum < -32768) {
+        return false;
+      }
     }
   }
   return true;
@@ -143,6 +160,57 @@ int feature_index(Piece piece, Square square, Color perspective,
   const int relative_square =
       perspective == Color::White ? square_value : square_value ^ 56;
   return piece_index * 64 + relative_square;
+}
+
+int mirrored_king_index(Square relative_king_square) noexcept {
+  const int square_value = static_cast<int>(relative_king_square);
+  if (square_value < 0 || square_value >= 64) {
+    return -1;
+  }
+  const int file = square_value & 7;
+  const int rank = square_value >> 3;
+  return rank * 4 + std::min(file, 7 - file);
+}
+
+std::array<std::uint8_t, kKingBucketLayoutSize>
+make_uniform_king_bucket_layout(int king_buckets) noexcept {
+  std::array<std::uint8_t, kKingBucketLayoutSize> layout{};
+  if (king_buckets <= 0) {
+    return layout;
+  }
+  for (int index = 0; index < kKingBucketLayoutSize; ++index) {
+    layout[static_cast<std::size_t>(index)] = static_cast<std::uint8_t>(
+        index * king_buckets / kKingBucketLayoutSize);
+  }
+  return layout;
+}
+
+BucketContext king_bucket_context(const Network& network, Color perspective,
+                                  Square king_square) noexcept {
+  BucketContext context;
+  if (network.format_version != static_cast<int>(kFormatVersionV5)) {
+    return context;
+  }
+  const int square_value = static_cast<int>(king_square);
+  if (square_value < 0 || square_value >= 64) {
+    return context;
+  }
+  const int relative_square =
+      perspective == Color::White ? square_value : (square_value ^ 56);
+  const int file = relative_square & 7;
+  context.flip = file > 3 ? 7 : 0;
+  const int index =
+      mirrored_king_index(static_cast<Square>(relative_square));
+  if (index < 0) {
+    return context;
+  }
+  const int bucket =
+      network.king_bucket_layout[static_cast<std::size_t>(index)];
+  if (bucket < 0 || bucket >= network.king_buckets) {
+    return context;
+  }
+  context.bucket = bucket;
+  return context;
 }
 
 namespace {
@@ -199,20 +267,45 @@ int output_bucket_for(const Network& network,
   return std::clamp(bucket, 0, buckets - 1);
 }
 
+namespace {
+
+bool is_dual_version(int version) noexcept {
+  return version == static_cast<int>(kFormatVersionV4) ||
+         version == static_cast<int>(kFormatVersionV5);
+}
+
+int finny_slot(const BucketContext& context) noexcept {
+  const int slot = context.bucket * 2 + (context.flip != 0 ? 1 : 0);
+  if (slot < 0 || slot >= static_cast<int>(kMaxKingBuckets) * 2) {
+    return 0;
+  }
+  return slot;
+}
+
+}  // namespace
+
 Score evaluate(const Network& network,
                const position::Position& position) noexcept {
-  if (network.format_version ==
-      static_cast<int>(kFormatVersionV4)) {
+  if (is_dual_version(network.format_version)) {
     Accumulator white;
     Accumulator black;
     reset_accumulator(white, network);
     reset_accumulator(black, network);
+    const bool v5 =
+        network.format_version == static_cast<int>(kFormatVersionV5);
+    const Square white_king = position.king_square(Color::White);
+    const Square black_king = position.king_square(Color::Black);
     for (int index = 0; index < 64; ++index) {
       const Square square = static_cast<Square>(index);
       const Piece piece = position.piece_on(square);
       if (piece != Piece::None) {
-        add_piece(white, network, piece, square, Color::White);
-        add_piece(black, network, piece, square, Color::Black);
+        if (v5) {
+          add_piece(white, network, piece, square, Color::White, white_king);
+          add_piece(black, network, piece, square, Color::Black, black_king);
+        } else {
+          add_piece(white, network, piece, square, Color::White);
+          add_piece(black, network, piece, square, Color::Black);
+        }
       }
     }
     const bool white_to_move = position.side_to_move() == Color::White;
@@ -234,9 +327,20 @@ Score evaluate(const Network& network,
   return evaluate(network, accumulator);
 }
 
+namespace {
+
+int board_change_list(const std::array<std::uint64_t, 8>& words,
+                      FeatureChange* changes) noexcept {
+  const std::array<std::uint64_t, 8> empty{};
+  return diff_board_words(empty, words, changes);
+}
+
+}  // namespace
+
 void IncrementalEvaluator::bind(const Network& network) noexcept {
   network_ = &network;
   initialized_ = false;
+  finny_ready_ = false;
   depth_ = 0;
   stack16_active_ = false;
 }
@@ -244,12 +348,84 @@ void IncrementalEvaluator::bind(const Network& network) noexcept {
 void IncrementalEvaluator::reset() noexcept {
   network_ = nullptr;
   initialized_ = false;
+  finny_ready_ = false;
   depth_ = 0;
   stack16_active_ = false;
 }
 
+void IncrementalEvaluator::ensure_finny_ready() noexcept {
+  if (finny_ready_) {
+    return;
+  }
+  for (auto& perspective : finny32_) {
+    for (auto& entry : perspective) {
+      entry.ready = false;
+    }
+  }
+  for (auto& perspective : finny16_) {
+    for (auto& entry : perspective) {
+      entry.ready = false;
+    }
+  }
+  finny_ready_ = true;
+}
+
+void IncrementalEvaluator::refresh_finny32(
+    Accumulator& target, const Network& network, Color perspective,
+    Square king_square, const std::array<std::uint64_t, 8>& words) noexcept {
+  ensure_finny_ready();
+  const int perspective_index = perspective == Color::White ? 0 : 1;
+  const BucketContext context =
+      king_bucket_context(network, perspective, king_square);
+  FinnyEntry32& entry =
+      finny32_[static_cast<std::size_t>(perspective_index)]
+              [static_cast<std::size_t>(finny_slot(context))];
+  if (!entry.ready) {
+    reset_accumulator(entry.accumulator, network);
+    entry.board.fill(0);
+    entry.ready = true;
+  }
+  FeatureChange changes[128];
+  const int count = diff_board_words(entry.board, words, changes);
+  if (count > 0) {
+    update_accumulator(entry.accumulator, network, perspective, king_square,
+                       changes, count);
+  }
+  entry.board = words;
+  target = entry.accumulator;
+}
+
+void IncrementalEvaluator::refresh_finny16(
+    Accumulator16& target, const Network& network, Color perspective,
+    Square king_square, const std::array<std::uint64_t, 8>& words) noexcept {
+  ensure_finny_ready();
+  const int perspective_index = perspective == Color::White ? 0 : 1;
+  const BucketContext context =
+      king_bucket_context(network, perspective, king_square);
+  FinnyEntry16& entry =
+      finny16_[static_cast<std::size_t>(perspective_index)]
+              [static_cast<std::size_t>(finny_slot(context))];
+  if (!entry.ready) {
+    reset_accumulator(entry.accumulator, network);
+    entry.board.fill(0);
+    entry.ready = true;
+  }
+  FeatureChange changes[128];
+  const int count = diff_board_words(entry.board, words, changes);
+  if (count > 0) {
+    update_accumulator(entry.accumulator, network, perspective, king_square,
+                       changes, count);
+  }
+  entry.board = words;
+  target = entry.accumulator;
+}
+
 void IncrementalEvaluator::push_root(
     const Network& network, const position::Position& position) noexcept {
+  if (network_ != &network) {
+    initialized_ = false;
+    finny_ready_ = false;
+  }
   network_ = &network;
   depth_ = 0;
   stack16_active_ = network.accumulator_fits_int16;
@@ -257,33 +433,50 @@ void IncrementalEvaluator::push_root(
     return;
   }
   const std::array<std::uint64_t, 8> words = board_words_of(position);
-  FeatureChange changes[64];
-  int count = 0;
-  const auto& current_board = position.board();
-  for (int index = 0; index < 64; ++index) {
-    const Piece piece = current_board[static_cast<std::size_t>(index)];
-    if (piece != Piece::None) {
-      changes[count++] = FeatureChange{piece, static_cast<Square>(index), true};
-    }
-  }
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  const Square white_king = position.king_square(Color::White);
+  const Square black_king = position.king_square(Color::Black);
+  const BucketContext white_bucket =
+      king_bucket_context(network, Color::White, white_king);
+  const BucketContext black_bucket =
+      king_bucket_context(network, Color::Black, black_king);
   if (stack16_active_) {
     if (stack16_.empty()) {
       stack16_.resize(1);
     }
     NodeState16& root = stack16_.front();
-    reset_accumulator(root.white, network);
-    reset_accumulator(root.black, network);
     root.board = words;
-    update_accumulators(root.white, root.black, network, changes, count);
+    root.white_bucket = white_bucket;
+    root.black_bucket = black_bucket;
+    if (v5) {
+      refresh_finny16(root.white, network, Color::White, white_king, words);
+      refresh_finny16(root.black, network, Color::Black, black_king, words);
+    } else {
+      reset_accumulator(root.white, network);
+      reset_accumulator(root.black, network);
+      FeatureChange changes[64];
+      const int count = board_change_list(words, changes);
+      update_accumulators(root.white, root.black, network, changes, count);
+    }
   } else {
     if (stack_.empty()) {
       stack_.resize(1);
     }
     NodeState& root = stack_.front();
-    reset_accumulator(root.white, network);
-    reset_accumulator(root.black, network);
     root.board = words;
-    update_accumulators(root.white, root.black, network, changes, count);
+    root.white_bucket = white_bucket;
+    root.black_bucket = black_bucket;
+    if (v5) {
+      refresh_finny32(root.white, network, Color::White, white_king, words);
+      refresh_finny32(root.black, network, Color::Black, black_king, words);
+    } else {
+      reset_accumulator(root.white, network);
+      reset_accumulator(root.black, network);
+      FeatureChange changes[64];
+      const int count = board_change_list(words, changes);
+      update_accumulators(root.white, root.black, network, changes, count);
+    }
   }
   depth_ = 1;
 }
@@ -298,6 +491,14 @@ void IncrementalEvaluator::push_child(
     return;
   }
   const std::array<std::uint64_t, 8> words = board_words_of(position);
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  const Square white_king = position.king_square(Color::White);
+  const Square black_king = position.king_square(Color::Black);
+  const BucketContext white_bucket =
+      king_bucket_context(network, Color::White, white_king);
+  const BucketContext black_bucket =
+      king_bucket_context(network, Color::Black, black_king);
   FeatureChange changes[128];
   if (stack16_active_) {
     if (stack16_.size() <= depth_) {
@@ -306,9 +507,42 @@ void IncrementalEvaluator::push_child(
     const NodeState16& parent = stack16_[depth_ - 1];
     NodeState16& child = stack16_[depth_];
     const int count = diff_board_words(parent.board, words, changes);
-    update_accumulators(child.white, child.black, parent.white, parent.black,
-                        network, changes, count);
+    if (v5) {
+      const bool white_same = white_bucket == parent.white_bucket;
+      const bool black_same = black_bucket == parent.black_bucket;
+      if (white_same && black_same) {
+        update_accumulators(child.white, child.black, parent.white,
+                            parent.black, network, changes, count,
+                            white_king, black_king);
+      } else {
+        if (white_same) {
+          child.white = parent.white;
+          if (count > 0) {
+            update_accumulator(child.white, network, Color::White, white_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny16(child.white, network, Color::White, white_king,
+                          words);
+        }
+        if (black_same) {
+          child.black = parent.black;
+          if (count > 0) {
+            update_accumulator(child.black, network, Color::Black, black_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny16(child.black, network, Color::Black, black_king,
+                          words);
+        }
+      }
+    } else {
+      update_accumulators(child.white, child.black, parent.white, parent.black,
+                          network, changes, count);
+    }
     child.board = words;
+    child.white_bucket = white_bucket;
+    child.black_bucket = black_bucket;
   } else {
     if (stack_.size() <= depth_) {
       stack_.resize(depth_ + 1);
@@ -316,9 +550,42 @@ void IncrementalEvaluator::push_child(
     const NodeState& parent = stack_[depth_ - 1];
     NodeState& child = stack_[depth_];
     const int count = diff_board_words(parent.board, words, changes);
-    update_accumulators(child.white, child.black, parent.white, parent.black,
-                        network, changes, count);
+    if (v5) {
+      const bool white_same = white_bucket == parent.white_bucket;
+      const bool black_same = black_bucket == parent.black_bucket;
+      if (white_same && black_same) {
+        update_accumulators(child.white, child.black, parent.white,
+                            parent.black, network, changes, count,
+                            white_king, black_king);
+      } else {
+        if (white_same) {
+          child.white = parent.white;
+          if (count > 0) {
+            update_accumulator(child.white, network, Color::White, white_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny32(child.white, network, Color::White, white_king,
+                          words);
+        }
+        if (black_same) {
+          child.black = parent.black;
+          if (count > 0) {
+            update_accumulator(child.black, network, Color::Black, black_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny32(child.black, network, Color::Black, black_king,
+                          words);
+        }
+      }
+    } else {
+      update_accumulators(child.white, child.black, parent.white, parent.black,
+                          network, changes, count);
+    }
     child.board = words;
+    child.white_bucket = white_bucket;
+    child.black_bucket = black_bucket;
   }
   ++depth_;
 }
@@ -339,7 +606,7 @@ Score IncrementalEvaluator::evaluate(
     if (stack16_active_) {
       const NodeState16& node = stack16_[depth_ - 1];
       const Accumulator16& active = white_to_move ? node.white : node.black;
-      if (network.format_version == static_cast<int>(kFormatVersionV4)) {
+      if (is_dual_version(network.format_version)) {
         const Accumulator16& other = white_to_move ? node.black : node.white;
         return evaluate_dual(network, active, other,
                              output_bucket_for(network, position));
@@ -348,46 +615,83 @@ Score IncrementalEvaluator::evaluate(
     }
     const NodeState& node = stack_[depth_ - 1];
     const Accumulator& active = white_to_move ? node.white : node.black;
-    if (network.format_version == static_cast<int>(kFormatVersionV4)) {
+    if (is_dual_version(network.format_version)) {
       const Accumulator& other = white_to_move ? node.black : node.white;
       return evaluate_dual(network, active, other,
                            output_bucket_for(network, position));
     }
     return trioxide::nnue::evaluate(network, active);
   }
-  const auto& current_board = position.board();
   const std::array<std::uint64_t, 8> words = board_words_of(position);
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  const Square white_king = position.king_square(Color::White);
+  const Square black_king = position.king_square(Color::Black);
+  const BucketContext white_bucket =
+      king_bucket_context(network, Color::White, white_king);
+  const BucketContext black_bucket =
+      king_bucket_context(network, Color::Black, black_king);
   if (!initialized_ || network_ != &network) {
     if (!network.is_loaded()) {
       return 0;
     }
+    if (network_ != &network) {
+      finny_ready_ = false;
+    }
     network_ = &network;
-    reset_accumulator(white_, network);
-    reset_accumulator(black_, network);
-    FeatureChange changes[64];
-    int count = 0;
-    for (int index = 0; index < 64; ++index) {
-      const Piece piece = current_board[static_cast<std::size_t>(index)];
-      if (piece != Piece::None) {
-        changes[count++] = FeatureChange{piece, static_cast<Square>(index),
-                                         true};
-      }
+    if (v5) {
+      refresh_finny32(white_, network, Color::White, white_king, words);
+      refresh_finny32(black_, network, Color::Black, black_king, words);
+    } else {
+      reset_accumulator(white_, network);
+      reset_accumulator(black_, network);
+      FeatureChange changes[64];
+      const int count = board_change_list(words, changes);
+      update_accumulators(white_, black_, network, changes, count);
     }
     board_ = words;
-    update_accumulators(white_, black_, network, changes, count);
+    contexts_[0] = white_bucket;
+    contexts_[1] = black_bucket;
     initialized_ = true;
   } else if (words != board_) {
     FeatureChange changes[128];
     const int count = diff_board_words(board_, words, changes);
-    board_ = words;
-    if (count > 0) {
+    if (v5) {
+      const bool white_same = white_bucket == contexts_[0];
+      const bool black_same = black_bucket == contexts_[1];
+      if (white_same && black_same) {
+        if (count > 0) {
+          update_accumulators(white_, black_, network, changes, count,
+                              white_king, black_king);
+        }
+      } else {
+        if (white_same) {
+          if (count > 0) {
+            update_accumulator(white_, network, Color::White, white_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny32(white_, network, Color::White, white_king, words);
+        }
+        if (black_same) {
+          if (count > 0) {
+            update_accumulator(black_, network, Color::Black, black_king,
+                               changes, count);
+          }
+        } else {
+          refresh_finny32(black_, network, Color::Black, black_king, words);
+        }
+      }
+    } else if (count > 0) {
       update_accumulators(white_, black_, network, changes, count);
     }
+    board_ = words;
+    contexts_[0] = white_bucket;
+    contexts_[1] = black_bucket;
   }
   const Accumulator& active =
       position.side_to_move() == Color::White ? white_ : black_;
-  if (network.format_version ==
-      static_cast<int>(kFormatVersionV4)) {
+  if (is_dual_version(network.format_version)) {
     const Accumulator& other =
         position.side_to_move() == Color::White ? black_ : white_;
     return evaluate_dual(network, active, other,
@@ -401,9 +705,13 @@ std::vector<std::uint8_t> serialize(const Network& network) {
   if (!network.is_loaded()) {
     return bytes;
   }
-  const bool dual =
-      network.format_version == static_cast<int>(kFormatVersionV4);
-  const std::size_t header_size = kHeaderSize + (dual ? 8 : 0);
+  const bool dual = network.format_version == static_cast<int>(kFormatVersionV4) ||
+                    network.format_version == static_cast<int>(kFormatVersionV5);
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  const std::size_t header_size =
+      kHeaderSize + (dual ? 8 : 0) +
+      (v5 ? sizeof(std::uint32_t) + kKingBucketLayoutSize : 0);
   bytes.reserve(header_size + network.feature_weights.size() * 2 +
                 network.feature_bias.size() * 2 +
                 network.output_weights.size() * 2 +
@@ -415,6 +723,12 @@ std::vector<std::uint8_t> serialize(const Network& network) {
   if (dual) {
     append_u32(bytes, static_cast<std::uint32_t>(network.output_buckets));
     append_u32(bytes, static_cast<std::uint32_t>(network.eval_scale));
+  }
+  if (v5) {
+    append_u32(bytes, static_cast<std::uint32_t>(network.king_buckets));
+    for (const std::uint8_t bucket : network.king_bucket_layout) {
+      bytes.push_back(bucket);
+    }
   }
   for (const std::int16_t value : network.feature_weights) {
     append_i16(bytes, value);
@@ -445,12 +759,15 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     return std::nullopt;
   }
   const std::uint32_t version = read_u32(bytes.subspan(kMagicSize));
-  const bool dual = version == kFormatVersionV4;
+  const bool dual = version == kFormatVersionV4 || version == kFormatVersionV5;
+  const bool v5 = version == kFormatVersionV5;
   if (version != kFormatVersionV1 && version != kFormatVersionV2 &&
       !dual) {
     return std::nullopt;
   }
-  const std::size_t header_size = kHeaderSize + (dual ? 8 : 0);
+  const std::size_t header_size =
+      kHeaderSize + (dual ? 8 : 0) +
+      (v5 ? sizeof(std::uint32_t) + kKingBucketLayoutSize : 0);
   if (bytes.size() < header_size + 4) {
     return std::nullopt;
   }
@@ -473,8 +790,27 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
       return std::nullopt;
     }
   }
+  std::uint32_t king_buckets = 1;
+  std::array<std::uint8_t, kKingBucketLayoutSize> king_bucket_layout{};
+  if (v5) {
+    king_buckets = read_u32(bytes.subspan(kDualHeaderSize));
+    if (king_buckets == 0 ||
+        king_buckets > static_cast<std::uint32_t>(kMaxKingBuckets)) {
+      return std::nullopt;
+    }
+    const std::size_t layout_offset = kDualHeaderSize + 4;
+    for (std::size_t index = 0; index < kKingBucketLayoutSize; ++index) {
+      king_bucket_layout[index] = bytes[layout_offset + index];
+    }
+    if (!is_valid_king_bucket_layout(king_bucket_layout,
+                                     static_cast<int>(king_buckets))) {
+      return std::nullopt;
+    }
+  }
+  const std::size_t feature_buckets = v5 ? king_buckets : 1;
   const std::size_t weight_count =
-      static_cast<std::size_t>(kInputs) * static_cast<std::size_t>(hidden);
+      static_cast<std::size_t>(kInputs) * feature_buckets *
+      static_cast<std::size_t>(hidden);
   const std::size_t output_count =
       static_cast<std::size_t>(hidden) *
       (dual ? 2 * static_cast<std::size_t>(buckets) : 1);
@@ -499,6 +835,8 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
   network.format_version = static_cast<int>(version);
   network.output_buckets = static_cast<int>(buckets);
   network.eval_scale = static_cast<int>(eval_scale);
+  network.king_buckets = static_cast<int>(king_buckets);
+  network.king_bucket_layout = king_bucket_layout;
   network.feature_weights.resize(weight_count);
   network.feature_bias.resize(hidden);
   network.output_weights.resize(output_count);

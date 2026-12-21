@@ -1368,7 +1368,8 @@ const KernelSet& active_kernels() noexcept {
 }
 
 const std::int16_t* feature_row(const Network& network, Piece piece,
-                                Square square, Color perspective) noexcept {
+                                Square square, Color perspective,
+                                const BucketContext& context) noexcept {
   const int piece_value = static_cast<int>(piece);
   const int square_value = static_cast<int>(square);
   if (network.hidden <= 0 || piece_value < 1 || piece_value > 12 ||
@@ -1381,6 +1382,15 @@ const std::int16_t* feature_row(const Network& network, Piece piece,
   }
   const int relative_square =
       perspective == Color::White ? square_value : (square_value ^ 56);
+  if (network.format_version == static_cast<int>(kFormatVersionV5)) {
+    const int mirrored_square = relative_square ^ context.flip;
+    const std::size_t row =
+        static_cast<std::size_t>(context.bucket) *
+            static_cast<std::size_t>(kInputs) +
+        static_cast<std::size_t>(piece_index * 64 + mirrored_square);
+    return network.feature_weights.data() +
+           row * static_cast<std::size_t>(network.hidden);
+  }
   return network.feature_weights.data() +
          static_cast<std::size_t>(piece_index * 64 + relative_square) *
              static_cast<std::size_t>(network.hidden);
@@ -1390,7 +1400,9 @@ void apply_feature_changes(std::int32_t* dst_white, std::int32_t* dst_black,
                            const std::int32_t* src_white,
                            const std::int32_t* src_black,
                            const Network& network,
-                           const FeatureChange* changes, int count) noexcept {
+                           const FeatureChange* changes, int count,
+                           const BucketContext& white_bucket,
+                           const BucketContext& black_bucket) noexcept {
   if (network.hidden <= 0) {
     return;
   }
@@ -1415,10 +1427,10 @@ void apply_feature_changes(std::int32_t* dst_white, std::int32_t* dst_black,
       if (change.piece == Piece::None) {
         continue;
       }
-      const std::int16_t* white_row =
-          feature_row(network, change.piece, change.square, Color::White);
-      const std::int16_t* black_row =
-          feature_row(network, change.piece, change.square, Color::Black);
+      const std::int16_t* white_row = feature_row(
+          network, change.piece, change.square, Color::White, white_bucket);
+      const std::int16_t* black_row = feature_row(
+          network, change.piece, change.square, Color::Black, black_bucket);
       if (white_row == nullptr || black_row == nullptr) {
         continue;
       }
@@ -1439,8 +1451,9 @@ void apply_feature_changes16(std::int16_t* dst_white, std::int16_t* dst_black,
                              const std::int16_t* src_white,
                              const std::int16_t* src_black,
                              const Network& network,
-                             const FeatureChange* changes,
-                             int count) noexcept {
+                             const FeatureChange* changes, int count,
+                             const BucketContext& white_bucket,
+                             const BucketContext& black_bucket) noexcept {
   if (network.hidden <= 0) {
     return;
   }
@@ -1468,10 +1481,10 @@ void apply_feature_changes16(std::int16_t* dst_white, std::int16_t* dst_black,
       if (change.piece == Piece::None) {
         continue;
       }
-      const std::int16_t* white_row =
-          feature_row(network, change.piece, change.square, Color::White);
-      const std::int16_t* black_row =
-          feature_row(network, change.piece, change.square, Color::Black);
+      const std::int16_t* white_row = feature_row(
+          network, change.piece, change.square, Color::White, white_bucket);
+      const std::int16_t* black_row = feature_row(
+          network, change.piece, change.square, Color::Black, black_bucket);
       if (white_row == nullptr || black_row == nullptr) {
         continue;
       }
@@ -1499,6 +1512,101 @@ void apply_feature_changes16(std::int16_t* dst_white, std::int16_t* dst_black,
   }
 }
 
+void apply_single_changes(std::int32_t* values, const Network& network,
+                          Color perspective, const BucketContext& context,
+                          const FeatureChange* changes,
+                          int count) noexcept {
+  if (network.hidden <= 0 || changes == nullptr || count <= 0) {
+    return;
+  }
+  const KernelSet& kernels = active_kernels();
+  const std::int16_t* rows[4];
+  std::int8_t signs[4];
+  int index = 0;
+  while (index < count) {
+    int chunk = 0;
+    while (chunk < 4 && index < count) {
+      const FeatureChange change = changes[index++];
+      if (change.piece == Piece::None) {
+        continue;
+      }
+      const std::int16_t* row =
+          feature_row(network, change.piece, change.square, perspective,
+                      context);
+      if (row == nullptr) {
+        continue;
+      }
+      rows[chunk] = row;
+      signs[chunk] = change.add ? 1 : -1;
+      ++chunk;
+    }
+    if (chunk > 0) {
+      // Aliasing both perspectives to the same accumulator reuses the dual
+      // update kernels for a single-perspective Finny refresh.
+      kernels.update_dual(values, values, values, values, rows, rows, signs,
+                          chunk, network.hidden);
+    }
+  }
+}
+
+void apply_single_changes16(std::int16_t* values, const Network& network,
+                            Color perspective, const BucketContext& context,
+                            const FeatureChange* changes,
+                            int count) noexcept {
+  if (network.hidden <= 0 || changes == nullptr || count <= 0) {
+    return;
+  }
+  const KernelSet& kernels = active_kernels();
+  const std::int16_t* rows[4];
+  std::int8_t signs[4];
+  int index = 0;
+  while (index < count) {
+    int chunk = 0;
+    while (chunk < 4 && index < count) {
+      const FeatureChange change = changes[index++];
+      if (change.piece == Piece::None) {
+        continue;
+      }
+      const std::int16_t* row =
+          feature_row(network, change.piece, change.square, perspective,
+                      context);
+      if (row == nullptr) {
+        continue;
+      }
+      rows[chunk] = row;
+      signs[chunk] = change.add ? 1 : -1;
+      ++chunk;
+    }
+    if (chunk > 0) {
+      kernels.update_dual16(values, values, values, values, rows, rows, signs,
+                            chunk, network.hidden);
+    }
+  }
+}
+
+BucketContext king_context_or_default(const Network& network,
+                                      Color perspective,
+                                      Square king_square) noexcept {
+  if (network.format_version != static_cast<int>(kFormatVersionV5)) {
+    return BucketContext{};
+  }
+  return king_bucket_context(network, perspective, king_square);
+}
+
+Square infer_new_king(const FeatureChange* changes, int count,
+                      Piece king_piece, Square fallback) noexcept {
+  if (changes == nullptr) {
+    return fallback;
+  }
+  Square result = fallback;
+  for (int index = 0; index < count; ++index) {
+    if (changes[index].piece == king_piece && changes[index].add) {
+      result = changes[index].square;
+    }
+  }
+  return result;
+}
+
 }  // namespace
 
 void reset_accumulator(Accumulator& accumulator,
@@ -1515,44 +1623,127 @@ void reset_accumulator(Accumulator16& accumulator,
 
 void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
                Square square, Color perspective) noexcept {
+  add_piece(accumulator, network, piece, square, perspective, Square::None);
+}
+
+void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
+               Square square, Color perspective,
+               Square king_square) noexcept {
+  const BucketContext context =
+      king_context_or_default(network, perspective, king_square);
   if (const std::int16_t* weights =
-          feature_row(network, piece, square, perspective)) {
+          feature_row(network, piece, square, perspective, context)) {
     active_kernels().add(accumulator.values.data(), weights, network.hidden);
   }
 }
 
 void remove_piece(Accumulator& accumulator, const Network& network, Piece piece,
                   Square square, Color perspective) noexcept {
+  remove_piece(accumulator, network, piece, square, perspective, Square::None);
+}
+
+void remove_piece(Accumulator& accumulator, const Network& network, Piece piece,
+                  Square square, Color perspective,
+                  Square king_square) noexcept {
+  const BucketContext context =
+      king_context_or_default(network, perspective, king_square);
   if (const std::int16_t* weights =
-          feature_row(network, piece, square, perspective)) {
+          feature_row(network, piece, square, perspective, context)) {
     active_kernels().subtract(accumulator.values.data(), weights,
                               network.hidden);
   }
 }
 
+void update_accumulator(Accumulator& accumulator, const Network& network,
+                        Color perspective, Square king_square,
+                        const FeatureChange* changes, int count) noexcept {
+  const BucketContext context =
+      king_context_or_default(network, perspective, king_square);
+  apply_single_changes(accumulator.values.data(), network, perspective,
+                       context, changes, count);
+}
+
+void update_accumulator(Accumulator16& accumulator, const Network& network,
+                        Color perspective, Square king_square,
+                        const FeatureChange* changes, int count) noexcept {
+  const BucketContext context =
+      king_context_or_default(network, perspective, king_square);
+  apply_single_changes16(accumulator.values.data(), network, perspective,
+                         context, changes, count);
+}
+
 void update_accumulators(Accumulator& white, Accumulator& black,
                          const Network& network, const FeatureChange* changes,
                          int count) noexcept {
+  update_accumulators(white, black, network, changes, count, Square::None,
+                      Square::None);
+}
+
+void update_accumulators(Accumulator& white, Accumulator& black,
+                         const Network& network, const FeatureChange* changes,
+                         int count, Square white_king,
+                         Square black_king) noexcept {
+  const Square inferred_white =
+      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+  const Square inferred_black =
+      infer_new_king(changes, count, Piece::BlackKing, black_king);
+  const BucketContext white_context =
+      king_context_or_default(network, Color::White, inferred_white);
+  const BucketContext black_context =
+      king_context_or_default(network, Color::Black, inferred_black);
   apply_feature_changes(white.values.data(), black.values.data(),
                         white.values.data(), black.values.data(), network,
-                        changes, count);
+                        changes, count, white_context, black_context);
 }
 
 void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
                          const Accumulator& src_white,
                          const Accumulator& src_black, const Network& network,
                          const FeatureChange* changes, int count) noexcept {
+  update_accumulators(dst_white, dst_black, src_white, src_black, network,
+                      changes, count, Square::None, Square::None);
+}
+
+void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
+                         const Accumulator& src_white,
+                         const Accumulator& src_black, const Network& network,
+                         const FeatureChange* changes, int count,
+                         Square white_king, Square black_king) noexcept {
+  const Square inferred_white =
+      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+  const Square inferred_black =
+      infer_new_king(changes, count, Piece::BlackKing, black_king);
+  const BucketContext white_context =
+      king_context_or_default(network, Color::White, inferred_white);
+  const BucketContext black_context =
+      king_context_or_default(network, Color::Black, inferred_black);
   apply_feature_changes(dst_white.values.data(), dst_black.values.data(),
                         src_white.values.data(), src_black.values.data(),
-                        network, changes, count);
+                        network, changes, count, white_context, black_context);
 }
 
 void update_accumulators(Accumulator16& white, Accumulator16& black,
                          const Network& network, const FeatureChange* changes,
                          int count) noexcept {
+  update_accumulators(white, black, network, changes, count, Square::None,
+                      Square::None);
+}
+
+void update_accumulators(Accumulator16& white, Accumulator16& black,
+                         const Network& network, const FeatureChange* changes,
+                         int count, Square white_king,
+                         Square black_king) noexcept {
+  const Square inferred_white =
+      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+  const Square inferred_black =
+      infer_new_king(changes, count, Piece::BlackKing, black_king);
+  const BucketContext white_context =
+      king_context_or_default(network, Color::White, inferred_white);
+  const BucketContext black_context =
+      king_context_or_default(network, Color::Black, inferred_black);
   apply_feature_changes16(white.values.data(), black.values.data(),
                           white.values.data(), black.values.data(), network,
-                          changes, count);
+                          changes, count, white_context, black_context);
 }
 
 void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
@@ -1560,9 +1751,28 @@ void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
                          const Accumulator16& src_black,
                          const Network& network, const FeatureChange* changes,
                          int count) noexcept {
+  update_accumulators(dst_white, dst_black, src_white, src_black, network,
+                      changes, count, Square::None, Square::None);
+}
+
+void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
+                         const Accumulator16& src_white,
+                         const Accumulator16& src_black,
+                         const Network& network, const FeatureChange* changes,
+                         int count, Square white_king,
+                         Square black_king) noexcept {
+  const Square inferred_white =
+      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+  const Square inferred_black =
+      infer_new_king(changes, count, Piece::BlackKing, black_king);
+  const BucketContext white_context =
+      king_context_or_default(network, Color::White, inferred_white);
+  const BucketContext black_context =
+      king_context_or_default(network, Color::Black, inferred_black);
   apply_feature_changes16(dst_white.values.data(), dst_black.values.data(),
                           src_white.values.data(), src_black.values.data(),
-                          network, changes, count);
+                          network, changes, count, white_context,
+                          black_context);
 }
 
 Score evaluate(const Network& network, const Accumulator& accumulator) noexcept {

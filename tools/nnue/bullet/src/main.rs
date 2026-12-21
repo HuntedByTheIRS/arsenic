@@ -1,11 +1,15 @@
-//! Train a TROXNNUE v4-compatible Bullet network on Arsenic data.
+//! Train a TROXNNUE v4 or v5-compatible Bullet network on Arsenic data.
 //!
-//! Architecture: `(768 -> hidden) x2 -> 1` with SCReLU and eight material
-//! output buckets. The saved quantised format is directly convertible with
-//! tools/nnue/bullet_export.py.
+//! Version 4 is `(768 -> hidden) x2 -> 1` with SCReLU and eight material
+//! output buckets. Version 5 uses Bullet's `ChessBucketsMirrored` inputs with
+//! configurable mirrored king buckets. The saved quantised format is
+//! directly convertible with tools/nnue/bullet_export.py.
 
 use bullet_lib::{
-    game::{inputs::Chess768, outputs::MaterialCount},
+    game::{
+        inputs::{Chess768, ChessBucketsMirrored, SparseInputType},
+        outputs::MaterialCount,
+    },
     nn::optimiser::AdamW,
     trainer::{
         save::SavedFormat,
@@ -20,11 +24,35 @@ use bullet_lib::{
 use bulletformat::{BulletFormat, ChessBoard};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
-const INPUTS: usize = 768;
 const BUCKETS: usize = 8;
 const QA: i16 = 255;
 const QB: i16 = 64;
 const MAX_HIDDEN: usize = 1024;
+const KING_BUCKET_LAYOUT_SIZE: usize = 32;
+const MAX_KING_BUCKETS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormatVersion {
+    V4,
+    V5,
+}
+
+impl FormatVersion {
+    fn label(self) -> &'static str {
+        match self {
+            FormatVersion::V4 => "v4",
+            FormatVersion::V5 => "v5",
+        }
+    }
+}
+
+fn uniform_king_bucket_layout(king_buckets: usize) -> [usize; KING_BUCKET_LAYOUT_SIZE] {
+    let mut layout = [0usize; KING_BUCKET_LAYOUT_SIZE];
+    for (index, slot) in layout.iter_mut().enumerate() {
+        *slot = index * king_buckets / KING_BUCKET_LAYOUT_SIZE;
+    }
+    layout
+}
 
 #[derive(Clone, Debug)]
 enum WdlSchedule {
@@ -52,6 +80,8 @@ struct Config {
     files: Vec<String>,
     out_dir: String,
     net_id: String,
+    format: FormatVersion,
+    king_buckets: Option<usize>,
     hidden: usize,
     superbatches: usize,
     batch_size: usize,
@@ -74,6 +104,8 @@ impl Default for Config {
             files: Vec::new(),
             out_dir: "checkpoints".to_string(),
             net_id: "arsenic-v4".to_string(),
+            format: FormatVersion::V4,
+            king_buckets: None,
             hidden: 512,
             superbatches: 100,
             batch_size: 16_384,
@@ -100,6 +132,8 @@ convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .d
 options:
   --out-dir DIR       checkpoint root (default: checkpoints)
   --net-id NAME       run name (default: arsenic-v4)
+  --format v4|v5      TROXNNUE format version (default: v4)
+  --king-buckets N    v5 mirrored king buckets (default: 8 with --format v5)
   --hidden N          hidden size (default: 512, max: 1024)
   --superbatches N    training length (default: 100)
   --batch-size N      positions per batch (default: 16384)
@@ -233,6 +267,16 @@ fn parse_args() -> Config {
             "--data" => cfg.files.push(next(flag)),
             "--out-dir" => cfg.out_dir = next(flag),
             "--net-id" => cfg.net_id = next(flag),
+            "--format" => {
+                cfg.format = match next(flag).as_str() {
+                    "v4" => FormatVersion::V4,
+                    "v5" => FormatVersion::V5,
+                    other => panic!("invalid --format: {other} (expected v4 or v5)"),
+                };
+            }
+            "--king-buckets" => {
+                cfg.king_buckets = Some(parse_usize(&next(flag), flag));
+            }
             "--hidden" => cfg.hidden = parse_usize(&next(flag), flag),
             "--superbatches" => cfg.superbatches = parse_usize(&next(flag), flag),
             "--batch-size" => cfg.batch_size = parse_usize(&next(flag), flag),
@@ -262,21 +306,40 @@ fn parse_args() -> Config {
     if cfg.hidden == 0 || cfg.hidden > MAX_HIDDEN {
         panic!("--hidden must be in 1..={MAX_HIDDEN}");
     }
+    match cfg.format {
+        FormatVersion::V4 => {
+            if cfg.king_buckets.is_some() {
+                panic!("--king-buckets requires --format v5");
+            }
+        }
+        FormatVersion::V5 => {
+            let king_buckets = cfg.king_buckets.unwrap_or(8);
+            if king_buckets == 0 || king_buckets > MAX_KING_BUCKETS {
+                panic!("--king-buckets must be in 1..={MAX_KING_BUCKETS}");
+            }
+        }
+    }
     cfg
 }
 
-fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.first().map(String::as_str) == Some("convert") {
-        convert_cli(&args[1..]);
-    }
-    let cfg = parse_args();
+fn run_trainer<I>(cfg: &Config, input: I)
+where
+    I: SparseInputType<RequiredDataType = ChessBoard>,
+{
     let hidden_size = cfg.hidden;
-
+    let input_size = input.num_inputs();
+    println!(
+        "training {} network: format={} inputs={} hidden={} output_buckets={}",
+        cfg.net_id,
+        cfg.format.label(),
+        input_size,
+        hidden_size,
+        BUCKETS
+    );
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
         .optimiser(AdamW)
-        .inputs(Chess768)
+        .inputs(input)
         .output_buckets(MaterialCount::<BUCKETS>)
         .save_format(&[
             SavedFormat::id("l0w").round().quantise::<i16>(QA),
@@ -288,8 +351,8 @@ fn main() {
             SavedFormat::id("l1b").round().quantise::<i16>(QA * QB),
         ])
         .loss_fn(|output, target| output.sigmoid().squared_error(target))
-        .build(|builder, stm_inputs, ntm_inputs, output_buckets| {
-            let l0 = builder.new_affine("l0", INPUTS, hidden_size);
+        .build(move |builder, stm_inputs, ntm_inputs, output_buckets| {
+            let l0 = builder.new_affine("l0", input_size, hidden_size);
             let l1 = builder.new_affine("l1", 2 * hidden_size, BUCKETS);
 
             let stm_hidden = l0.forward(stm_inputs).screlu();
@@ -331,4 +394,24 @@ fn main() {
     let dataloader = DirectSequentialDataLoader::new(&file_refs);
 
     trainer.run(&schedule, &settings, &dataloader);
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().map(String::as_str) == Some("convert") {
+        convert_cli(&args[1..]);
+    }
+    let cfg = parse_args();
+    match cfg.format {
+        FormatVersion::V4 => run_trainer(&cfg, Chess768),
+        FormatVersion::V5 => {
+            let king_buckets = cfg.king_buckets.unwrap_or(8);
+            let layout = uniform_king_bucket_layout(king_buckets);
+            println!(
+                "v5 king buckets={} layout={:?}",
+                king_buckets, layout
+            );
+            run_trainer(&cfg, ChessBucketsMirrored::new(layout));
+        }
+    }
 }

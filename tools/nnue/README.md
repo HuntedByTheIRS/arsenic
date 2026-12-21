@@ -2,10 +2,10 @@
 
 Arsenic's NNUE pipeline has two parts:
 
-- `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet) and writes TROXNNUE v4 networks through `bullet_export.py`.
+- `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet) and writes TROXNNUE v4 or v5 weights through `bullet_export.py`. Version 5 uses Bullet's `ChessBucketsMirrored` inputs.
 - `tools/nnue/arsenic_nnue.py` is the Python helper for generating self-play data, inspecting a network, and submitting a finished network to Trioxide Test.
 
-`trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, and v4 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets.
+`trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, v4, and v5 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets. Version 5 adds configurable mirrored king buckets, with one feature-weight copy per king bucket per perspective and a Finny accumulator cache for cheap bucket switches.
 
 ## Setup
 
@@ -87,20 +87,25 @@ The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.
 
 The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping keeps output weights inside `[-127, 127]`; the exporter warns when trained weights exceed that range because inference then uses the slower wide kernel. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
 
-King-bucket inputs with Finny-table accumulator caches are a future format change. With the current datasets of a few million positions, splitting features into 8 to 16 king buckets would starve each bucket of training data, so the plain 768-input layout stays until the dataset is large enough to justify a new format. The next inference experiment is 16-bit accumulators for networks whose worst-case sums fit, guarded by a load-time overflow check and a 32-bit fallback.
+Version 5 training is opt-in with `--format v5 --king-buckets 8` (or `16`). It switches Bullet to `ChessBucketsMirrored` with a uniform 32-entry bucket table, giving each perspective its own feature weights selected by that perspective's own king bucket. The default remains v4. Splitting features into 8 or 16 king buckets starves each bucket on small datasets of a few million positions, so train v5 only once the dataset is large enough. The trainer currently exposes uniform bucket layouts only; custom layouts can be supplied to the exporter with `--bucket-layout` when the matching checkpoint is produced.
 
 ## Exporting a network
 
-`bullet_export.py` reads `quantised.bin` from a checkpoint and writes a checksummed TROXNNUE v4 file:
+`bullet_export.py` reads `quantised.bin` from a checkpoint and writes a checksummed TROXNNUE v4 file by default, or a v5 file with `--format v5`:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/v4_512-100/quantised.bin \
   build/nnue/v4_512.nnue \
   --hidden 512 --buckets 8 --eval-scale 400
+~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
+  build/nnue/bullet/v5_512-100/quantised.bin \
+  build/nnue/v5_512.nnue \
+  --hidden 512 --buckets 8 --format v5 --king-buckets 8 \
+  --eval-scale 400
 ```
 
-Use the same hidden size, bucket count, and eval scale as training. Bullet's `quantised.bin` pads the byte stream to a 64-byte boundary with a `"bullet"` marker; the exporter checks the expected weight count and ignores that padding.
+Use the same hidden size, bucket count, king bucket count, and eval scale as training. Bullet's `quantised.bin` pads the byte stream to a 64-byte boundary with a `"bullet"` marker; the exporter checks the expected weight count and ignores that padding. Pass `--bucket-layout` with 32 comma-separated bucket ids to write a custom mirrored layout; it must use every id from 0 to `king_buckets - 1`.
 
 ## Inspecting a network
 
@@ -108,7 +113,7 @@ Use the same hidden size, bucket count, and eval scale as training. Bullet's `qu
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/v4_512.nnue
 ```
 
-This validates the header and checksum and prints the format version, hidden size, output buckets, eval scale, file size, and SHA-256. Old TROXNNUE v1 and v2 networks remain inspectable and loadable; new training always produces v4.
+This validates the header and checksum and prints the format version, hidden size, output buckets, eval scale, king bucket count and layout for v5, file size, and SHA-256. Old TROXNNUE v1 and v2 networks remain inspectable and loadable; new training defaults to v4 and can emit v5 with `--format v5`.
 
 ## Testing before submitting
 
@@ -135,13 +140,15 @@ Create an account and a worker key on Trioxide Test. The account must be active;
   --match-result "200 games vs embedded, YOUR SCORE AND ELO"
 ```
 
-`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and metadata. The tool prints the review status URL, and "My NNUE submissions" on the account page shows each submission's status and reviewer note. Pending and rejected networks stay private. Accepted networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue` after confirming a match test; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory and local data directory, removes the potential copy, and records the contributor and promoting administrator. Rejected and pending networks are removed from `potential/`. Trioxide Test has no distributed NNUE trainer; training runs offline in the contributor's checkout.
+`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and metadata. The tool prints the review status URL, and "My NNUE submissions" on the account page shows each submission's status and reviewer note. Pending and rejected networks stay private. Accepted networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue` after confirming a match test; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory and local data directory, removes the potential copy, and records the contributor and promoting administrator. Rejected and pending networks are removed from `potential/`. Trioxide Test has no distributed NNUE trainer; training runs offline in the contributor's checkout. The Trioxide Test validator currently accepts TROXNNUE v1, v2, and v4 submissions; v5 networks load in Arsenic directly but server-side submission validation is not updated yet.
 
 ## File format
 
-TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then `uint32` header fields, weight arrays, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 has `format_version`, `inputs` (768), and `hidden`; version 2 adds color-relative features with the same three header fields; version 4 adds `output_buckets` and a Q8 fixed-point `eval_scale` after `hidden`.
+TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then `uint32` header fields, weight arrays, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 has `format_version`, `inputs` (768), and `hidden`; version 2 adds color-relative features with the same three header fields; version 4 adds `output_buckets` and a Q8 fixed-point `eval_scale` after `hidden`; version 5 adds `king_buckets` and a 32-byte bucket layout table after `eval_scale`. The layout table is indexed by the 32-square horizontally mirrored half in rank-major order (`rank * 4 + min(file, 7 - file)`), and each entry is the bucket id for that square.
 
 Version 4 stores `int16` feature weights in `[768][hidden]` row-major order at scale 255, `int16` feature biases at scale 255, `int16` output weights in `[output_buckets][2 * hidden]` order at scale 64 with the side-to-move half first, and `int32` output biases per bucket at scale `255 * 64`. Hidden sizes from 1 to 1024 are supported. Hidden activations are SCReLU (`clamp(x, 0, 255)` squared, then divided by 255), and output bucket selection uses Bullet's `MaterialCount<8>` mapping over the piece count. The evaluation sums both perspective accumulators in the output layer. When output weights fit in `[-127, 127]`, the AVX2 output kernel uses the Lizard SCReLU multiply form and keeps activations in 16-bit lanes; otherwise it falls back to 32-bit products accumulated in 64-bit. `eval_scale` is stored as Q8 (`eval_scale * 256`).
+
+Version 5 uses a 64-byte header (version 4's 28 bytes, `uint32 king_buckets`, then the 32 layout bytes). Feature weights are `int16` in `[king_buckets * 768][hidden]` row-major order: perspective features use the perspective's own king square, mirror ranks for Black, horizontally mirror files when the king is on the f-h files, and select the weight copy for the king's bucket id from the layout table. Output weights, biases, activations, and output buckets are the same as version 4. The C++ evaluator keeps one Finny cache entry per perspective and (bucket, mirror side), storing the accumulator and board snapshot from the last refresh so a king bucket change only applies the cached board diff. King bucket counts from 1 to 16 and hidden sizes up to 1024 are supported. Version 5 files can also carry a custom layout as long as every bucket id in `0..king_buckets-1` appears in the table.
 
 ## Using the network
 
