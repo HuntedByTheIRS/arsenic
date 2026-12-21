@@ -178,6 +178,9 @@ void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
 void generate_quiescence_moves(const position::Position& position,
                                std::vector<move::Move>& moves) {
   moves.clear();
+  if (moves.capacity() < kMoveBufferCapacity) {
+    moves.reserve(kMoveBufferCapacity);
+  }
   const Color us = position.side_to_move();
   const Color them = types::opposite(us);
   const Bitboard own = position.occupancy(us);
@@ -497,12 +500,6 @@ class Searcher {
       continuation_correction_history_.assign(kContinuationCorrectionSize, 0);
     }
     skeleton_eval_ = skeleton_eval;
-    for (std::size_t ply = 0; ply < static_cast<std::size_t>(kMaxPly); ++ply) {
-      move_buffers_[ply].reserve(kMoveBufferCapacity);
-      scored_buffers_[ply].reserve(kMoveBufferCapacity);
-      quiet_buffers_[ply].reserve(kMoveBufferCapacity);
-      losing_buffers_[ply].reserve(kMoveBufferCapacity);
-    }
     std::sort(history_keys_.begin(), history_keys_.end());
     history_keys_.erase(std::unique(history_keys_.begin(), history_keys_.end()),
                         history_keys_.end());
@@ -1000,6 +997,9 @@ class Searcher {
                    std::vector<ScoredMove>& scored, const move::Move& tt_move,
                    int ply) const {
     scored.clear();
+    if (scored.capacity() < moves.size()) {
+      scored.reserve(kMoveBufferCapacity);
+    }
     for (const move::Move& move : moves) {
       ScoredMove item = score_move(position, move, tt_move, ply);
       if (variant_ != 0 && item.score < kCounterMoveScore) {
@@ -1102,6 +1102,12 @@ class Searcher {
           if (!state.wins_ready) {
             wins.clear();
             losses.clear();
+            if (wins.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              wins.reserve(kMoveBufferCapacity);
+            }
+            if (losses.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              losses.reserve(kMoveBufferCapacity);
+            }
             for (const move::Move& move : legal) {
               if (move == state.tt_move) {
                 continue;
@@ -1184,6 +1190,9 @@ class Searcher {
           auto& quiets = quiet_buffers_[static_cast<std::size_t>(ply)];
           if (!state.quiets_ready) {
             quiets.clear();
+            if (quiets.capacity() < static_cast<std::size_t>(kMoveBufferCapacity)) {
+              quiets.reserve(kMoveBufferCapacity);
+            }
             const move::Move killer1 =
                 killers_[static_cast<std::size_t>(ply)][0];
             const move::Move killer2 =
