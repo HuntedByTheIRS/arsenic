@@ -2,10 +2,11 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.4.6)
+## Unreleased (0.4.7)
 
 ### Added
 
+- Native self-play datagen throughput improved by reusing per-piece attacks and phase-blended evaluation terms, tightening pawn and mobility scoring, caching handcrafted evaluations across searches, packing cache entries, streamlining quiet-move scoring and move buffers, and scheduling depth-6 label searches as shared tasks. Release `--native` medians on taskset cores: 16 games `--workers 1` 5.75 s to 4.54 s (110.8 sampled positions/s), 32 games `--workers 4` 3.10 s to 2.47 s, and 32 games `--workers 8` 1.76 s to 1.31 s (751.1 sampled positions/s), with byte-identical output across worker counts for seeds 12345, 777, and 99 (`8434bc0`, `2c88d16`, `673c5c8`; merged in `1d59b53`).
 - Hardened distributed self-play against review findings: legal position validation with king/pawn/castling/en-passant/check rules, score and result bounds, canonical dedup keys, per-batch position caps, snapshot manifest reads, atomic combined artifact publication with real SHA-256 hashes and sizes, missing-shard refusal, retryable transient submit failures, claim leases and quotas, per-batch provenance, rate-limit/auth ordering, worker single-instance locking, preflight, env key passing, platform-specific datagen/stop handling, log rotation, progress heartbeats, and contributor UX fixes (`6172502`, `85b6c57`, `6c36a48`, `a551aca`, `f844769`, `5f453a7`).
 - Self-play shards publish compact 32-byte BulletFormat binary copies under `shards/shard-NNNNNN.data.gz` alongside the text shards, with combined `/selfplay/arsenic-selfplay.data.gz` downloads and per-shard `.data.gz` routes; the manifest includes binary URLs, SHA-256 hashes, and raw byte counts. `arsenic_nnue.py dataset` adds `--incremental` for resumable per-shard downloads with a local state file and `--format bullet` for compact BulletFormat output (`eb7fb52`, `ea0e407`).
 - The self-play worker runs unattended: `--background` detaches with a log and pid file, `--status` reports the pid/pending batch/log tail, `--stop` terminates it, and the loop retries network/datagen failures with backoff, builds datagen when missing, resumes pending generated batches, and defaults to half the CPU cores at POSIX nice 10 (`923c4f2`).

@@ -6,7 +6,7 @@
 
 **A post-modern competitive chess engine built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.4.6-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.7-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
 [![Milestone](https://img.shields.io/badge/milestone-0.4%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
