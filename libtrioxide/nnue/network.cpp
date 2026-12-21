@@ -435,12 +435,16 @@ void IncrementalEvaluator::push_root(
   const std::array<std::uint64_t, 8> words = board_words_of(position);
   const bool v5 =
       network.format_version == static_cast<int>(kFormatVersionV5);
-  const Square white_king = position.king_square(Color::White);
-  const Square black_king = position.king_square(Color::Black);
-  const BucketContext white_bucket =
-      king_bucket_context(network, Color::White, white_king);
-  const BucketContext black_bucket =
-      king_bucket_context(network, Color::Black, black_king);
+  Square white_king = Square::None;
+  Square black_king = Square::None;
+  BucketContext white_bucket{};
+  BucketContext black_bucket{};
+  if (v5) {
+    white_king = position.king_square(Color::White);
+    black_king = position.king_square(Color::Black);
+    white_bucket = king_bucket_context(network, Color::White, white_king);
+    black_bucket = king_bucket_context(network, Color::Black, black_king);
+  }
   if (stack16_active_) {
     if (stack16_.empty()) {
       stack16_.resize(1);
@@ -493,12 +497,16 @@ void IncrementalEvaluator::push_child(
   const std::array<std::uint64_t, 8> words = board_words_of(position);
   const bool v5 =
       network.format_version == static_cast<int>(kFormatVersionV5);
-  const Square white_king = position.king_square(Color::White);
-  const Square black_king = position.king_square(Color::Black);
-  const BucketContext white_bucket =
-      king_bucket_context(network, Color::White, white_king);
-  const BucketContext black_bucket =
-      king_bucket_context(network, Color::Black, black_king);
+  Square white_king = Square::None;
+  Square black_king = Square::None;
+  BucketContext white_bucket{};
+  BucketContext black_bucket{};
+  if (v5) {
+    white_king = position.king_square(Color::White);
+    black_king = position.king_square(Color::Black);
+    white_bucket = king_bucket_context(network, Color::White, white_king);
+    black_bucket = king_bucket_context(network, Color::Black, black_king);
+  }
   FeatureChange changes[128];
   if (stack16_active_) {
     if (stack16_.size() <= depth_) {
@@ -625,12 +633,16 @@ Score IncrementalEvaluator::evaluate(
   const std::array<std::uint64_t, 8> words = board_words_of(position);
   const bool v5 =
       network.format_version == static_cast<int>(kFormatVersionV5);
-  const Square white_king = position.king_square(Color::White);
-  const Square black_king = position.king_square(Color::Black);
-  const BucketContext white_bucket =
-      king_bucket_context(network, Color::White, white_king);
-  const BucketContext black_bucket =
-      king_bucket_context(network, Color::Black, black_king);
+  Square white_king = Square::None;
+  Square black_king = Square::None;
+  BucketContext white_bucket{};
+  BucketContext black_bucket{};
+  if (v5) {
+    white_king = position.king_square(Color::White);
+    black_king = position.king_square(Color::Black);
+    white_bucket = king_bucket_context(network, Color::White, white_king);
+    black_bucket = king_bucket_context(network, Color::Black, black_king);
+  }
   if (!initialized_ || network_ != &network) {
     if (!network.is_loaded()) {
       return 0;

@@ -1688,9 +1688,13 @@ void update_accumulators(Accumulator& white, Accumulator& black,
                          int count, Square white_king,
                          Square black_king) noexcept {
   const Square inferred_white =
-      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::WhiteKing, white_king)
+          : white_king;
   const Square inferred_black =
-      infer_new_king(changes, count, Piece::BlackKing, black_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::BlackKing, black_king)
+          : black_king;
   const BucketContext white_context =
       king_context_or_default(network, Color::White, inferred_white);
   const BucketContext black_context =
@@ -1714,9 +1718,13 @@ void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
                          const FeatureChange* changes, int count,
                          Square white_king, Square black_king) noexcept {
   const Square inferred_white =
-      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::WhiteKing, white_king)
+          : white_king;
   const Square inferred_black =
-      infer_new_king(changes, count, Piece::BlackKing, black_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::BlackKing, black_king)
+          : black_king;
   const BucketContext white_context =
       king_context_or_default(network, Color::White, inferred_white);
   const BucketContext black_context =
@@ -1738,9 +1746,13 @@ void update_accumulators(Accumulator16& white, Accumulator16& black,
                          int count, Square white_king,
                          Square black_king) noexcept {
   const Square inferred_white =
-      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::WhiteKing, white_king)
+          : white_king;
   const Square inferred_black =
-      infer_new_king(changes, count, Piece::BlackKing, black_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::BlackKing, black_king)
+          : black_king;
   const BucketContext white_context =
       king_context_or_default(network, Color::White, inferred_white);
   const BucketContext black_context =
@@ -1766,9 +1778,13 @@ void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
                          int count, Square white_king,
                          Square black_king) noexcept {
   const Square inferred_white =
-      infer_new_king(changes, count, Piece::WhiteKing, white_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::WhiteKing, white_king)
+          : white_king;
   const Square inferred_black =
-      infer_new_king(changes, count, Piece::BlackKing, black_king);
+      network.format_version == static_cast<int>(kFormatVersionV5)
+          ? infer_new_king(changes, count, Piece::BlackKing, black_king)
+          : black_king;
   const BucketContext white_context =
       king_context_or_default(network, Color::White, inferred_white);
   const BucketContext black_context =
