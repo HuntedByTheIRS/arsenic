@@ -1,0 +1,368 @@
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "datagen/format.hpp"
+#include "datagen/game.hpp"
+#include "datagen/openings.hpp"
+#include "datagen/rng.hpp"
+#include "trioxide/evaluation.hpp"
+#include "trioxide/fen.hpp"
+#include "trioxide/move.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/search.hpp"
+#include "trioxide/types.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, std::string_view what) {
+  if (!condition) {
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+  }
+}
+
+trioxide::position::Position must_parse(std::string_view fen) {
+  const auto parsed = trioxide::fen::parse_fen(fen);
+  check(parsed.has_value(), "parse test FEN");
+  return parsed.has_value() ? *parsed : trioxide::position::Position{};
+}
+
+void test_quiet_filter() {
+  using namespace trioxide::types;
+  using namespace trioxide::move;
+
+  const auto start = must_parse(trioxide::fen::kStartFen);
+  check(datagen::is_quiet_position(start, Move(Square::E2, Square::E4)),
+        "startpos quiet pawn move is quiet");
+  check(!datagen::is_quiet_position(start, Move::none()),
+        "null move is not quiet");
+
+  const auto in_check =
+      must_parse("4k3/8/8/8/8/8/4r3/4K3 w - - 0 1");
+  check(!datagen::is_quiet_position(in_check,
+                                    Move(Square::E1, Square::F1)),
+        "position in check is not quiet");
+
+  const auto capture_position =
+      must_parse("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
+  const Move capture(Square::E4, Square::D5, PieceType::None,
+                     MoveFlags::Capture);
+  check(!datagen::is_quiet_position(capture_position, capture),
+        "capture move is not quiet");
+  check(datagen::is_quiet_position(capture_position,
+                                   Move(Square::E4, Square::E5)),
+        "quiet pawn move in capture position is quiet");
+
+  const auto promotion_position =
+      must_parse("4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+  check(!datagen::is_quiet_position(
+            promotion_position,
+            Move(Square::A7, Square::A8, PieceType::Queen)),
+        "promotion move is not quiet");
+  check(datagen::is_quiet_position(promotion_position,
+                                   Move(Square::E1, Square::D1)),
+        "king move in promotion position is quiet");
+}
+
+void test_fen_keys_and_text() {
+  using trioxide::types::Score;
+  const std::string start = std::string(trioxide::fen::kStartFen);
+  check(datagen::fen_key(start) ==
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+        "start FEN key uses first four fields");
+  check(datagen::fen_key("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq")
+            .empty(),
+        "short FEN has no key");
+
+  std::string fen;
+  std::optional<Score> score;
+  double result = -1.0;
+  check(datagen::parse_text_line(start + " | 25 | 1-0", fen, score, result),
+        "parse three-column line");
+  check(fen == start, "parse keeps full FEN");
+  check(score.has_value() && *score == 25, "parse score");
+  check(result == 1.0, "parse 1-0 result");
+
+  check(datagen::parse_text_line(start + " | 0.25", fen, score, result),
+        "parse two-column line");
+  check(!score.has_value(), "two-column line has no score");
+  check(result == 0.25, "parse decimal result");
+
+  check(!datagen::parse_text_line(start + " | 25 | 2.0", fen, score, result),
+        "reject out of range result");
+  check(!datagen::parse_text_line(start + " | x | 1-0", fen, score, result),
+        "reject bad score");
+  check(!datagen::parse_text_line("not a fen | 1-0", fen, score, result),
+        "reject invalid FEN");
+  check(!datagen::parse_text_line("fen | 1 | 1-0 | extra", fen, score, result),
+        "reject too many fields");
+
+  datagen::AggregateEntry entry;
+  entry.fen = start;
+  entry.score_sum = 10;
+  entry.score_count = 2;
+  entry.result_sum = 1.0;
+  entry.result_count = 2;
+  check(datagen::format_text_line(entry) == start + " | 5 | 1/2-1/2",
+        "format average draw line");
+  entry.result_sum = 2.0;
+  entry.result_count = 2;
+  check(datagen::format_text_line(entry) == start + " | 5 | 1-0",
+        "format 1-0 line");
+  entry.result_sum = 0.0;
+  check(datagen::format_text_line(entry) == start + " | 5 | 0-1",
+        "format 0-1 line");
+  entry.result_sum = 0.25;
+  entry.result_count = 1;
+  check(datagen::format_text_line(entry) == start + " | 5 | 0.2500",
+        "format decimal result line");
+  entry.score_count = 0;
+  check(datagen::format_text_line(entry) == start + " | 0.2500",
+        "format line without score");
+}
+
+void test_merge_and_text_roundtrip() {
+  datagen::OutcomeMap outcomes;
+  const std::string fen_a = std::string(trioxide::fen::kStartFen);
+  std::string fen_b = fen_a;
+  fen_b[fen_b.size() - 1] = '3';
+  fen_b[fen_b.size() - 3] = '4';
+  datagen::merge_sample(outcomes, fen_b, 10, 1.0);
+  datagen::merge_sample(outcomes, fen_a, -10, 0.0);
+  check(outcomes.size() == 1, "dedup merges first four FEN fields");
+  const auto iterator = outcomes.begin();
+  if (iterator != outcomes.end()) {
+    const auto& entry = iterator->second;
+    check(entry.result_count == 2, "dedup counts results");
+    check(entry.score_count == 2, "dedup counts scores");
+    check(entry.result_sum == 1.0, "dedup sums results");
+    check(entry.score_sum == 0, "dedup sums scores");
+    check(entry.fen == fen_a, "dedup keeps lexicographically smaller FEN");
+    check(datagen::format_text_line(entry) == fen_a + " | 0 | 1/2-1/2",
+          "dedup averages score and result");
+  }
+
+  const auto second = must_parse("4k3/8/8/8/8/8/8/4K2R w K - 0 1");
+  const std::string second_fen = trioxide::fen::to_fen(second);
+  datagen::merge_sample(outcomes, second_fen, 42, 0.25);
+  check(outcomes.size() == 2, "different key creates new entry");
+
+  const std::string text = "# comment\n\n" + fen_a + " | 12 | 1-0\n" +
+                           fen_b + " | -12 | 0-1\n" + second_fen +
+                           " | 40 | 0.3000\n";
+  datagen::OutcomeMap parsed;
+  std::string error;
+  check(datagen::parse_text(text, parsed, error), "parse full text");
+  check(parsed.size() == 2, "parse text deduplicates");
+  const std::string serialized = datagen::format_text(parsed);
+  datagen::OutcomeMap reparsed;
+  check(datagen::parse_text(serialized, reparsed, error),
+        "parse formatted text");
+  check(datagen::format_text(reparsed) == serialized,
+        "text format round trip is stable");
+}
+
+void test_binary_roundtrip() {
+  datagen::OutcomeMap outcomes;
+  const std::string start = std::string(trioxide::fen::kStartFen);
+  datagen::merge_sample(outcomes, start, 20, 1.0);
+  datagen::merge_sample(outcomes, start, -40, 0.5);
+  const auto second = must_parse("4k3/8/8/8/8/8/8/4K2R w K - 0 1");
+  datagen::merge_sample(outcomes, trioxide::fen::to_fen(second), 7, 0.25);
+
+  const std::vector<std::uint8_t> bytes = datagen::encode_binary(outcomes);
+  check(bytes.size() > 12, "binary encoding has header and records");
+  check(bytes[0] == 'A' && bytes[1] == 'R' && bytes[2] == 'S' &&
+            bytes[3] == 'D',
+        "binary magic is ARSD");
+  datagen::OutcomeMap decoded;
+  std::string error;
+  check(datagen::decode_binary(bytes, decoded, error),
+        "decode binary round trip");
+  check(decoded.size() == outcomes.size(), "binary round trip count");
+  check(datagen::format_text(decoded) == datagen::format_text(outcomes),
+        "binary round trip preserves formatted data");
+  const std::vector<std::uint8_t> reencoded = datagen::encode_binary(decoded);
+  check(reencoded == bytes, "binary re-encode is identical");
+
+  std::vector<std::uint8_t> bad_magic = bytes;
+  bad_magic[0] = 'X';
+  bad_magic[0] = 'X';
+  datagen::OutcomeMap scratch;
+  check(!datagen::decode_binary(bad_magic, scratch, error),
+        "reject bad binary magic");
+  std::vector<std::uint8_t> truncated(bytes.begin(), bytes.end() - 1);
+  check(!datagen::decode_binary(truncated, scratch, error),
+        "reject truncated binary");
+  std::vector<std::uint8_t> trailing = bytes;
+  trailing.push_back(0);
+  check(!datagen::decode_binary(trailing, scratch, error),
+        "reject trailing binary bytes");
+  std::vector<std::uint8_t> bad_version = bytes;
+  bad_version[4] = 2;
+  check(!datagen::decode_binary(bad_version, scratch, error),
+        "reject unsupported binary version");
+  std::vector<std::uint8_t> bad_result = bytes;
+  bad_result[bad_result.size() - 2] = 0x11;
+  bad_result[bad_result.size() - 1] = 0x27;  // 10001
+  check(!datagen::decode_binary(bad_result, scratch, error),
+        "reject out of range binary result");
+  std::vector<std::uint8_t> short_file(bytes.begin(), bytes.begin() + 8);
+  check(!datagen::decode_binary(short_file, scratch, error),
+        "reject short binary header");
+  check(datagen::decode_binary(bytes, scratch, error) &&
+            !scratch.empty(),
+        "binary decode works after failures");
+
+  const auto stamp = static_cast<unsigned long long>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  const std::filesystem::path directory =
+      std::filesystem::temp_directory_path() /
+      ("trioxide_datagen_test_" + std::to_string(stamp));
+  const std::string text_path = (directory / "out.txt").string();
+  const std::string binary_path = (directory / "out.bin").string();
+  check(datagen::write_outcomes_file(text_path, false, outcomes, error),
+        "write text output file");
+  check(datagen::write_outcomes_file(binary_path, true, outcomes, error),
+        "write binary output file");
+  datagen::OutcomeMap text_read;
+  check(datagen::read_outcomes_file(text_path, false, text_read, error),
+        "read text output file");
+  check(datagen::format_text(text_read) == datagen::format_text(outcomes),
+        "text file round trip");
+  datagen::OutcomeMap binary_read;
+  check(datagen::read_outcomes_file(binary_path, true, binary_read, error),
+        "read binary output file");
+  check(datagen::format_text(binary_read) == datagen::format_text(outcomes),
+        "binary file round trip");
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+void test_openings() {
+  const std::string text =
+      "# openings\n"
+      "italian: e2e4 e7e5 g1f3\n"
+      "startpos moves d2d4 d7d5\n"
+      "kings-pawn e2e4 e7e5\n"
+      "4k3/8/8/8/8/8/8/4K2R w K - 0 1\n";
+  std::vector<datagen::Opening> openings;
+  std::string error;
+  check(datagen::parse_openings_text(text, openings, error),
+        "parse openings body");
+  check(openings.size() == 4, "parse all opening lines");
+  if (openings.size() == 4) {
+    check(openings[0].name == "italian", "named opening with colon");
+    check(openings[0].plies == 3, "opening move count");
+    check(openings[0].keys.size() == 4, "opening history keys");
+    check(openings[0].position.side_to_move() ==
+              trioxide::types::Color::Black,
+          "opening side after three plies");
+    check(openings[1].plies == 2, "startpos moves opening");
+    check(openings[2].name == "kings-pawn",
+          "named opening without colon");
+    check(openings[2].plies == 2, "named opening move count");
+    check(openings[3].plies == 0, "FEN opening has no moves");
+    check(trioxide::fen::to_fen(openings[3].position) ==
+              "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+          "FEN opening round trip");
+    check(openings[3].keys.size() == 1, "FEN opening key");
+  }
+
+  std::vector<datagen::Opening> invalid;
+  check(!datagen::parse_openings_text("e2e4 e2e4", invalid, error),
+        "reject illegal opening move");
+  check(!datagen::parse_openings_text("notamove", invalid, error),
+        "reject malformed opening move");
+  check(!datagen::parse_openings_text("startpos", invalid, error),
+        "reject opening with no moves");
+  check(!datagen::parse_openings_text("8/8/8/8/8/8/8/8 w - - 0 1", invalid,
+                                      error),
+        "reject invalid opening FEN");
+  std::vector<datagen::Opening> empty;
+  check(datagen::parse_openings_text("# only a comment\n\n", empty, error),
+        "parse empty opening body");
+  check(empty.empty(), "empty opening body has no entries");
+}
+
+void test_games() {
+  using namespace trioxide::types;
+  trioxide::search::Evaluator evaluator;
+  evaluator.evaluate = &trioxide::evaluation::evaluate;
+
+  const datagen::Opening start = datagen::make_startpos_opening();
+  datagen::GameSettings settings;
+  settings.max_depth = 1;
+  settings.max_plies = 6;
+  settings.skip_plies = 0;
+  settings.random_plies = 0;
+  settings.positions_per_game = 0;
+  settings.filter_quiet = false;
+
+  datagen::Rng first_rng(1234);
+  datagen::Rng second_rng(1234);
+  const datagen::GameResult first =
+      datagen::play_game(start, settings, first_rng, evaluator);
+  const datagen::GameResult second =
+      datagen::play_game(start, settings, second_rng, evaluator);
+  check(first.samples.size() == second.samples.size(),
+        "seeded game sample count is deterministic");
+  check(first.result == second.result, "seeded game result is deterministic");
+  check(first.samples.size() == 6, "samples one position per searched ply");
+  bool same = first.samples.size() == second.samples.size();
+  for (std::size_t index = 0; index < first.samples.size() && same; ++index) {
+    same = first.samples[index].fen == second.samples[index].fen &&
+           first.samples[index].score == second.samples[index].score;
+  }
+  check(same, "seeded game samples are deterministic");
+  for (const auto& sample : first.samples) {
+    check(trioxide::fen::parse_fen(sample.fen).has_value(),
+          "game sample FEN parses");
+  }
+
+  const auto mate_position =
+      must_parse("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1");
+  const datagen::Opening mate_opening =
+      datagen::make_fen_opening(mate_position);
+  datagen::GameSettings mate_settings = settings;
+  mate_settings.max_plies = 4;
+  datagen::Rng mate_rng(7);
+  const datagen::GameResult mate =
+      datagen::play_game(mate_opening, mate_settings, mate_rng, evaluator);
+  check(mate.result == 1.0, "checkmate labels the winner");
+  check(mate.samples.size() == 1, "checkmate game records searching position");
+  if (!mate.samples.empty()) {
+    check(mate.samples[0].fen ==
+              "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+          "mate game sample FEN");
+    check(mate.samples[0].score > 0, "white-relative winning score");
+  }
+  check(datagen::derive_game_seed(99, 0) !=
+            datagen::derive_game_seed(99, 1),
+        "game seeds differ by index");
+}
+
+}  // namespace
+
+int main() {
+  test_quiet_filter();
+  test_fen_keys_and_text();
+  test_merge_and_text_roundtrip();
+  test_binary_roundtrip();
+  test_openings();
+  test_games();
+  if (failures != 0) {
+    std::cerr << failures << " check(s) failed\n";
+    return 1;
+  }
+  std::cout << "datagen_test passed\n";
+  return 0;
+}

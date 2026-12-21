@@ -42,9 +42,9 @@ for arg in "$@"; do
     --check) check_only=1 ;;
     test) run_tests=1 ;;
     clean) do_clean=1 ;;
-    ratsbane|arsenic) targets+=("$arg") ;;
+    ratsbane|arsenic|datagen) targets+=("$arg") ;;
     *)
-      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--pgo] [--check] [test] [arsenic|ratsbane] [-jN|--jobs=N] [clean]" >&2
+      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--pgo] [--check] [test] [arsenic|ratsbane|datagen] [-jN|--jobs=N] [clean]" >&2
       echo "unknown argument: $arg" >&2
       exit 2
       ;;
@@ -90,7 +90,7 @@ elif [[ $check_only -eq 0 ]]; then
     needs_nnue=1
   else
     for target in "${targets[@]}"; do
-      if [[ "$target" == "arsenic" ]]; then
+      if [[ "$target" == "arsenic" || "$target" == "datagen" ]]; then
         needs_nnue=1
       fi
     done
@@ -133,12 +133,13 @@ EOF
 
   "$ROOT/libtrioxide/sub-build.sh" >> "$ninja_file"
   "$ROOT/engines/sub-build.sh" >> "$ninja_file"
+  "$ROOT/tools/datagen/sub-build.sh" >> "$ninja_file"
 
   cat >> "$ninja_file" <<EOF
 
-build all: phony libtrioxide arsenic ratsbane
-build tests: phony libtrioxide-test engines-test
-build syntax-check: phony libtrioxide-syntax-check engines-syntax-check
+build all: phony libtrioxide arsenic ratsbane datagen
+build tests: phony libtrioxide-test engines-test datagen-test
+build syntax-check: phony libtrioxide-syntax-check engines-syntax-check datagen-syntax-check
 default all
 EOF
 }
