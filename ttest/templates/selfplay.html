@@ -105,21 +105,24 @@ tools/nnue/bullet/target/release/arsenic-bullet convert \
     <div class="step">
       <div class="step-num">1</div>
       <div class="step-body">
-        <h2>Build datagen and get a worker key</h2>
-        <div class="code-copy"><code>./build.sh --release --native datagen</code></div>
-        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. The script only needs Python 3 and the built <code>build/datagen/datagen</code> binary.</p>
+        <h2>Get a worker key</h2>
+        <p>Create a worker key on your <a href="{{ url_for('account.account') if current_user else url_for('auth.register') }}">account page</a>; the account must be approved. The worker script only needs Python 3 and an Arsenic checkout; it builds <code>build/datagen/datagen</code> automatically on first run if needed.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
       <div class="step-body">
-        <h2>Download and run the self-play worker</h2>
+        <h2>Turn it on and leave it running</h2>
         <div class="code-copy"><code>curl -fsSL {{ config.public_url }}/worker/selfplay_worker.py -o selfplay_worker.py
 python3 selfplay_worker.py \
   --server {{ config.public_url }} \
   --key YOUR_WORKER_KEY \
-  --repo . --workers 12</code></div>
-        <p>Each batch claims a unique deterministic seed (default {{ view.batch_games }} games, server maximum {{ view.max_batch_games }}), downloads the openings file if needed, runs datagen with the server recipe, compresses the positions, and submits them. The loop keeps claiming new seeds until stopped. Use <code>--games-per-batch N</code> for smaller or larger uploads and <code>--batches N</code> or <code>--minutes N</code> for a bounded run.</p>
+  --background</code></div>
+        <p>The script detaches into the background, logs to <code>~/.ttest-selfplay/selfplay.log</code>, retries server and datagen failures, and resumes an unfinished batch across restarts. It uses half the CPU cores at low priority by default so the machine stays responsive; pass <code>--workers N</code> to change that. Each batch claims a unique deterministic seed (default {{ view.batch_games }} games, server maximum {{ view.max_batch_games }}), downloads the openings file if needed, runs datagen with the server recipe, compresses the positions, and submits them until stopped.</p>
+        <div class="code-copy"><code>tail -f ~/.ttest-selfplay/selfplay.log
+python3 selfplay_worker.py --status
+python3 selfplay_worker.py --stop</code></div>
+        <p>Use <code>--games-per-batch N</code> for smaller or larger uploads and <code>--batches N</code> or <code>--minutes N</code> for a bounded run.</p>
       </div>
     </div>
     <div class="step">
