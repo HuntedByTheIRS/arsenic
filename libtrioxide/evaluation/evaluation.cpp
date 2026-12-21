@@ -329,6 +329,10 @@ struct EvalContext {
   Bitboard occupied = 0;
   std::array<Bitboard, 2> pawn_attacks{};
   std::array<Bitboard, 2> attacks{};
+  // Attack bitboard of the piece standing on each occupied square. Filled
+  // once per evaluation so mobility, king safety, and defender terms do not
+  // recompute slider attacks.
+  std::array<Bitboard, 64> piece_attacks;
 };
 
 EvalContext make_eval_context(const position::Position& position) noexcept {
@@ -337,35 +341,51 @@ EvalContext make_eval_context(const position::Position& position) noexcept {
   for (int color_index = 0; color_index < 2; ++color_index) {
     const Color color =
         color_index == 0 ? Color::White : Color::Black;
-    Bitboard pawn_attacks = 0;
+    Bitboard attacks = 0;
     Bitboard pawns = position.pieces(color, PieceType::Pawn);
     while (pawns != 0) {
-      pawn_attacks |= attack::pawn_attacks(color, bitboard::pop_lsb(pawns));
+      const Square square = bitboard::pop_lsb(pawns);
+      const Bitboard piece_attack = attack::pawn_attacks(color, square);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
-    context.pawn_attacks[static_cast<std::size_t>(color_index)] = pawn_attacks;
-    Bitboard attacks = pawn_attacks;
+    context.pawn_attacks[static_cast<std::size_t>(color_index)] = attacks;
     Bitboard knights = position.pieces(color, PieceType::Knight);
     while (knights != 0) {
-      attacks |= attack::knight_attacks(bitboard::pop_lsb(knights));
+      const Square square = bitboard::pop_lsb(knights);
+      const Bitboard piece_attack = attack::knight_attacks(square);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard bishops = position.pieces(color, PieceType::Bishop);
     while (bishops != 0) {
-      attacks |= attack::bishop_attacks(bitboard::pop_lsb(bishops),
-                                        context.occupied);
+      const Square square = bitboard::pop_lsb(bishops);
+      const Bitboard piece_attack =
+          attack::bishop_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard rooks = position.pieces(color, PieceType::Rook);
     while (rooks != 0) {
-      attacks |= attack::rook_attacks(bitboard::pop_lsb(rooks),
-                                      context.occupied);
+      const Square square = bitboard::pop_lsb(rooks);
+      const Bitboard piece_attack =
+          attack::rook_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     Bitboard queens = position.pieces(color, PieceType::Queen);
     while (queens != 0) {
-      attacks |= attack::queen_attacks(bitboard::pop_lsb(queens),
-                                       context.occupied);
+      const Square square = bitboard::pop_lsb(queens);
+      const Bitboard piece_attack =
+          attack::queen_attacks(square, context.occupied);
+      context.piece_attacks[static_cast<std::size_t>(square)] = piece_attack;
+      attacks |= piece_attack;
     }
     const Square king = position.king_square(color);
     if (king != Square::None) {
-      attacks |= attack::king_attacks(king);
+      const Bitboard piece_attack = attack::king_attacks(king);
+      context.piece_attacks[static_cast<std::size_t>(king)] = piece_attack;
+      attacks |= piece_attack;
     }
     context.attacks[static_cast<std::size_t>(color_index)] = attacks;
   }
@@ -713,7 +733,6 @@ Score mobility_score(const position::Position& position, Color color,
                      const Parameters& parameters, int phase,
                      const EvalContext& context) noexcept {
   Score total = 0;
-  const Bitboard occupied = context.occupied;
   const Bitboard own_occupied = position.occupancy(color);
   const int trapped_threshold = parameters.trapped_mobility_threshold;
   bool need_safe = false;
@@ -731,7 +750,7 @@ Score mobility_score(const position::Position& position, Color color,
           ? context.pawn_attacks[static_cast<std::size_t>(
                 types::opposite(color))]
           : Bitboard{0};
-  const auto accumulate = [&](PieceType type, auto&& attacks_for) noexcept {
+  const auto accumulate = [&](PieceType type) noexcept {
     const int index = static_cast<int>(type);
     const Score weight = blend(parameters.mobility[index], phase);
     const Score safe_weight = blend(parameters.safe_mobility[index], phase);
@@ -745,7 +764,8 @@ Score mobility_score(const position::Position& position, Color color,
     Bitboard pieces = position.pieces(color, type);
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
-      const Bitboard attacks = attacks_for(square);
+      const Bitboard attacks =
+          context.piece_attacks[static_cast<std::size_t>(square)];
       const Bitboard moves = attacks & ~own_occupied;
       if (weight != 0 || trapped_weight != 0) {
         const Score moves_count =
@@ -773,17 +793,10 @@ Score mobility_score(const position::Position& position, Color color,
       }
     }
   };
-  accumulate(PieceType::Knight,
-             [](Square square) { return attack::knight_attacks(square); });
-  accumulate(PieceType::Bishop, [&](Square square) {
-    return attack::bishop_attacks(square, occupied);
-  });
-  accumulate(PieceType::Rook, [&](Square square) {
-    return attack::rook_attacks(square, occupied);
-  });
-  accumulate(PieceType::Queen, [&](Square square) {
-    return attack::queen_attacks(square, occupied);
-  });
+  accumulate(PieceType::Knight);
+  accumulate(PieceType::Bishop);
+  accumulate(PieceType::Rook);
+  accumulate(PieceType::Queen);
   return total;
 }
 
@@ -866,7 +879,6 @@ Score king_safety_score(const position::Position& position, Color color,
     }
   }
 
-  const Bitboard occupied = position.occupancy();
   const Bitboard king_zone =
       attack::king_attacks(king) | bitboard::square_bb(king);
   const Color enemy = types::opposite(color);
@@ -884,7 +896,7 @@ Score king_safety_score(const position::Position& position, Color color,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks =
-          attack::attacks_from(type, enemy, square, occupied);
+          context.piece_attacks[static_cast<std::size_t>(square)];
       if ((attacks & king_zone) != 0) {
         ++attackers;
         attack_penalty += weight;
@@ -935,7 +947,6 @@ Score overloaded_defender_score(const position::Position& position,
   if (penalty == 0) {
     return 0;
   }
-  const Bitboard occupied = context.occupied;
   const Color enemy = types::opposite(color);
   const Bitboard enemy_attacks =
       context.attacks[static_cast<std::size_t>(enemy)];
@@ -956,7 +967,7 @@ Score overloaded_defender_score(const position::Position& position,
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const Bitboard attacks =
-          attack::attacks_from(type, color, square, occupied);
+          context.piece_attacks[static_cast<std::size_t>(square)];
       const int defended =
           bitboard::popcount(attacks & targets_mask);
       if (defended >= 2) {
