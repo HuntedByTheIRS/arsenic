@@ -102,7 +102,7 @@ class Config:
     build_timeout: int = 1200
     max_chunk_attempts: int = 3
     online_window_seconds: int = 180
-    build_command: tuple[str, ...] = ("./build.sh", "--release", "arsenic")
+    build_command: tuple[str, ...] = ("python3", "build.py", "--release", "arsenic")
     build_image: str = ""
     auto_build_targets: tuple[str, ...] = ()
     start_background: bool = True

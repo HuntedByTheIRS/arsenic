@@ -91,12 +91,12 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Download the monolithic public dataset as one 32-byte BulletFormat file with <code>./build.sh net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Set <code>NET_FORMAT=text</code> for plain text lines for <code>bullet_data.py</code>.</p>
+    <p>Download the monolithic public dataset as one 32-byte BulletFormat file with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Set <code>NET_FORMAT=text</code> for plain text lines for <code>bullet_data.py</code>.</p>
     <p class="muted small">Requires an Arsenic checkout, Python 3 for the download, and the Rust trainer built with <code>cargo build --release</code> in <code>tools/nnue/bullet</code>. Export, inspection, and submission use the Python packages from <code>tools/nnue/requirements.txt</code> in <code>~/.venvs/nnue</code>.</p>
-    <div class="code-copy"><code id="cmd-train">./build.sh net
+    <div class="code-copy"><code id="cmd-train">python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/public-selfplay.data</code><button type="button" class="btn btn-sm" data-copy-target="cmd-train">Copy</button></div>
-    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun <code>./build.sh net</code> before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
+    <p class="muted small">The dataset keeps growing while contributors run the script. Rerun <code>python3 build.py net</code> before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
   </section>
 </div>
 

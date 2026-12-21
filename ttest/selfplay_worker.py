@@ -265,18 +265,12 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
     for candidate in candidates:
         if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
             return candidate.resolve()
-    bash = shutil.which("bash")
     for root in roots:
-        build_script = root / "build.sh"
+        build_script = root / "build.py"
         if not build_script.is_file():
             continue
-        if not bash:
-            raise SystemExit(
-                "error: datagen is not built and bash is unavailable for ./build.sh. "
-                "On Windows use WSL2/MSYS2 or pass --datagen PATH to a prebuilt datagen.exe."
-            )
         log(f"datagen missing; building it with {build_script}")
-        build_command = [bash, str(build_script)] if not os.access(build_script, os.X_OK) else [str(build_script)]
+        build_command = [sys.executable, str(build_script)]
         jobs = max(1, (os.cpu_count() or 2) // 2)
         command = priority_prefix(nice) + build_command + [
             "--release", "--native", "datagen", f"-j{jobs}",
@@ -291,7 +285,7 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
         if result.returncode != 0:
             raise SystemExit(
                 f"error: datagen build failed with exit code {result.returncode}. "
-                "Check that bash, Ninja, a C++23 compiler, and network access are available, "
+                "Check that Python 3, Ninja, a C++23 compiler, and network access are available, "
                 "or pass --datagen PATH."
             )
         for name in names:
@@ -300,7 +294,7 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
                 return candidate.resolve()
     raise SystemExit(
         "error: datagen not found. Run this from an Arsenic checkout (so "
-        "`./build.sh --release --native datagen` can build it) or pass "
+        "`python3 build.py --release --native datagen` can build it) or pass "
         "--datagen PATH / --repo PATH."
     )
 
