@@ -40,6 +40,11 @@ int main() {
   check(limits.tuning.null_adaptive_margin == 0,
         "adaptive null reduction starts off");
   check(limits.tuning.tt_lmr_weight == 0, "tt lmr starts off");
+  check(limits.tuning.pawn_history_weight == 0, "pawn history starts off");
+  check(limits.tuning.multi_extension_cap == 0,
+        "multi extension cap starts off");
+  check(limits.tuning.multi_extension_budget == 0,
+        "multi extension budget starts off");
 
   set_option("LMR Scale", 45);
   set_option("RFP Margin", 80);
@@ -59,6 +64,9 @@ int main() {
   set_option("IIR Min Depth", 4);
   set_option("Null Adaptive Margin", 90);
   set_option("TT LMR Weight", 2);
+  set_option("Pawn History", 48);
+  set_option("Multi Extension Cap", 2);
+  set_option("Multi Extension Budget", 12);
   apply(limits);
   check(limits.tuning.lmr_scale == 45, "lmr option reaches limits");
   check(limits.tuning.rfp_margin == 80, "rfp option reaches limits");
@@ -90,6 +98,12 @@ int main() {
   check(limits.tuning.null_adaptive_margin == 90,
         "adaptive null option reaches limits");
   check(limits.tuning.tt_lmr_weight == 2, "tt lmr option reaches limits");
+  check(limits.tuning.pawn_history_weight == 48,
+        "pawn history option reaches limits");
+  check(limits.tuning.multi_extension_cap == 2,
+        "multi extension cap option reaches limits");
+  check(limits.tuning.multi_extension_budget == 12,
+        "multi extension budget option reaches limits");
 
   set_option("unknown option", 7);
   apply(limits);
@@ -103,6 +117,10 @@ int main() {
             limits.tuning.null_adaptive_margin == 0 &&
             limits.tuning.tt_lmr_weight == 0,
         "reset turns experimental reductions off");
+  check(limits.tuning.pawn_history_weight == 0 &&
+            limits.tuning.multi_extension_cap == 0 &&
+            limits.tuning.multi_extension_budget == 0,
+        "reset turns pawn history and multi extensions off");
 
   if (failures != 0) {
     return 1;
