@@ -2,9 +2,13 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.sh` and include the commit that made the change.
 
-## Unreleased (0.4.5)
+## Unreleased (0.4.6)
 
 ### Added
+
+- Native NNUE datagen deep label search options `--label-depth`, `--label-nodes`, and `--label-interval` re-search sampled positions for labels while play keeps its cheaper budget, and `--net FILE` loads a TROXNNUE network for `--eval nnue`, with tests (`5a12d1d`).
+- `arsenic-bullet shuffle` reorders BulletFormat records in memory with a fixed seed, and `--lr-schedule step --lr-gamma --lr-step` adds a step learning-rate schedule that prints its drops and refuses schedules whose last drop cannot apply (`214dff4`).
+- `tools/nnue/validate.py` runs quantization-exact v4 and v5 inference and reports sigmoid loss, clipped loss, centipawn error, and correlation on white-relative text data (`3352c03`).
 
 - Ratsbane plan-conditioned search options (`Plan LMR Matched Delta`, `Plan LMR Low Confidence Extra`, `Plan Confidence Threshold`, and `Plan Order Bonus`) backed by a bounded `search::PlanContext`, with default parity and option effect tests (`b060d8e`).
 - Quantized TROXNNUE v1 network format, side-to-move feature extraction, incremental accumulator updates, checksummed load and save, and inference in libtrioxide (`ac9392b`).
@@ -59,6 +63,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 ### Changed
 
 - Kept the NNUE hidden-size cap at 1024 after training 512, 768, and 1024 hidden networks on 1,039,874 depth-4 self-play positions. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, with every confidence interval crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M (`87d0f51`).
+- NNUE training study on HCE self-play pools from 18,820 to 1,145,248 positions: data volume was the largest lever (cp MAE against deep HCE labels fell from 211.4 to 98.3, and depth-6 matches against HCE improved from -219.9 Elo at 99,547 positions to +98.1 Elo over 400 games at 1,145,248), depth 6 labels were the best cost and quality tradeoff, WDL 0.0 with eval scale 400 beat WDL blends and 271.5856 or 600, v4 128 to 768 hidden units stayed within about 1% cp MAE while v5 king buckets trailed, and 10M to 20M training positions was the sweet spot on 400k to 1.2M pools.
 
 ### Removed
 

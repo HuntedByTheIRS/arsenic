@@ -1,9 +1,10 @@
 # NNUE tooling
 
-Arsenic's NNUE pipeline has two parts:
+Arsenic's NNUE pipeline has three parts:
 
-- `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet) and writes TROXNNUE v4 or v5 weights through `bullet_export.py`. Version 5 uses Bullet's `ChessBucketsMirrored` inputs.
+- `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It converts text data, shuffles BulletFormat data, and trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet), then writes TROXNNUE v4 or v5 weights through `bullet_export.py`. Version 5 uses Bullet's `ChessBucketsMirrored` inputs. The learning rate schedule defaults to cosine decay and can be switched to a step schedule.
 - `tools/nnue/arsenic_nnue.py` is the Python helper for generating self-play data, inspecting a network, and submitting a finished network to Trioxide Test.
+- `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly.
 
 `trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, v4, and v5 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets. Version 5 adds configurable mirrored king buckets, with one feature-weight copy per king bucket per perspective and a Finny accumulator cache for cheap bucket switches.
 
@@ -31,10 +32,15 @@ The native C++ generator `build/datagen/datagen` links against libtrioxide and w
 ```bash
 ./build.sh --release --native datagen
 build/datagen/datagen --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64 --workers 8
+  --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
+  --workers 16 --eval handcrafted --openings tools/openings_random.txt
 ```
 
 It supports startpos or `--openings`, depth and node budgets, quiet filtering, deduplication, append merging, and text or binary output. See `tools/README.md` for the full option list and binary format.
+
+Label quality and volume drive network strength more than width. The generator can play games with one search budget and relabel the sampled positions with a deeper one: `--label-depth N` and `--label-nodes N` re-search each sampled position for its label, and `--label-interval K` keeps one position every K plies. Play moves still use `--depth` and `--nodes`, so cheap shallow games can supply positions labeled with a much stronger search. `--net FILE` loads a TROXNNUE network for `--eval nnue` instead of the embedded one, and `--eval handcrafted` uses the classical evaluator. The embedded v1 network is much weaker than the handcrafted evaluation, which won all 200 games of a depth-7 match against it, so generate self-play data with `--eval handcrafted` until a trained network is stronger.
+
+Build the generator with `--release --native`. The default debug build is about five times slower, and generating millions of labels spends most of its time in play and label searches.
 
 The Python helper remains available. Build the engine first, then generate positions from self-play:
 
@@ -58,11 +64,11 @@ rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
 
 `bullet_data.py` converts each line to Bullet text (`FEN | score | result`). For two-column `FEN | probability` or `FEN | result` input, it converts the target to a white-relative centipawn score using the Arsenic WDL scale (`0.00368208`), clamps 0 and 1 targets near 2501 cp, and writes `0.5` in the result column for static score labels. Use `--eval-scale 271.5856` (the reciprocal of the WDL scale) and `--wdl 0.0` for that data. Three-column Bullet text input passes the score through and normalizes decimal result values to `1.0`, `0.5`, or `0.0`.
 
-Two-column labels without search scores write a dummy `0.5` in the result column, so keep the default constant WDL blend of `0.0`. Scored game data with real outcomes can use a taper: pass `--wdl 0.3 --wdl-end 0.75` and `--eval-scale 400`, and use the same eval scale when exporting. Pass `--wdl F` alone for a constant blend. Keep the eval scale consistent across training, export, and evaluation.
+Two-column labels without search scores write a dummy `0.5` in the result column, so keep the default constant WDL blend of `0.0`. Scored game data from `--write-scores` also trains best with `--wdl 0.0` and `--eval-scale 400` in the 2026-12-21 tuning study: blending in the self-play result at 0.05 or higher hurt both the sigmoid loss and centipawn accuracy against held-out deep HCE labels, and the earlier 0.3 to 0.75 taper hurt more. Pass `--wdl F` alone for a constant blend if a mixed dataset calls for it, and keep the eval scale consistent across training, export, and evaluation.
 
 ## Training with Bullet
 
-Convert the data to Bullet's binary format, then train the v4 network:
+Convert the data to Bullet's binary format, shuffle it, then train the v4 network:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
@@ -74,22 +80,92 @@ Convert the data to Bullet's binary format, then train the v4 network:
 tools/nnue/bullet/target/release/arsenic-bullet convert \
   --input build/nnue/selfplay.bullet.txt \
   --output build/nnue/selfplay.data
+tools/nnue/bullet/target/release/arsenic-bullet shuffle \
+  --input build/nnue/selfplay.data \
+  --output build/nnue/selfplay.shuf.data --seed 1
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.data \
+  --data build/nnue/selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id v4_512 \
-  --hidden 512 --superbatches 100 \
-  --batch-size 16384 --batches-per-superbatch 1000 \
+  --hidden 512 --superbatches 30 \
+  --batch-size 16384 --batches-per-superbatch 24 \
   --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.3 --wdl-end 0.75 --eval-scale 400
+  --wdl 0.0 --eval-scale 400
 ```
 
-The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, pass the taper explicitly and keep export on the same scale. The hidden layer defaults to 512, which suits datasets of a few million positions. The engine and trainer accept up to 1024, but benchmark 768 and 1024 in real matches at the target clock before moving up, since evaluation cost grows with hidden width. Output buckets stay at eight.
+The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, keep `--wdl 0.0` and pass `--eval-scale 400`, then export on that scale. The hidden layer defaults to 512 and the engine and trainer accept up to 1024. The 2026-12-21 tuning sweeps found 128 to 512 hidden units within about 1% on held-out deep HCE labels up to 400k positions, while 768 and 1024 were slightly worse, so widen only after benchmarking a much larger dataset. Output buckets stay at eight.
+
+A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to the dataset size divided by 16384 so one superbatch is roughly one pass over the data, then pick `--superbatches` so total positions stay around 10M to 30M for hidden 512 (about 50 to 100 epochs on 100k positions, 20 to 30 on 400k). More training than that overfits the label noise. Check each candidate on a held-out deep-labeled set with `validate.py` rather than trusting the training loss.
+
+The step schedule is available with `--lr-schedule step --lr-gamma 0.3 --lr-step N`, which starts at `--lr` and multiplies by gamma every N superbatches. The trainer prints the schedule and refuses one whose last drop cannot apply before `--superbatches`; lower `--lr-step` when that happens. On the tuning datasets cosine and step landed within noise of each other, so cosine stays the default. `shuffle` reorders the 32-byte records in memory with a fixed seed and rejects inputs over 4 GB, which should be split first. Shuffling mattered most early in training and after short runs on tall, narrow data.
 
 The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping keeps output weights inside `[-127, 127]`; the exporter warns when trained weights exceed that range because inference then uses the slower wide kernel. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
 
-A 2026-12-21 width benchmark trained v4 networks with 512, 768, and 1024 hidden units on 1,039,874 depth-4 self-play positions with identical settings. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, all with confidence intervals crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M. Keep the 1024 cap and prioritize training data and network quality before widening further.
+A 2026-12-21 width benchmark trained v4 networks with 512, 768, and 1024 hidden units on 1,039,874 depth-4 self-play positions with identical settings. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, all with confidence intervals crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M. Keep the 1024 cap, prioritize training data before widening further, and use the tuning results below when choosing data and run settings.
 
 Version 5 training is opt-in with `--format v5 --king-buckets 8` (or `16`). It switches Bullet to `ChessBucketsMirrored` with a uniform 32-entry bucket table, giving each perspective its own feature weights selected by that perspective's own king bucket. The default remains v4. Splitting features into 8 or 16 king buckets starves each bucket on small datasets of a few million positions, so train v5 only once the dataset is large enough. The trainer currently exposes uniform bucket layouts only; custom layouts can be supplied to the exporter with `--bucket-layout` when the matching checkpoint is produced.
+
+## Checking a network on held-out data
+
+`validate.py` runs a v4 or v5 network through the same integer inference as libtrioxide and compares it with white-relative `FEN | score | result` lines:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/validate.py \
+  --net build/nnue/v4_512.nnue \
+  --data build/nnue/val_deep.txt
+```
+
+It reads the eval scale from the network header unless `--eval-scale` overrides it, and `--wdl` with optional `--wdl-end` matches the trainer's target blend. The report includes the sigmoid MSE (`loss`), the same loss with scores and predictions clipped to 2000 cp (`loss_clip2000`), and centipawn error and correlation with mate scores excluded (`cp_mae_nonmate`, `cp_rmse_nonmate`, `corr_nonmate`). The clipped loss and nonmate centipawn metrics are the useful numbers across datasets because raw mate scores dominate the unclipped centipawn error and saturate the sigmoid loss. Keep one held-out dataset fixed across runs, label it much deeper than the training labels, and compare every candidate against the same file.
+
+## Tuning results
+
+Measurements from 2026-12-21 on an RTX 5070 Ti using HCE self-play data and a fixed 12,542-position validation set labeled with HCE at a 250,000 node budget. All networks are v4 512 hidden unless noted, trained with AdamW, cosine decay from 0.001 to 0.00001, batch 16384, `--wdl 0.0`, and `--eval-scale 400`, then validated on the same text file with `validate.py`.
+
+Data generation used HCE self-play with shallow play and a deeper label search, plus deduplication and shuffling. The approach follows practices from Reckless's [nnue-training](https://github.com/reckless-technology/nnue-training) repository: play at a smaller search budget than the labels (their campaign plays at 20,000 nodes and labels every fourth ply at 220,000 nodes), deduplicate and shuffle the pool, use eval scale 400, and leave layer width and king buckets alone until the data volume is far larger (they report that mirroring and eight output heads only paid past about 1.4B positions).
+
+Data volume at fixed recipe (play depth 4, label depth 6, 32 sampled positions per game, seeds 7001 and 8001):
+
+| Positions | Copies | Loss | cp MAE nonmate | cp RMSE nonmate | corr nonmate |
+| --- | --- | --- | --- | --- | --- |
+| 18,820 | 696 passes | 0.01352 | 211.4 | 308.0 | 0.8838 |
+| 99,547 | 50 passes | 0.00535 | 126.94 | 201.46 | 0.9497 |
+| 393,590 | 20 passes | 0.00394 | 106.14 | 177.69 | 0.9603 |
+| 1,145,248 | 15 passes | 0.00340 | 98.33 | 167.97 | 0.9645 |
+
+Depth-6 matches against HCE (`EvalFile=<empty>`) show the same trend in playing strength: the 99,547-position network (256 hidden) scored 22.0% (-219.9 Elo, 95% CI -301.3 to -138.4) over 100 games, the 393,590-position network scored 50.5% (+3.5, CI -64.2 to +71.1) over 100 games, and the 1,145,248-position network scored 63.7% (+98.1, CI +62.7 to +133.4) over 400 games. HCE itself won 200 of 200 depth-7 games against the embedded v1 network, which is why the new datasets were generated with `--eval handcrafted`.
+
+Label depth at fixed positions and seeds (loss, cp MAE, cp RMSE). The 18,820-position sets were trained for 1600 superbatch steps at one batch per superbatch; the 99,547-position sets for 50 epochs at six batches per superbatch.
+
+| Label budget | 18,820 loss / MAE / RMSE | 99,547 loss / MAE / RMSE |
+| --- | --- | --- |
+| depth 4 | 0.01336 / 212.64 / 311.19 | 0.00530 / 128.59 / 207.90 |
+| depth 6 | 0.01356 / 211.08 / 306.27 | 0.00535 / 126.94 / 201.46 |
+| depth 8 | 0.01378 / 210.67 / 302.42 | 0.00550 / 128.19 / 200.17 |
+| 60,000 nodes, depth 64 cap | 0.01347 / 209.25 / 302.46 | not measured |
+
+Depth 6 gives most of the centipawn gain over depth 4 at a fraction of depth 8's generation cost, so depth 6 is the recommended default budget. Depth 8 costs roughly four times as much to generate as depth 6 for around 1% lower RMSE at 100k positions.
+
+Width and king buckets. At 99,547 positions and 100 epochs, hidden sizes 128 to 512 all landed near 126 to 127 cp MAE and 198 to 201 cp RMSE, while 768 and 1024 were slightly worse and king-bucket networks were clearly starved:
+
+| Network | Loss | cp MAE nonmate | cp RMSE nonmate |
+| --- | --- | --- | --- |
+| v4 128 | 0.005236 | 125.18 | 198.78 |
+| v4 256 | 0.005325 | 126.09 | 197.91 |
+| v4 512 | 0.005351 | 126.94 | 201.46 |
+| v4 768 | 0.005531 | 127.80 | 200.57 |
+| v4 1024 | 0.005646 | 129.72 | 201.61 |
+| v5 8 king buckets | 0.007216 | 146.60 | 235.01 |
+| v5 16 king buckets | 0.009600 | 170.62 | 271.97 |
+
+At 1,145,248 positions the width stayed flat in cp MAE as well: 128, 256, 512, 768, and 1024 hidden units scored 98.7, 98.3, 98.3, 98.4, and 98.1 cp MAE with RMSE between 166.6 and 171.5. v5 with eight king buckets still trailed at 102.0 cp MAE and 172.4 cp RMSE. Keep v4 at 512 hidden and spend compute on data.
+
+Other settings, measured on the 99,547-position pool unless noted:
+
+- WDL blend: on 99,547 positions at 100 epochs, `--wdl 0.1` raised MAE to 133.85 and `--wdl 0.2` to 150.28 from 128.57 at 0.0. On 18,820 positions the 0.3 to 0.75 taper raised MAE to 308.34 from 211.09. Use 0.0 for self-play score labels.
+- Eval scale: 400 gave 98.1 cp MAE at 1,145,248 positions and 126.9 at 99,547 positions; 271.5856 gave 101.2 and 130.0; 600 gave 134.7 at 99,547 positions. Keep 400 for scored data.
+- Learning rate: 0.001 was best or tied on 100k to 1.2M pools; 0.002 was worse, and 0.0005 was slower to converge. Cosine and step schedules were within noise of each other at 100k and 1.2M.
+- Batch size: 16384 and 32768 matched at equal total positions.
+- Shuffle: shuffling improved early loss on the older sorted 1M pool (0.00398 against 0.00483 at 5 epochs, 0.00333 against 0.00368 at 20 epochs) and made little difference after convergence. Keep it as the standard step.
+- Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss.
 
 ## Exporting a network
 
