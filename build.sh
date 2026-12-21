@@ -127,7 +127,6 @@ rule link
 rule run
   command = \$in
   description = RUN \$in
-  pool = console
 
 EOF
 
