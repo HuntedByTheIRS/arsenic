@@ -115,21 +115,50 @@ const Parameters& parameters() noexcept {
   return kParameters;
 }
 
+struct ThreadEvaluator {
+  trioxide::nnue::IncrementalEvaluator evaluator;
+  std::uint64_t seen_generation = 0;
+};
+
+ThreadEvaluator& thread_evaluator() noexcept {
+  thread_local ThreadEvaluator state;
+  return state;
+}
+
+void ensure_bound(ThreadEvaluator& state) noexcept {
+  const std::uint64_t generation =
+      active_nnue_generation.load(std::memory_order_acquire);
+  if (active_nnue && state.seen_generation != generation) {
+    state.evaluator.bind(*active_nnue);
+    state.seen_generation = generation;
+  }
+}
+
 }  // namespace
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
   if (active_nnue) {
-    thread_local trioxide::nnue::IncrementalEvaluator evaluator;
-    thread_local std::uint64_t seen_generation = 0;
-    const std::uint64_t generation =
-        active_nnue_generation.load(std::memory_order_acquire);
-    if (seen_generation != generation) {
-      evaluator.bind(*active_nnue);
-      seen_generation = generation;
-    }
-    return evaluator.evaluate(*active_nnue, position);
+    ThreadEvaluator& state = thread_evaluator();
+    ensure_bound(state);
+    return state.evaluator.evaluate(*active_nnue, position);
   }
   return trioxide::evaluation::evaluate(position, parameters());
+}
+
+void push_node(const trioxide::position::Position& position) noexcept {
+  if (!active_nnue) {
+    return;
+  }
+  ThreadEvaluator& state = thread_evaluator();
+  ensure_bound(state);
+  state.evaluator.push_child(*active_nnue, position);
+}
+
+void pop_node() noexcept {
+  if (!active_nnue) {
+    return;
+  }
+  thread_evaluator().evaluator.pop();
 }
 
 Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {

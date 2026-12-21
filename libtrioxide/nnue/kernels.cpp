@@ -36,6 +36,11 @@ using RowFn = void (*)(std::int32_t*, const std::int16_t*, int) noexcept;
 using EvaluateFn = Score (*)(const Network&, const Accumulator&) noexcept;
 using EvaluateDualFn = Score (*)(const Network&, const Accumulator&,
                                  const Accumulator&, int) noexcept;
+using UpdateDualFn = void (*)(std::int32_t*, std::int32_t*,
+                              const std::int32_t*, const std::int32_t*,
+                              const std::int16_t* const*,
+                              const std::int16_t* const*, const std::int8_t*,
+                              int, int) noexcept;
 
 struct KernelSet {
   ResetFn reset = nullptr;
@@ -43,6 +48,7 @@ struct KernelSet {
   RowFn subtract = nullptr;
   EvaluateFn evaluate = nullptr;
   EvaluateDualFn evaluate_dual = nullptr;
+  UpdateDualFn update_dual = nullptr;
   const char* name = "scalar";
 };
 
@@ -73,6 +79,25 @@ void subtract_scalar(std::int32_t* values, const std::int16_t* weights,
                      int hidden) noexcept {
   for (int index = 0; index < hidden; ++index) {
     values[index] -= weights[index];
+  }
+}
+
+void update_dual_scalar(std::int32_t* dst_white, std::int32_t* dst_black,
+                        const std::int32_t* src_white,
+                        const std::int32_t* src_black,
+                        const std::int16_t* const* white_rows,
+                        const std::int16_t* const* black_rows,
+                        const std::int8_t* signs, int count,
+                        int hidden) noexcept {
+  for (int index = 0; index < hidden; ++index) {
+    std::int32_t white_value = src_white[index];
+    std::int32_t black_value = src_black[index];
+    for (int row = 0; row < count; ++row) {
+      white_value += signs[row] * white_rows[row][index];
+      black_value += signs[row] * black_rows[row][index];
+    }
+    dst_white[index] = white_value;
+    dst_black[index] = black_value;
   }
 }
 
@@ -188,6 +213,65 @@ __attribute__((target("sse4.1"))) void subtract_sse41(
   }
   for (; index < hidden; ++index) {
     values[index] -= weights[index];
+  }
+}
+
+__attribute__((target("sse4.1"))) void update_dual_sse41(
+    std::int32_t* dst_white, std::int32_t* dst_black,
+    const std::int32_t* src_white, const std::int32_t* src_black,
+    const std::int16_t* const* white_rows,
+    const std::int16_t* const* black_rows, const std::int8_t* signs,
+    int count, int hidden) noexcept {
+  __m128i sign_vectors[4];
+  for (int row = 0; row < count; ++row) {
+    sign_vectors[row] = _mm_set1_epi32(signs[row]);
+  }
+  int index = 0;
+  for (; index + 8 <= hidden; index += 8) {
+    __m128i white_low =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_white + index));
+    __m128i white_high =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_white + index + 4));
+    __m128i black_low =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_black + index));
+    __m128i black_high =
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_black + index + 4));
+    for (int row = 0; row < count; ++row) {
+      const __m128i white_packed = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(white_rows[row] + index));
+      const __m128i black_packed = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(black_rows[row] + index));
+      white_low = _mm_add_epi32(
+          white_low, _mm_sign_epi32(_mm_cvtepi16_epi32(white_packed),
+                                    sign_vectors[row]));
+      white_high = _mm_add_epi32(
+          white_high,
+          _mm_sign_epi32(_mm_cvtepi16_epi32(_mm_srli_si128(white_packed, 8)),
+                         sign_vectors[row]));
+      black_low = _mm_add_epi32(
+          black_low, _mm_sign_epi32(_mm_cvtepi16_epi32(black_packed),
+                                    sign_vectors[row]));
+      black_high = _mm_add_epi32(
+          black_high,
+          _mm_sign_epi32(_mm_cvtepi16_epi32(_mm_srli_si128(black_packed, 8)),
+                         sign_vectors[row]));
+    }
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_white + index), white_low);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_white + index + 4),
+                     white_high);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_black + index), black_low);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_black + index + 4),
+                     black_high);
+  }
+  for (; index < hidden; ++index) {
+    std::int32_t white_value = src_white[index];
+    std::int32_t black_value = src_black[index];
+    for (int row = 0; row < count; ++row) {
+      white_value += signs[row] * white_rows[row][index];
+      black_value += signs[row] * black_rows[row][index];
+    }
+    dst_white[index] = white_value;
+    dst_black[index] = black_value;
   }
 }
 
@@ -328,6 +412,84 @@ __attribute__((target("avx2"))) void subtract_avx2(
   }
 }
 
+template <int Count>
+__attribute__((target("avx2"))) void update_dual_avx2_count(
+    std::int32_t* dst_white, std::int32_t* dst_black,
+    const std::int32_t* src_white, const std::int32_t* src_black,
+    const std::int16_t* const* white_rows,
+    const std::int16_t* const* black_rows, const std::int8_t* signs,
+    int hidden) noexcept {
+  __m256i sign_vectors[Count];
+  for (int row = 0; row < Count; ++row) {
+    sign_vectors[row] = _mm256_set1_epi32(signs[row]);
+  }
+  int index = 0;
+  for (; index + 8 <= hidden; index += 8) {
+    __m256i white_values = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(src_white + index));
+    __m256i black_values = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(src_black + index));
+    for (int row = 0; row < Count; ++row) {
+      const __m128i white_packed = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(white_rows[row] + index));
+      const __m128i black_packed = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(black_rows[row] + index));
+      white_values = _mm256_add_epi32(
+          white_values,
+          _mm256_sign_epi32(_mm256_cvtepi16_epi32(white_packed),
+                            sign_vectors[row]));
+      black_values = _mm256_add_epi32(
+          black_values,
+          _mm256_sign_epi32(_mm256_cvtepi16_epi32(black_packed),
+                            sign_vectors[row]));
+    }
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_white + index),
+                        white_values);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_black + index),
+                        black_values);
+  }
+  for (; index < hidden; ++index) {
+    std::int32_t white_value = src_white[index];
+    std::int32_t black_value = src_black[index];
+    for (int row = 0; row < Count; ++row) {
+      white_value += signs[row] * white_rows[row][index];
+      black_value += signs[row] * black_rows[row][index];
+    }
+    dst_white[index] = white_value;
+    dst_black[index] = black_value;
+  }
+}
+
+__attribute__((target("avx2"))) void update_dual_avx2(
+    std::int32_t* dst_white, std::int32_t* dst_black,
+    const std::int32_t* src_white, const std::int32_t* src_black,
+    const std::int16_t* const* white_rows,
+    const std::int16_t* const* black_rows, const std::int8_t* signs,
+    int count, int hidden) noexcept {
+  switch (count) {
+    case 1:
+      update_dual_avx2_count<1>(dst_white, dst_black, src_white, src_black,
+                                white_rows, black_rows, signs, hidden);
+      return;
+    case 2:
+      update_dual_avx2_count<2>(dst_white, dst_black, src_white, src_black,
+                                white_rows, black_rows, signs, hidden);
+      return;
+    case 3:
+      update_dual_avx2_count<3>(dst_white, dst_black, src_white, src_black,
+                                white_rows, black_rows, signs, hidden);
+      return;
+    case 4:
+      update_dual_avx2_count<4>(dst_white, dst_black, src_white, src_black,
+                                white_rows, black_rows, signs, hidden);
+      return;
+    default:
+      update_dual_avx2_count<1>(dst_white, dst_black, src_white, src_black,
+                                white_rows, black_rows, signs, hidden);
+      return;
+  }
+}
+
 __attribute__((target("avx2"))) Score evaluate_avx2(
     const Network& network, const Accumulator& accumulator) noexcept {
   std::int64_t total = network.output_bias;
@@ -335,16 +497,24 @@ __attribute__((target("avx2"))) Score evaluate_avx2(
   const __m256i limit = _mm256_set1_epi32(kActivationLimit);
   __m256i sum = _mm256_setzero_si256();
   int index = 0;
-  for (; index + 8 <= network.hidden; index += 8) {
-    __m256i value = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
+  for (; index + 16 <= network.hidden; index += 16) {
+    __m256i low = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
         &accumulator.values[static_cast<std::size_t>(index)]));
-    value = _mm256_srai_epi32(value, kActivationShift);
-    value = _mm256_max_epi32(value, zero);
-    value = _mm256_min_epi32(value, limit);
-    const __m128i packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(
-        network.output_weights.data() + index));
-    const __m256i weights = _mm256_cvtepi16_epi32(packed);
-    sum = _mm256_add_epi32(sum, _mm256_mullo_epi32(value, weights));
+    __m256i high = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
+        &accumulator.values[static_cast<std::size_t>(index + 8)]));
+    low = _mm256_srai_epi32(low, kActivationShift);
+    high = _mm256_srai_epi32(high, kActivationShift);
+    low = _mm256_max_epi32(low, zero);
+    high = _mm256_max_epi32(high, zero);
+    low = _mm256_min_epi32(low, limit);
+    high = _mm256_min_epi32(high, limit);
+    // Pack to signed 16-bit and restore sequential order after the per-lane
+    // AVX2 pack, then multiply-add adjacent pairs against the int16 weights.
+    __m256i activations = _mm256_packs_epi32(low, high);
+    activations = _mm256_permute4x64_epi64(activations, 0xD8);
+    const __m256i weights = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(network.output_weights.data() + index));
+    sum = _mm256_add_epi32(sum, _mm256_madd_epi16(activations, weights));
   }
   alignas(32) std::int32_t lanes[8];
   _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
@@ -455,6 +625,46 @@ void subtract_neon(std::int32_t* values, const std::int16_t* weights,
   }
 }
 
+void update_dual_neon(std::int32_t* dst_white, std::int32_t* dst_black,
+                      const std::int32_t* src_white,
+                      const std::int32_t* src_black,
+                      const std::int16_t* const* white_rows,
+                      const std::int16_t* const* black_rows,
+                      const std::int8_t* signs, int count,
+                      int hidden) noexcept {
+  int32x4_t sign_vectors[4];
+  for (int row = 0; row < count; ++row) {
+    sign_vectors[row] = vdupq_n_s32(signs[row]);
+  }
+  int index = 0;
+  for (; index + 4 <= hidden; index += 4) {
+    int32x4_t white_values = vld1q_s32(src_white + index);
+    int32x4_t black_values = vld1q_s32(src_black + index);
+    for (int row = 0; row < count; ++row) {
+      const int32x4_t white_wide =
+          vmovl_s16(vld1_s16(white_rows[row] + index));
+      const int32x4_t black_wide =
+          vmovl_s16(vld1_s16(black_rows[row] + index));
+      white_values = vaddq_s32(
+          white_values, vmulq_s32(white_wide, sign_vectors[row]));
+      black_values = vaddq_s32(
+          black_values, vmulq_s32(black_wide, sign_vectors[row]));
+    }
+    vst1q_s32(dst_white + index, white_values);
+    vst1q_s32(dst_black + index, black_values);
+  }
+  for (; index < hidden; ++index) {
+    std::int32_t white_value = src_white[index];
+    std::int32_t black_value = src_black[index];
+    for (int row = 0; row < count; ++row) {
+      white_value += signs[row] * white_rows[row][index];
+      black_value += signs[row] * black_rows[row][index];
+    }
+    dst_white[index] = white_value;
+    dst_black[index] = black_value;
+  }
+}
+
 Score evaluate_neon(const Network& network,
                     const Accumulator& accumulator) noexcept {
   std::int64_t total = network.output_bias;
@@ -491,19 +701,19 @@ Score evaluate_neon(const Network& network,
 const KernelSet& kernels_for(simd::Isa isa) noexcept {
   static const KernelSet kScalar{reset_scalar, add_scalar, subtract_scalar,
                                  evaluate_scalar, evaluate_dual_scalar,
-                                 "scalar"};
+                                 update_dual_scalar, "scalar"};
   switch (isa) {
 #if TRIOXIDE_HAS_X86_SIMD
     case simd::Isa::Sse41: {
       static const KernelSet kSse41{reset_sse41, add_sse41, subtract_sse41,
                                     evaluate_sse41, evaluate_dual_sse41,
-                                    "sse41"};
+                                    update_dual_sse41, "sse41"};
       return kSse41;
     }
     case simd::Isa::Avx2: {
       static const KernelSet kAvx2{reset_avx2, add_avx2, subtract_avx2,
                                    evaluate_avx2, evaluate_dual_avx2,
-                                   "avx2"};
+                                   update_dual_avx2, "avx2"};
       return kAvx2;
     }
 #else
@@ -514,7 +724,7 @@ const KernelSet& kernels_for(simd::Isa isa) noexcept {
     case simd::Isa::Neon: {
       static const KernelSet kNeon{reset_neon, add_neon, subtract_neon,
                                    evaluate_neon, evaluate_dual_scalar,
-                                   "neon"};
+                                   update_dual_neon, "neon"};
       return kNeon;
     }
 #else
@@ -531,19 +741,72 @@ const KernelSet& active_kernels() noexcept {
   return *kernels;
 }
 
-const std::int16_t* weights_for(const Network& network, Piece piece,
+const std::int16_t* feature_row(const Network& network, Piece piece,
                                 Square square, Color perspective) noexcept {
-  if (network.hidden <= 0) {
+  const int piece_value = static_cast<int>(piece);
+  const int square_value = static_cast<int>(square);
+  if (network.hidden <= 0 || piece_value < 1 || piece_value > 12 ||
+      square_value < 0 || square_value >= 64) {
     return nullptr;
   }
-  const int feature = feature_index(piece, square, perspective,
-                                    network.format_version >= 2);
-  if (feature < 0) {
-    return nullptr;
+  int piece_index = piece_value - 1;
+  if (network.format_version >= 2 && perspective == Color::Black) {
+    piece_index = piece_index < 6 ? piece_index + 6 : piece_index - 6;
   }
+  const int relative_square =
+      perspective == Color::White ? square_value : (square_value ^ 56);
   return network.feature_weights.data() +
-         static_cast<std::size_t>(feature) *
+         static_cast<std::size_t>(piece_index * 64 + relative_square) *
              static_cast<std::size_t>(network.hidden);
+}
+
+void apply_feature_changes(std::int32_t* dst_white, std::int32_t* dst_black,
+                           const std::int32_t* src_white,
+                           const std::int32_t* src_black,
+                           const Network& network,
+                           const FeatureChange* changes, int count) noexcept {
+  if (network.hidden <= 0) {
+    return;
+  }
+  if (changes == nullptr || count <= 0) {
+    if (dst_white != src_white) {
+      std::copy_n(src_white, network.hidden, dst_white);
+    }
+    if (dst_black != src_black) {
+      std::copy_n(src_black, network.hidden, dst_black);
+    }
+    return;
+  }
+  const KernelSet& kernels = active_kernels();
+  const std::int16_t* white_rows[4];
+  const std::int16_t* black_rows[4];
+  std::int8_t signs[4];
+  int index = 0;
+  while (index < count) {
+    int chunk = 0;
+    while (chunk < 4 && index < count) {
+      const FeatureChange change = changes[index++];
+      if (change.piece == Piece::None) {
+        continue;
+      }
+      const std::int16_t* white_row =
+          feature_row(network, change.piece, change.square, Color::White);
+      const std::int16_t* black_row =
+          feature_row(network, change.piece, change.square, Color::Black);
+      if (white_row == nullptr || black_row == nullptr) {
+        continue;
+      }
+      white_rows[chunk] = white_row;
+      black_rows[chunk] = black_row;
+      signs[chunk] = change.add ? 1 : -1;
+      ++chunk;
+    }
+    if (chunk > 0) {
+      kernels.update_dual(dst_white, dst_black, src_white, src_black,
+                          white_rows, black_rows, signs, chunk,
+                          network.hidden);
+    }
+  }
 }
 
 }  // namespace
@@ -557,7 +820,7 @@ void reset_accumulator(Accumulator& accumulator,
 void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
                Square square, Color perspective) noexcept {
   if (const std::int16_t* weights =
-          weights_for(network, piece, square, perspective)) {
+          feature_row(network, piece, square, perspective)) {
     active_kernels().add(accumulator.values.data(), weights, network.hidden);
   }
 }
@@ -565,10 +828,27 @@ void add_piece(Accumulator& accumulator, const Network& network, Piece piece,
 void remove_piece(Accumulator& accumulator, const Network& network, Piece piece,
                   Square square, Color perspective) noexcept {
   if (const std::int16_t* weights =
-          weights_for(network, piece, square, perspective)) {
+          feature_row(network, piece, square, perspective)) {
     active_kernels().subtract(accumulator.values.data(), weights,
                               network.hidden);
   }
+}
+
+void update_accumulators(Accumulator& white, Accumulator& black,
+                         const Network& network, const FeatureChange* changes,
+                         int count) noexcept {
+  apply_feature_changes(white.values.data(), black.values.data(),
+                        white.values.data(), black.values.data(), network,
+                        changes, count);
+}
+
+void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
+                         const Accumulator& src_white,
+                         const Accumulator& src_black, const Network& network,
+                         const FeatureChange* changes, int count) noexcept {
+  apply_feature_changes(dst_white.values.data(), dst_black.values.data(),
+                        src_white.values.data(), src_black.values.data(),
+                        network, changes, count);
 }
 
 Score evaluate(const Network& network, const Accumulator& accumulator) noexcept {

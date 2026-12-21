@@ -33,6 +33,9 @@ int main() {
                              .move_overhead_ms = 30,
                              .increment_moves = 25}};
   info.skeleton_eval = arsenic::eval::evaluate_skeleton;
+  info.evaluator.evaluate = arsenic::eval::evaluate;
+  info.evaluator.push = arsenic::eval::push_node;
+  info.evaluator.pop = arsenic::eval::pop_node;
   info.string_options = kStringOptions;
   info.on_string_option = on_string_option;
   trioxide::uci::run(info, std::cin, std::cout, arsenic::eval::evaluate);

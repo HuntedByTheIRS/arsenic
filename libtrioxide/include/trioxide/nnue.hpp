@@ -101,6 +101,15 @@ struct Accumulator {
   std::array<std::int32_t, kMaxHidden> values{};
 };
 
+// One piece addition or removal applied to both perspective accumulators.
+// Plain aggregate so callers can build change arrays without initializing
+// unused entries.
+struct FeatureChange {
+  types::Piece piece;
+  types::Square square;
+  bool add;
+};
+
 // Keeps both side-to-move perspective accumulators warm across evaluations.
 // Callers bind the network once, then evaluate positions in any order; moved,
 // captured, castled, en-passant and promoted pieces are updated incrementally
@@ -114,12 +123,32 @@ class IncrementalEvaluator {
   types::Score evaluate(const Network& network,
                         const position::Position& position) noexcept;
 
+  // Search-aligned path API. push_root builds a fresh accumulator state for
+  // the root; push_child derives the next ply's state from the top of the stack
+  // and the child position; pop discards it. While the stack is active,
+  // evaluate() reads the top state directly and the position is used only for
+  // the side to move and output bucket.
+  void push_root(const Network& network,
+                 const position::Position& position) noexcept;
+  void push_child(const Network& network,
+                  const position::Position& position) noexcept;
+  void pop() noexcept;
+  bool stack_active() const noexcept { return depth_ > 0; }
+
  private:
+  struct NodeState {
+    Accumulator white{};
+    Accumulator black{};
+    std::array<std::uint64_t, 8> board{};
+  };
+
   const Network* network_ = nullptr;
   bool initialized_ = false;
-  std::array<types::Piece, 64> board_{};
+  std::array<std::uint64_t, 8> board_{};
   Accumulator white_{};
   Accumulator black_{};
+  std::vector<NodeState> stack_;
+  std::size_t depth_ = 0;
 };
 
 // Returns -1 for Piece::None or an invalid square. color_relative selects the
@@ -135,6 +164,22 @@ void add_piece(Accumulator& accumulator, const Network& network,
 void remove_piece(Accumulator& accumulator, const Network& network,
                   types::Piece piece, types::Square square,
                   types::Color perspective) noexcept;
+
+// Applies a batch of piece changes to both perspective accumulators in one
+// pass over the hidden layer. Order of changes does not matter; entries with
+// Piece::None are ignored. Callers batch per-move updates so each accumulator
+// is loaded and stored once instead of once per changed feature.
+void update_accumulators(Accumulator& white, Accumulator& black,
+                         const Network& network,
+                         const FeatureChange* changes, int count) noexcept;
+
+// Writes dst_white/dst_black as src_white/src_black plus the batched feature
+// changes. Source and destination may alias. This is the path search uses to
+// keep one accumulator state per ply without copying unchanged hidden values.
+void update_accumulators(Accumulator& dst_white, Accumulator& dst_black,
+                         const Accumulator& src_white,
+                         const Accumulator& src_black, const Network& network,
+                         const FeatureChange* changes, int count) noexcept;
 
 // Score in centipawns from the perspective used to build the accumulator.
 types::Score evaluate(const Network& network,

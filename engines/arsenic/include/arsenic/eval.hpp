@@ -13,6 +13,12 @@ trioxide::types::Score evaluate(
 trioxide::types::Score evaluate_skeleton(
     const trioxide::position::Position& position) noexcept;
 
+// Search-aligned accumulator path hooks. push_node builds the root state when
+// the stack is empty and otherwise derives the child ply from the current top;
+// pop_node discards that child state. They are no-ops without an NNUE network.
+void push_node(const trioxide::position::Position& position) noexcept;
+void pop_node() noexcept;
+
 // Loads a quantized network for evaluate. An empty path or "<empty>" clears
 // the active network. Call only while no search is running.
 bool load_nnue(std::string_view path);

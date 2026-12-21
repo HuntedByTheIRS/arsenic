@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "trioxide/fen.hpp"
+#include "trioxide/move.hpp"
+#include "trioxide/movegen.hpp"
 #include "trioxide/nnue.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/types.hpp"
@@ -322,6 +324,61 @@ int main() {
             "dual output bucket changes the score");
       check(dual_incremental.evaluate(dual, *endgame) == expected_end,
             "dual incremental evaluator diffs between positions");
+    }
+  }
+
+  // Search-aligned path stack matches full evaluation for every legal move.
+  {
+    Network stack_network = make_network(5);
+    for (std::size_t index = 0;
+         index < stack_network.feature_weights.size(); ++index) {
+      stack_network.feature_weights[index] =
+          static_cast<std::int16_t>((static_cast<int>(index) * 61) % 4001 -
+                                    2000);
+    }
+    stack_network.feature_bias = {23, -41, 17, -59, 31};
+    stack_network.output_weights = {1024, -768, 512, -256, 128};
+    stack_network.output_bias = 4096;
+    stack_network.format_version = static_cast<int>(kFormatVersionV2);
+    const auto startpos = fen::parse_fen(
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+    check(startpos.has_value(), "stack test FEN parses");
+    if (startpos.has_value()) {
+      IncrementalEvaluator path;
+      path.bind(stack_network);
+      path.push_root(stack_network, *startpos);
+      check(path.stack_active(), "stack is active after root push");
+      check(path.evaluate(stack_network, *startpos) ==
+                evaluate(stack_network, *startpos),
+            "stack root evaluation matches full evaluation");
+      const auto moves = movegen::generate_legal(*startpos);
+      int compared = 0;
+      for (const move::Move& move : moves) {
+        position::Position child = *startpos;
+        child.apply_move(move);
+        path.push_child(stack_network, child);
+        check(path.evaluate(stack_network, child) ==
+                  evaluate(stack_network, child),
+              "stack child evaluation matches full evaluation");
+        const auto replies = movegen::generate_legal(child);
+        if (!replies.empty()) {
+          position::Position grandchild = child;
+          grandchild.apply_move(replies.front());
+          path.push_child(stack_network, grandchild);
+          check(path.evaluate(stack_network, grandchild) ==
+                    evaluate(stack_network, grandchild),
+                "stack grandchild evaluation matches full evaluation");
+          path.pop();
+        }
+        path.pop();
+        check(path.evaluate(stack_network, *startpos) ==
+                  evaluate(stack_network, *startpos),
+              "stack pop restores parent evaluation");
+        ++compared;
+      }
+      check(compared > 0, "stack test compared legal moves");
+      path.pop();
+      check(!path.stack_active(), "stack is empty after root pop");
     }
   }
 

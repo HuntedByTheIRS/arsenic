@@ -57,6 +57,29 @@ struct ScoredMove {
   int score = 0;
 };
 
+// Pushes the child accumulator state after a move is applied and pops it when
+// the scope ends, including early returns from the search recursion.
+class EvalNodeGuard {
+ public:
+  EvalNodeGuard(const Evaluator& evaluator,
+                const position::Position& child) noexcept
+      : pop_(evaluator.pop) {
+    if (evaluator.push != nullptr) {
+      evaluator.push(child);
+    }
+  }
+  ~EvalNodeGuard() {
+    if (pop_ != nullptr) {
+      pop_();
+    }
+  }
+  EvalNodeGuard(const EvalNodeGuard&) = delete;
+  EvalNodeGuard& operator=(const EvalNodeGuard&) = delete;
+
+ private:
+  void (*pop_)(void);
+};
+
 int piece_value(PieceType type) noexcept {
   switch (type) {
     case PieceType::Pawn:
@@ -381,7 +404,7 @@ int soft_time_factor_permille(int stable_iterations, bool have_previous,
 
 class Searcher {
  public:
-  Searcher(EvalFunction eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
+  Searcher(Evaluator eval, std::uint64_t max_nodes, std::uint64_t max_time_ms,
            const std::atomic<bool>* stop_flag,
            const std::atomic<bool>* ponderhit_flag,
            const std::vector<move::Move>& search_moves,
@@ -557,6 +580,7 @@ class Searcher {
       const PieceType moving_piece =
           types::type_of(position.piece_on(move.from()));
       next.apply_move(move);
+      EvalNodeGuard eval_guard(eval_, next);
       move_stack_[0] = move;
       piece_stack_[0] = moving_piece;
       Depth child_depth = depth - 1;
@@ -1178,16 +1202,19 @@ class Searcher {
   }
 
   Score eval_cached(const position::Position& position) noexcept {
+    if (eval_.evaluate == nullptr) {
+      return 0;
+    }
     const types::Key key = position.key();
     if (key == 0) {
-      return eval_(position);
+      return eval_.evaluate(position);
     }
     const std::size_t slot = static_cast<std::size_t>(key) &
                              (kEvalCacheSize - 1);
     if (eval_cache_keys_[slot] == key) {
       return eval_cache_scores_[slot];
     }
-    const Score score = eval_(position);
+    const Score score = eval_.evaluate(position);
     eval_cache_keys_[slot] = key;
     eval_cache_scores_[slot] = score;
     return score;
@@ -1281,6 +1308,7 @@ class Searcher {
       }
       position::Position next = position;
       next.apply_move(move);
+      EvalNodeGuard eval_guard(eval_, next);
       const Score score = -quiescence(next, -beta, -alpha, ply + 1);
       if (stopped_) {
         return 0;
@@ -1505,6 +1533,7 @@ class Searcher {
         const PieceType probcut_piece =
             types::type_of(position.piece_on(move.from()));
         next.apply_move(move);
+        EvalNodeGuard eval_guard(eval_, next);
         move_stack_[static_cast<std::size_t>(ply)] = move;
         piece_stack_[static_cast<std::size_t>(ply)] = probcut_piece;
         Score score =
@@ -1568,6 +1597,7 @@ class Searcher {
           const PieceType singular_piece =
               types::type_of(position.piece_on(candidate.from()));
           next.apply_move(candidate);
+          EvalNodeGuard eval_guard(eval_, next);
           move_stack_[static_cast<std::size_t>(ply)] = candidate;
           piece_stack_[static_cast<std::size_t>(ply)] = singular_piece;
           const Score value =
@@ -1683,6 +1713,7 @@ class Searcher {
       const Depth child_depth = base_child_depth - reduction;
       move_stack_[static_cast<std::size_t>(ply)] = move;
       piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
+      EvalNodeGuard eval_guard(eval_, next);
       Score score = 0;
       if (move_index == 0) {
         score = -negamax(next, base_child_depth, -beta, -alpha, ply + 1, true);
@@ -1741,7 +1772,7 @@ class Searcher {
     return best_score;
   }
 
-  EvalFunction eval_;
+  Evaluator eval_;
   std::uint64_t max_nodes_ = 0;
   std::uint64_t max_time_ms_ = 0;
   const std::atomic<bool>* stop_flag_ = nullptr;
@@ -1801,7 +1832,7 @@ class Searcher {
 };
 
 Result run_deepening(const position::Position& position, const Limits& limits,
-                     EvalFunction eval, const std::atomic<bool>* shared_stop,
+                     Evaluator eval, const std::atomic<bool>* shared_stop,
                      int variant, move::Move fallback_best,
                      const InfoCallback& info, bool report_info,
                      std::atomic<std::uint64_t>* shared_nodes = nullptr) {
@@ -1811,6 +1842,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
                     variant, shared_nodes, limits.root_bonus_moves,
                     limits.root_ordering_bonus, limits.root_extended_moves,
                     limits.tuning, limits.skeleton_eval);
+  EvalNodeGuard root_guard(eval, position);
   Result result;
   result.best_move = fallback_best;
   Score prev_score = 0;
@@ -1932,8 +1964,9 @@ void clear_tables() noexcept { tt::clear(); }
 
 std::uint64_t hashfull_permille() noexcept { return tt::hashfull_permille(); }
 
-Result search(const position::Position& position, const Limits& limits,
-              EvalFunction eval, const InfoCallback& info) {
+static Result search_impl(const position::Position& position,
+                          const Limits& limits, Evaluator eval,
+                          const InfoCallback& info) {
   std::vector<move::Move> legal;
   legal.reserve(kMoveBufferCapacity);
   movegen::generate_legal(position, legal);
@@ -2013,6 +2046,19 @@ Result search(const position::Position& position, const Limits& limits,
     result.nps = total_nodes * 1000 / (total_ms > 0 ? total_ms : 1);
   }
   return result;
+}
+
+Result search(const position::Position& position, const Limits& limits,
+              EvalFunction eval, const InfoCallback& info) {
+  return search_impl(position, limits, Evaluator{eval, nullptr, nullptr}, info);
+}
+
+Result search(const position::Position& position, const Limits& limits,
+              Evaluator evaluator, const InfoCallback& info) {
+  if (evaluator.evaluate == nullptr) {
+    evaluator.evaluate = evaluation::evaluate;
+  }
+  return search_impl(position, limits, evaluator, info);
 }
 
 }  // namespace trioxide::search

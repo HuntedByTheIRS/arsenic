@@ -374,7 +374,7 @@ void run_perft(const position::Position& position, int depth,
   emit("nodes " + std::to_string(total));
 }
 
-void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval,
+void run_bench(int depth, const EmitFunction& emit, search::Evaluator eval,
                int threads) {
   search::clear_tables();
   const auto start = std::chrono::steady_clock::now();
@@ -417,7 +417,7 @@ void run_bench(int depth, const EmitFunction& emit, search::EvalFunction eval,
 
 void run_search(const position::Position& position,
                 const std::vector<std::string_view>& fields,
-                const EmitFunction& emit, search::EvalFunction eval,
+                const EmitFunction& emit, search::Evaluator eval,
                 time::Values time_values,
                 const std::vector<types::Key>& history,
                 const std::atomic<bool>& stop_requested,
@@ -646,6 +646,10 @@ std::optional<move::Move> parse_uci_move(const position::Position& position,
 
 void run(const EngineInfo& info, std::istream& input, std::ostream& output,
          search::EvalFunction eval) {
+  search::Evaluator evaluator = info.evaluator;
+  if (evaluator.evaluate == nullptr) {
+    evaluator.evaluate = eval;
+  }
   position::Position position = start_position();
   std::vector<types::Key> position_history;
   std::mutex output_mutex;
@@ -808,7 +812,7 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
           depth = kMaxBenchDepth;
         }
       }
-      run_bench(static_cast<int>(depth), emit, eval, options.threads);
+      run_bench(static_cast<int>(depth), emit, evaluator, options.threads);
     } else if (command == "go") {
       settle_search();
       if (fields.size() >= 2 && fields[1] == "perft") {
@@ -927,13 +931,13 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
         time_values.move_overhead_ms = default_overhead;
       }
       worker = std::thread([&emit, &stop_requested, &ponderhit_requested,
-                            search_position, search_history, go_line, eval,
+                            search_position, search_history, go_line, evaluator,
                             time_values, search_threads = options.threads,
                             show_wdl = options.show_wdl,
                             search_hook = info.on_search_limits,
                             skeleton_eval = info.skeleton_eval]() {
         const auto go_fields = util::split_fields(go_line);
-        run_search(search_position, go_fields, emit, eval, time_values,
+        run_search(search_position, go_fields, emit, evaluator, time_values,
                    search_history, stop_requested, ponderhit_requested,
                    search_threads, show_wdl, search_hook, skeleton_eval);
       });

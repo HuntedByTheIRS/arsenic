@@ -15,6 +15,16 @@ namespace trioxide::search {
 
 using EvalFunction = types::Score (*)(const position::Position&);
 
+// Static evaluator plus optional incremental hooks. When push is set, search
+// calls push(position) after every move is applied and pop() when returning to
+// the parent, so an engine can keep one accumulator state per ply. Existing
+// function-pointer callers leave the hooks null and use the wrapper overload.
+struct Evaluator {
+  EvalFunction evaluate = nullptr;
+  void (*push)(const position::Position&) = nullptr;
+  void (*pop)() = nullptr;
+};
+
 inline constexpr types::Score kMateScore = 30000;
 
 struct Tuning {
@@ -125,5 +135,8 @@ types::Score evaluate_exchange(const position::Position& position,
 Result search(const position::Position& position, const Limits& limits = {},
               EvalFunction eval = evaluation::evaluate,
               const InfoCallback& info = {});
+
+Result search(const position::Position& position, const Limits& limits,
+              Evaluator evaluator, const InfoCallback& info = {});
 
 }  // namespace trioxide::search

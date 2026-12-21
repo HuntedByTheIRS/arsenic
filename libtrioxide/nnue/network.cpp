@@ -1,6 +1,7 @@
 #include "trioxide/nnue.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -89,6 +90,47 @@ int feature_index(Piece piece, Square square, Color perspective,
   return piece_index * 64 + relative_square;
 }
 
+namespace {
+
+std::array<std::uint64_t, 8> board_words_of(
+    const position::Position& position) noexcept {
+  std::array<std::uint64_t, 8> words{};
+  std::memcpy(words.data(), position.board().data(), sizeof(words));
+  return words;
+}
+
+int diff_board_words(const std::array<std::uint64_t, 8>& old_words,
+                     const std::array<std::uint64_t, 8>& new_words,
+                     FeatureChange* changes) noexcept {
+  int count = 0;
+  for (int word = 0; word < 8; ++word) {
+    std::uint64_t diff = new_words[static_cast<std::size_t>(word)] ^
+                         old_words[static_cast<std::size_t>(word)];
+    while (diff != 0) {
+      const int offset = std::countr_zero(diff);
+      const int byte = offset >> 3;
+      const int shift = byte * 8;
+      const auto old_piece = static_cast<Piece>(
+          (old_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
+      const auto new_piece = static_cast<Piece>(
+          (new_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
+      const int square = word * 8 + byte;
+      if (old_piece != Piece::None) {
+        changes[count++] = FeatureChange{old_piece,
+                                        static_cast<Square>(square), false};
+      }
+      if (new_piece != Piece::None) {
+        changes[count++] = FeatureChange{new_piece,
+                                        static_cast<Square>(square), true};
+      }
+      diff &= ~(std::uint64_t{0xFF} << shift);
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
 int output_bucket_for(const Network& network,
                       const position::Position& position) noexcept {
   const int buckets =
@@ -140,49 +182,114 @@ Score evaluate(const Network& network,
 void IncrementalEvaluator::bind(const Network& network) noexcept {
   network_ = &network;
   initialized_ = false;
+  depth_ = 0;
 }
 
 void IncrementalEvaluator::reset() noexcept {
   network_ = nullptr;
   initialized_ = false;
+  depth_ = 0;
+}
+
+void IncrementalEvaluator::push_root(
+    const Network& network, const position::Position& position) noexcept {
+  network_ = &network;
+  depth_ = 0;
+  if (!network.is_loaded()) {
+    return;
+  }
+  if (stack_.empty()) {
+    stack_.resize(1);
+  }
+  NodeState& root = stack_.front();
+  reset_accumulator(root.white, network);
+  reset_accumulator(root.black, network);
+  root.board = board_words_of(position);
+  FeatureChange changes[64];
+  int count = 0;
+  const auto& current_board = position.board();
+  for (int index = 0; index < 64; ++index) {
+    const Piece piece = current_board[static_cast<std::size_t>(index)];
+    if (piece != Piece::None) {
+      changes[count++] = FeatureChange{piece, static_cast<Square>(index), true};
+    }
+  }
+  update_accumulators(root.white, root.black, network, changes, count);
+  depth_ = 1;
+}
+
+void IncrementalEvaluator::push_child(
+    const Network& network, const position::Position& position) noexcept {
+  if (depth_ == 0) {
+    push_root(network, position);
+    return;
+  }
+  if (!network.is_loaded() || network_ != &network) {
+    return;
+  }
+  if (stack_.size() <= depth_) {
+    stack_.resize(depth_ + 1);
+  }
+  const NodeState& parent = stack_[depth_ - 1];
+  NodeState& child = stack_[depth_];
+  const std::array<std::uint64_t, 8> words = board_words_of(position);
+  FeatureChange changes[128];
+  const int count = diff_board_words(parent.board, words, changes);
+  update_accumulators(child.white, child.black, parent.white, parent.black,
+                      network, changes, count);
+  child.board = words;
+  ++depth_;
+}
+
+void IncrementalEvaluator::pop() noexcept {
+  if (depth_ > 0) {
+    --depth_;
+  }
 }
 
 Score IncrementalEvaluator::evaluate(
     const Network& network, const position::Position& position) noexcept {
-  if (!network.is_loaded()) {
-    return 0;
+  if (depth_ > 0 && network_ == &network) {
+    if (!network.is_loaded()) {
+      return 0;
+    }
+    const NodeState& node = stack_[depth_ - 1];
+    const bool white_to_move = position.side_to_move() == Color::White;
+    const Accumulator& active = white_to_move ? node.white : node.black;
+    if (network.format_version == static_cast<int>(kFormatVersionV4)) {
+      const Accumulator& other = white_to_move ? node.black : node.white;
+      return evaluate_dual(network, active, other,
+                           output_bucket_for(network, position));
+    }
+    return trioxide::nnue::evaluate(network, active);
   }
+  const auto& current_board = position.board();
+  const std::array<std::uint64_t, 8> words = board_words_of(position);
   if (!initialized_ || network_ != &network) {
+    if (!network.is_loaded()) {
+      return 0;
+    }
     network_ = &network;
     reset_accumulator(white_, network);
     reset_accumulator(black_, network);
+    FeatureChange changes[64];
+    int count = 0;
     for (int index = 0; index < 64; ++index) {
-      const Square square = static_cast<Square>(index);
-      const Piece piece = position.piece_on(square);
-      board_[static_cast<std::size_t>(index)] = piece;
+      const Piece piece = current_board[static_cast<std::size_t>(index)];
       if (piece != Piece::None) {
-        add_piece(white_, network, piece, square, Color::White);
-        add_piece(black_, network, piece, square, Color::Black);
+        changes[count++] = FeatureChange{piece, static_cast<Square>(index),
+                                         true};
       }
     }
+    board_ = words;
+    update_accumulators(white_, black_, network, changes, count);
     initialized_ = true;
-  } else {
-    for (int index = 0; index < 64; ++index) {
-      const Square square = static_cast<Square>(index);
-      const Piece now = position.piece_on(square);
-      const Piece old = board_[static_cast<std::size_t>(index)];
-      if (now == old) {
-        continue;
-      }
-      if (old != Piece::None) {
-        remove_piece(white_, network, old, square, Color::White);
-        remove_piece(black_, network, old, square, Color::Black);
-      }
-      if (now != Piece::None) {
-        add_piece(white_, network, now, square, Color::White);
-        add_piece(black_, network, now, square, Color::Black);
-      }
-      board_[static_cast<std::size_t>(index)] = now;
+  } else if (words != board_) {
+    FeatureChange changes[128];
+    const int count = diff_board_words(board_, words, changes);
+    board_ = words;
+    if (count > 0) {
+      update_accumulators(white_, black_, network, changes, count);
     }
   }
   const Accumulator& active =

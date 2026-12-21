@@ -14,7 +14,6 @@
 #include "trioxide/time.hpp"
 
 namespace trioxide::uci {
-
 struct SpinOption {
   std::string_view name;
   int default_value = 0;
@@ -42,6 +41,7 @@ struct EngineInfo {
   SpinOptionHandler on_spin_option{};
   SearchHook on_search_limits{};
   search::EvalFunction skeleton_eval = nullptr;
+  search::Evaluator evaluator{};
   std::span<const StringOption> string_options{};
   StringOptionHandler on_string_option{};
 };

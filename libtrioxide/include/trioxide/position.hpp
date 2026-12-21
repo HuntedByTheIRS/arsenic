@@ -43,6 +43,8 @@ class Position {
     return index < 64 ? board_[index] : types::Piece::None;
   }
 
+  const std::array<types::Piece, 64>& board() const noexcept { return board_; }
+
   bool is_empty(types::Square square) const noexcept {
     return piece_on(square) == types::Piece::None;
   }
