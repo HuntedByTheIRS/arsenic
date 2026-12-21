@@ -183,3 +183,27 @@ CREATE TABLE IF NOT EXISTS telemetry_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_created ON telemetry_runs(created_at);
+
+CREATE TABLE IF NOT EXISTS bisects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  good_sha TEXT NOT NULL,
+  bad_sha TEXT NOT NULL,
+  low_sha TEXT NOT NULL,
+  high_sha TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  config_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  current_test_id INTEGER,
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  first_bad_sha TEXT NOT NULL DEFAULT '',
+  finish_reason TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  last_activity REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bisects_status ON bisects(status);
+CREATE INDEX IF NOT EXISTS idx_bisects_test ON bisects(current_test_id);

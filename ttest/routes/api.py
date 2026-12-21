@@ -225,6 +225,47 @@ def admin_compare_telemetry() -> Any:
     return jsonify(comparison)
 
 
+@api_bp.post("/bisects")
+def admin_create_bisect() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        result = svc.create_bisect(payload, actor="admin-api", ip=client_ip())
+    except (ValidationError, ServiceError) as error:
+        message = getattr(error, "message", str(error))
+        status = getattr(error, "status", 400)
+        return jsonify({"error": message}), status
+    return jsonify({"bisect": result}), 201
+
+
+@api_bp.get("/bisects")
+def admin_list_bisects() -> Any:
+    svc = service()
+    return jsonify({"bisects": svc.list_bisects(100)})
+
+
+@api_bp.get("/bisects/<int:bisect_id>")
+def admin_get_bisect(bisect_id: int) -> Any:
+    bisect = service().get_bisect(bisect_id)
+    if bisect is None:
+        return jsonify({"error": "bisect not found"}), 404
+    return jsonify({"bisect": bisect})
+
+
+@api_bp.post("/bisects/<int:bisect_id>/cancel")
+def admin_cancel_bisect(bisect_id: int) -> Any:
+    svc = service()
+    payload = json_body(required=False)
+    reason = " ".join(str(payload.get("reason", "cancelled by admin")).split())[:200]
+    try:
+        bisect = svc.cancel_bisect(
+            bisect_id, reason, actor="admin-api", ip=client_ip()
+        )
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"bisect": bisect})
+
+
 # ----------------------------------------------------------------------
 # Worker API
 # ----------------------------------------------------------------------

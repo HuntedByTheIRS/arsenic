@@ -41,6 +41,7 @@ CANDIDATE2_SHA = "4" * 40
 
 class FakeRepo:
     def __init__(self) -> None:
+        self.linear: list[str] = []
         self.refs = {
             "main": BASE_SHA,
             BASE_SHA: BASE_SHA,
@@ -59,7 +60,24 @@ class FakeRepo:
     def resolve_ref(self, ref: str) -> str:
         if ref in self.refs:
             return self.refs[ref]
+        if ref in self.linear:
+            return ref
         raise GitError(f"ref {ref} was not found")
+
+    def parent_of(self, sha: str) -> str:
+        if sha in self.linear:
+            index = self.linear.index(sha)
+            if index > 0:
+                return self.linear[index - 1]
+        raise GitError(f"commit {sha[:12]} has no parent")
+
+    def commits_between(self, good: str, bad: str) -> list[str]:
+        if good in self.linear and bad in self.linear:
+            start = self.linear.index(good)
+            end = self.linear.index(bad)
+            if end > start:
+                return self.linear[start + 1:end + 1]
+        raise GitError("no commits found between the good and bad revisions")
 
     def worktree_add(self, directory: Path, sha: str) -> None:
         raise AssertionError("build thread is disabled in tests")
@@ -857,6 +875,102 @@ class TTestCase(unittest.TestCase):
                       "pair_results": [1, 1, 0, 0, 0]},
             )
             self.assertEqual(response.status_code, 400)
+
+    def test_automatic_regression_bisection(self) -> None:
+        commits = [f"{index + 10:040x}" for index in range(5)]
+        self.repo.linear = commits
+        for sha in commits:
+            self.repo.refs[sha] = sha
+        worker, headers, admin = self.make_worker_ready("bisecter")
+        response = self.client.post(
+            "/api/admin/bisects",
+            json={
+                "good_ref": commits[0],
+                "bad_ref": commits[4],
+                "name": "regression hunt",
+                "time_control": "depth:1",
+                "max_games": 2,
+                "chunk_games": 2,
+                "elo0": 0.0,
+                "elo1": 1000.0,
+                "alpha": 0.49,
+                "beta": 0.49,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        bisect = response.get_json()["bisect"]
+        bisect_id = bisect["id"]
+        self.assertEqual(bisect["status"], "running")
+        self.assertEqual(bisect["current_test"]["candidate_sha"], commits[2])
+        self.assertEqual(bisect["current_test"]["base_sha"], commits[1])
+        target = host_target()
+        for sha in commits:
+            self.upload_build(sha, target, f"build-{sha[:4]}".encode())
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["test"]["candidate_sha"], commits[2])
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 0, "draws": 0, "losses": 2},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        mid = self.client.get(
+            f"/api/admin/bisects/{bisect_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["bisect"]
+        self.assertEqual(mid["status"], "running")
+        self.assertEqual(mid["high_sha"], commits[2])
+        self.assertEqual(mid["low_sha"], commits[0])
+        self.assertEqual(len(mid["steps"]), 1)
+        self.assertEqual(mid["current_test"]["candidate_sha"], commits[1])
+        self.assertEqual(mid["current_test"]["base_sha"], commits[0])
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["test"]["candidate_sha"], commits[1])
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        final = self.client.get(
+            f"/api/admin/bisects/{bisect_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["bisect"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["finish_reason"], "first_bad")
+        self.assertEqual(final["first_bad_sha"], commits[2])
+        self.assertEqual(len(final["steps"]), 2)
+        self.assertIsNone(final["current_test_id"])
+        listed = self.client.get(
+            "/api/admin/bisects", headers={"Authorization": "Bearer admin-token"}
+        ).get_json()["bisects"]
+        self.assertEqual(len(listed), 1)
+        # A second bisect can be cancelled while its first probe runs.
+        response = self.client.post(
+            "/api/admin/bisects",
+            json={
+                "good_ref": commits[0], "bad_ref": commits[4],
+                "time_control": "depth:1", "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        second = response.get_json()["bisect"]
+        response = self.client.post(
+            f"/api/admin/bisects/{second['id']}/cancel",
+            json={"reason": "superseded"},
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 200)
+        cancelled = response.get_json()["bisect"]
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/bisects/999",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code,
+            404,
+        )
 
     def test_stc_ltc_stage_configuration_and_transition(self) -> None:
         worker, headers, admin = self.make_worker_ready("stager")

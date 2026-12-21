@@ -1207,6 +1207,72 @@ class Database:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def create_bisect(self, fields: dict[str, Any], now: float) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO bisects(name, user_id, good_sha, bad_sha, low_sha, "
+                "high_sha, target, config_json, status, steps_json, created_at, "
+                "started_at, last_activity) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', ?, ?, ?)",
+                (
+                    fields.get("name", ""),
+                    fields.get("user_id"),
+                    fields["good_sha"],
+                    fields["bad_sha"],
+                    fields["low_sha"],
+                    fields["high_sha"],
+                    fields.get("target", ""),
+                    json.dumps(fields["config"], sort_keys=True),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def get_bisect(self, bisect_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM bisects WHERE id = ?", (bisect_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def bisect_by_test_id(self, test_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM bisects WHERE current_test_id = ? AND status = 'running'",
+                (test_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def list_bisects(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM bisects ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_bisect(
+        self, bisect_id: int, fields: dict[str, Any], now: float
+    ) -> None:
+        allowed = {
+            "low_sha", "high_sha", "current_test_id", "steps_json",
+            "first_bad_sha", "finish_reason", "status", "finished_at",
+        }
+        updates = ["last_activity = ?"]
+        args: list[Any] = [now]
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid bisect field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        args.append(bisect_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE bisects SET {', '.join(updates)} WHERE id = ?", args
+            )
+
     def counts(self) -> dict[str, int]:
         with self.lock:
             tests = self.conn.execute("SELECT COUNT(*) AS n FROM tests").fetchone()["n"]

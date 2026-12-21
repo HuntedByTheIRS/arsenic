@@ -352,6 +352,7 @@ class TTestService:
         )
         if result.get("ok") and result.get("finished") and result.get("accepted"):
             self.notify_test_finished(result.get("test"))
+            self.advance_bisect_for_test(result.get("test"))
         return result
 
     # ------------------------------------------------------------------
@@ -525,6 +526,7 @@ class TTestService:
                 int(actor_user["id"]) if actor_user else None,
             )
             self.notify_test_finished(test)
+            self.advance_bisect_for_test(test)
         return test
 
     def serialize_test(
@@ -1431,6 +1433,242 @@ class TTestService:
             "candidates": candidates,
             "match_results": match_results,
         }
+
+    def serialize_bisect(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            entry["config"] = json.loads(entry.pop("config_json", "{}") or "{}")
+        except ValueError:
+            entry["config"] = {}
+        try:
+            entry["steps"] = json.loads(entry.pop("steps_json", "[]") or "[]")
+        except ValueError:
+            entry["steps"] = []
+        if entry.get("current_test_id"):
+            test = self.db.get_test(int(entry["current_test_id"]))
+            entry["current_test"] = self.serialize_test(
+                int(entry["current_test_id"]), chunks=False
+            ) if test is not None else None
+        return entry
+
+    def create_bisect(
+        self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
+        actor: str = "admin", ip: str = "",
+    ) -> dict[str, Any]:
+        try:
+            good_ref = validate_ref(str(params.get("good_ref", params.get("good", ""))))
+            bad_ref = validate_ref(str(params.get("bad_ref", params.get("bad", ""))))
+            config = normalize_test_config(params, self.config)
+            target = validate_target(str(params["target"])) if params.get("target") else ""
+        except ValidationError as error:
+            raise ServiceError(400, str(error)) from error
+        try:
+            good_sha = self.repo.resolve_ref(good_ref)
+            bad_sha = self.repo.resolve_ref(bad_ref)
+            if good_sha == bad_sha:
+                raise ServiceError(400, "good and bad revisions resolve to the same commit")
+            self.repo.commits_between(good_sha, bad_sha)
+        except GitError as error:
+            raise ServiceError(400, str(error)) from error
+        name = " ".join(str(params.get("name", "")).split())[:200]
+        if not name:
+            name = f"bisect {good_sha[:8]}..{bad_sha[:8]}"
+        now = now_ts()
+        bisect_id = self.db.create_bisect(
+            {
+                "name": name,
+                "user_id": int(actor_user["id"]) if actor_user else None,
+                "good_sha": good_sha,
+                "bad_sha": bad_sha,
+                "low_sha": good_sha,
+                "high_sha": bad_sha,
+                "target": target,
+                "config": config,
+            },
+            now,
+        )
+        self.audit(
+            actor_user["username"] if actor_user else actor,
+            "bisect.create", f"bisect #{bisect_id} {name}", ip,
+            int(actor_user["id"]) if actor_user else None, now,
+        )
+        self._schedule_bisect_probe(bisect_id, actor)
+        row = self.db.get_bisect(bisect_id)
+        assert row is not None
+        return self.serialize_bisect(row)
+
+    def _schedule_bisect_probe(self, bisect_id: int, actor: str = "bisect") -> None:
+        row = self.db.get_bisect(bisect_id)
+        if row is None or row["status"] != "running":
+            return
+        now = now_ts()
+        low = row["low_sha"]
+        high = row["high_sha"]
+        try:
+            commits = self.repo.commits_between(low, high)
+            # Probe the lower middle to avoid retesting the upper bound.
+            mid = commits[(len(commits) - 1) // 2]
+            base = self.repo.parent_of(mid)
+        except GitError as error:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "error", "current_test_id": None,
+                    "finish_reason": str(error)[:500], "finished_at": now,
+                },
+                now,
+            )
+            return
+        owner = None
+        if row.get("user_id"):
+            owner = self.db.user_by_id(int(row["user_id"]))
+        try:
+            test = self.create_test(
+                {
+                    "name": f"bisect #{bisect_id}: {mid[:12]} vs {base[:12]}",
+                    "base_ref": base,
+                    "candidate_ref": mid,
+                    "owner_username": owner["username"] if owner else "",
+                    **json.loads(row["config_json"]),
+                },
+                actor=actor,
+            )
+        except ServiceError as error:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "error", "current_test_id": None,
+                    "finish_reason": error.message[:500], "finished_at": now,
+                },
+                now,
+            )
+            return
+        self.db.update_bisect(bisect_id, {"current_test_id": int(test["id"])}, now)
+
+    def advance_bisect_for_test(self, test: dict[str, Any] | None) -> dict[str, Any] | None:
+        if test is None:
+            return None
+        row = self.db.bisect_by_test_id(int(test["id"]))
+        if row is None:
+            return None
+        bisect_id = int(row["id"])
+        now = now_ts()
+        try:
+            steps = json.loads(row.get("steps_json") or "[]")
+        except ValueError:
+            steps = []
+        if not isinstance(steps, list):
+            steps = []
+        status = str(test.get("status", ""))
+        steps.append(
+            {
+                "test_id": int(test["id"]),
+                "candidate_sha": test.get("candidate_sha", ""),
+                "base_sha": test.get("base_sha", ""),
+                "status": status,
+                "games": int(test.get("games") or 0),
+                "wins": int(test.get("wins") or 0),
+                "draws": int(test.get("draws") or 0),
+                "losses": int(test.get("losses") or 0),
+                "llr": float(test.get("llr") or 0.0),
+                "finished_at": test.get("finished_at"),
+            }
+        )
+        steps_json = json.dumps(steps)
+        if status not in ("passed", "failed"):
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "steps_json": steps_json, "current_test_id": None,
+                    "status": "error", "finish_reason": f"probe {status}",
+                    "finished_at": now,
+                },
+                now,
+            )
+            updated = self.db.get_bisect(bisect_id)
+            return self.serialize_bisect(updated) if updated else None
+        low = row["low_sha"]
+        high = row["high_sha"]
+        mid = str(test.get("candidate_sha", ""))
+        if status == "passed":
+            low = mid
+        else:
+            high = mid
+        if low == high:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                    "current_test_id": None, "status": "completed",
+                    "finish_reason": "not_reproduced", "first_bad_sha": "",
+                    "finished_at": now,
+                },
+                now,
+            )
+        else:
+            try:
+                parent = self.repo.parent_of(high)
+            except GitError:
+                parent = ""
+            if parent == low:
+                self.db.update_bisect(
+                    bisect_id,
+                    {
+                        "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                        "current_test_id": None, "status": "completed",
+                        "finish_reason": "first_bad", "first_bad_sha": high,
+                        "finished_at": now,
+                    },
+                    now,
+                )
+            else:
+                self.db.update_bisect(
+                    bisect_id,
+                    {
+                        "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                        "current_test_id": None,
+                    },
+                    now,
+                )
+                self._schedule_bisect_probe(bisect_id)
+        updated = self.db.get_bisect(bisect_id)
+        return self.serialize_bisect(updated) if updated else None
+
+    def list_bisects(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [self.serialize_bisect(row) for row in self.db.list_bisects(limit)]
+
+    def get_bisect(self, bisect_id: int) -> dict[str, Any] | None:
+        row = self.db.get_bisect(bisect_id)
+        return self.serialize_bisect(row) if row else None
+
+    def cancel_bisect(
+        self, bisect_id: int, reason: str = "cancelled", actor: str = "admin", ip: str = ""
+    ) -> dict[str, Any]:
+        row = self.db.get_bisect(bisect_id)
+        if row is None:
+            raise ServiceError(404, "bisect not found")
+        if row["status"] == "running":
+            now = now_ts()
+            if row.get("current_test_id"):
+                try:
+                    self.cancel_test(
+                        int(row["current_test_id"]), f"bisect cancelled: {reason}",
+                        actor=actor, ip=ip,
+                    )
+                except ServiceError:
+                    pass
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "cancelled", "current_test_id": None,
+                    "finish_reason": reason[:500], "finished_at": now,
+                },
+                now,
+            )
+            self.audit(actor, "bisect.cancel", f"bisect #{bisect_id}: {reason[:200]}", ip)
+        updated = self.get_bisect(bisect_id)
+        assert updated is not None
+        return updated
 
     def serialize_telemetry_run(self, row: dict[str, Any]) -> dict[str, Any]:
         entry = dict(row)

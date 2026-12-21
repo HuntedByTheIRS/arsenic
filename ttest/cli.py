@@ -362,6 +362,77 @@ def cmd_builds(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bisect_create(client: Client, args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "good_ref": args.good,
+        "bad_ref": args.bad,
+    }
+    for key in ("name", "time_control", "max_games", "chunk_games",
+                "elo0", "elo1", "alpha", "beta", "target"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    result = client.request("POST", "/api/admin/bisects", payload, admin=True)
+    bisect = result["bisect"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"bisect #{bisect['id']} {bisect['status']} "
+            f"{bisect['low_sha'][:12]}..{bisect['high_sha'][:12]} "
+            f"probe test #{bisect.get('current_test_id') or '-'}"
+        )
+    return 0
+
+
+def cmd_bisects(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/bisects", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for bisect in result.get("bisects", []):
+        print(
+            f"#{bisect['id']} {bisect['status']} {bisect['name']} "
+            f"{bisect['low_sha'][:12]}..{bisect['high_sha'][:12]} "
+            f"first_bad {bisect.get('first_bad_sha', '')[:12] or '-'} "
+            f"steps {len(bisect.get('steps', []))}"
+        )
+    return 0
+
+
+def cmd_bisect_show(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", f"/api/admin/bisects/{args.id}", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    bisect = result["bisect"]
+    print(
+        f"bisect #{bisect['id']} {bisect['status']} {bisect['name']}: "
+        f"low {bisect['low_sha'][:12]} high {bisect['high_sha'][:12]} "
+        f"first_bad {bisect.get('first_bad_sha', '')[:12] or '-'}"
+    )
+    for step in bisect.get("steps", []):
+        print(
+            f"  test #{step['test_id']} {step['status']} "
+            f"{step['candidate_sha'][:12]} vs {step['base_sha'][:12]} "
+            f"LLR {step['llr']:+.2f}"
+        )
+    return 0
+
+
+def cmd_bisect_cancel(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "POST", f"/api/admin/bisects/{args.id}/cancel",
+        {"reason": args.reason}, admin=True,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        bisect = result["bisect"]
+        print(f"bisect #{bisect['id']} is now {bisect['status']}")
+    return 0
+
+
 def cmd_telemetry_import(client: Client, args: argparse.Namespace) -> int:
     if args.file:
         path = Path(args.file).expanduser()
@@ -523,6 +594,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("workers", parents=[common], help="list workers")
     p.set_defaults(func=cmd_workers)
+
+    p = sub.add_parser("bisect", parents=[common], help="start automatic regression bisection")
+    p.add_argument("--good", required=True, help="known good ref or commit")
+    p.add_argument("--bad", required=True, help="known bad ref or commit")
+    p.add_argument("--name", default="")
+    p.add_argument("--time-control", default="")
+    p.add_argument("--max-games", type=int, default=None)
+    p.add_argument("--chunk-games", type=int, default=None)
+    p.add_argument("--elo0", type=float, default=None)
+    p.add_argument("--elo1", type=float, default=None)
+    p.add_argument("--alpha", type=float, default=None)
+    p.add_argument("--beta", type=float, default=None)
+    p.add_argument("--target", default="")
+    p.set_defaults(func=cmd_bisect_create)
+
+    p = sub.add_parser("bisects", parents=[common], help="list bisections")
+    p.set_defaults(func=cmd_bisects)
+
+    p = sub.add_parser("bisect-show", parents=[common], help="show a bisection")
+    p.add_argument("id", type=int)
+    p.set_defaults(func=cmd_bisect_show)
+
+    p = sub.add_parser("bisect-cancel", parents=[common], help="cancel a bisection")
+    p.add_argument("id", type=int)
+    p.add_argument("--reason", default="cancelled by admin")
+    p.set_defaults(func=cmd_bisect_cancel)
 
     p = sub.add_parser("telemetry-import", parents=[common], help="import benchstats output")
     p.add_argument("--file", default="", help="benchstats output file (default stdin)")

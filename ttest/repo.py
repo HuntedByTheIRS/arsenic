@@ -8,7 +8,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from .validation import ValidationError, validate_ref
+from .validation import ValidationError, validate_commit_sha, validate_ref
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PR_REF_RE = re.compile(r"^pull/(\d+)/head$")
@@ -126,6 +126,32 @@ class GitRepo:
             if sha:
                 return sha
             raise GitError(f"ref {ref} was not found")
+
+    def parent_of(self, sha: str) -> str:
+        try:
+            value = validate_commit_sha(sha)
+        except ValidationError as error:
+            raise GitError(str(error)) from error
+        with self.lock:
+            parent = self._rev_parse(f"{value}^1")
+        if not parent:
+            raise GitError(f"commit {value[:12]} has no parent")
+        return parent
+
+    def commits_between(self, good: str, bad: str) -> list[str]:
+        try:
+            good = validate_commit_sha(good)
+            bad = validate_commit_sha(bad)
+        except ValidationError as error:
+            raise GitError(str(error)) from error
+        with self.lock:
+            output = self._git(
+                ["rev-list", "--first-parent", "--reverse", f"{good}..{bad}"]
+            )
+        commits = [line.strip() for line in output.splitlines() if line.strip()]
+        if not commits:
+            raise GitError("no commits found between the good and bad revisions")
+        return commits
 
     def worktree_add(self, directory: Path, sha: str) -> None:
         with self.lock:
