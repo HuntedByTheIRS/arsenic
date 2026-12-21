@@ -188,6 +188,13 @@ GameResult play_game_impl(const Opening& start, const GameSettings& settings,
         sample.score = side == Color::White ? score : -score;
         collected.push_back(std::move(sample));
       }
+      if (settings.random_move_permille > 0 && legal.size() > 1 &&
+          rng.below(1000) <
+              static_cast<std::uint64_t>(settings.random_move_permille)) {
+        const std::size_t choice =
+            static_cast<std::size_t>(rng.below(legal.size()));
+        move = legal[choice];
+      }
     }
 
     position.apply_move(move);

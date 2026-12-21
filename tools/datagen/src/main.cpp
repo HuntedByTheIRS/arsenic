@@ -45,6 +45,7 @@ struct Config {
   int max_plies = 160;
   int skip_plies = 8;
   int random_plies = 8;
+  int random_move_permille = 0;
   int positions_per_game = 32;
   std::uint64_t seed = 20261219;
   int workers = 1;
@@ -77,6 +78,9 @@ void print_usage(std::ostream& out) {
       << "  --max-plies N           stop a game after this many plies (default 160)\n"
       << "  --skip-plies N          do not sample before this ply (default 8)\n"
       << "  --random-plies N        play random legal moves for this many plies (default 8)\n"
+      << "  --random-move-permille N  after the opening, play a random legal move\n"
+      << "                          instead of the search best with probability N/1000\n"
+      << "                          (default 0)\n"
       << "  --positions-per-game N  sample at most N positions per game, 0 all (default 32)\n"
       << "  --openings FILE         named UCI move lines or FEN lines\n"
       << "  --start-fen FEN         starting position when no openings are loaded\n"
@@ -213,6 +217,11 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
         error = "invalid --random-plies value: " + value;
         return false;
       }
+    } else if (argument == "--random-move-permille") {
+      if (!take_value() || !parse_int(value, config.random_move_permille)) {
+        error = "invalid --random-move-permille value: " + value;
+        return false;
+      }
     } else if (argument == "--positions-per-game") {
       if (!take_value() || !parse_int(value, config.positions_per_game)) {
         error = "invalid --positions-per-game value: " + value;
@@ -300,6 +309,10 @@ bool validate_config(const Config& config, std::string& error) {
   }
   if (config.random_plies < 0) {
     error = "--random-plies must be non-negative";
+    return false;
+  }
+  if (config.random_move_permille < 0 || config.random_move_permille > 1000) {
+    error = "--random-move-permille must be in [0, 1000]";
     return false;
   }
   if (config.positions_per_game < 0) {
@@ -474,6 +487,7 @@ int main(int argc, char** argv) {
   settings.max_plies = config.max_plies;
   settings.skip_plies = config.skip_plies;
   settings.random_plies = config.random_plies;
+  settings.random_move_permille = config.random_move_permille;
   settings.positions_per_game = config.positions_per_game;
   settings.filter_quiet = config.filter_quiet;
   settings.resign_score = config.resign_score;

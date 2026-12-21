@@ -379,6 +379,42 @@ void test_games() {
                      first.samples[index].score;
   }
   check(label_same, "label search at the play budget matches play labels");
+
+  datagen::GameSettings random_move_settings = settings;
+  random_move_settings.random_move_permille = 1000;
+  datagen::Rng random_move_rng_a(1234);
+  datagen::Rng random_move_rng_b(1234);
+  const datagen::GameResult random_move_a =
+      datagen::play_game(start, random_move_settings, random_move_rng_a,
+                         evaluator);
+  const datagen::GameResult random_move_b =
+      datagen::play_game(start, random_move_settings, random_move_rng_b,
+                         evaluator);
+  check(random_move_a.samples.size() == second.samples.size(),
+        "random move game keeps the sample count");
+  bool random_move_same_seed = random_move_a.samples.size() ==
+                               random_move_b.samples.size();
+  for (std::size_t index = 0;
+       index < random_move_a.samples.size() && random_move_same_seed;
+       ++index) {
+    random_move_same_seed =
+        random_move_a.samples[index].fen ==
+            random_move_b.samples[index].fen &&
+        random_move_a.samples[index].score ==
+            random_move_b.samples[index].score;
+  }
+  check(random_move_same_seed, "random move game is deterministic per seed");
+  bool random_move_differs = false;
+  for (std::size_t index = 0;
+       index < random_move_a.samples.size() &&
+       index < second.samples.size(); ++index) {
+    if (random_move_a.samples[index].fen != second.samples[index].fen) {
+      random_move_differs = true;
+      break;
+    }
+  }
+  check(random_move_differs,
+        "full random move probability changes played positions");
 }
 
 }  // namespace

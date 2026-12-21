@@ -18,6 +18,7 @@ struct GameSettings {
   int max_plies = 160;
   int skip_plies = 8;
   int random_plies = 8;
+  int random_move_permille = 0;
   int positions_per_game = 32;
   bool filter_quiet = true;
   int resign_score = 0;

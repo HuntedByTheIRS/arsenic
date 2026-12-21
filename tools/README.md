@@ -46,15 +46,15 @@ duplicate move sequences and duplicate final positions.
 ```bash
 tools/gen_openings.py --count 20 --plies 6 --seed 1
 tools/gen_openings.py --count 10 --first-move e2e4,d2d4
-tools/gen_openings.py --count 400 --plies 6 --seed 20261216 \
+tools/gen_openings.py --count 4096 --plies 6 --seed 20261216 \
   --out tools/openings_random.txt
 ```
 
 `--count` defaults to 100, `--plies` to 6, and `--seed` to 1. `--first-move`
 restricts White's first move to the listed UCI moves; repeat the option or
 pass a comma-separated list. `--out FILE` writes to a file instead of standard
-output. `tools/openings_random.txt` is the committed 400-line suite generated
-with `--count 400 --plies 6 --seed 20261216`.
+output. `tools/openings_random.txt` is the committed 4096-line suite generated
+with `--count 4096 --plies 6 --seed 20261216`.
 
 `tools/openings_to_epd.py` converts any opening file in the format above into
 EPD for fastchess. Each opening is validated with the same board rules as
@@ -283,7 +283,7 @@ build/datagen/datagen --out build/nnue/selfplay.txt --append \
   --games 100 --seed 7 --format bin
 ```
 
-Text lines are `FEN | score | result`, where score is white-relative centipawns from the search and result is `1-0`, `0-1`, `1/2-1/2`, or a decimal average after deduplication. Positions are deduplicated by the first four FEN fields. Quiet filtering is on by default and drops positions where the side to move is in check or the selected move is a capture or promotion; `--no-filter-quiet` keeps them. Depth and node budgets use `--depth N` and `--nodes N`, and `--label-depth N`, `--label-nodes N`, and `--label-interval K` re-search sampled positions deeper for their labels while play keeps the cheaper budget. Opening files accept the same named UCI move lines and FEN lines as `tools/match.py`; without `--openings`, use `--start-fen` or the start position. Games start with `--random-plies` deterministic random moves and sample from `--skip-plies` onward. `--append` reads an existing output file and merges new positions before rewriting it atomically. The binary format starts with the `ARSD` magic, a version, a record count, and length-prefixed FEN plus score and result records.
+Text lines are `FEN | score | result`, where score is white-relative centipawns from the search and result is `1-0`, `0-1`, `1/2-1/2`, or a decimal average after deduplication. Positions are deduplicated by the first four FEN fields. Quiet filtering is on by default and drops positions where the side to move is in check or the selected move is a capture or promotion; `--no-filter-quiet` keeps them. Depth and node budgets use `--depth N` and `--nodes N`, and `--label-depth N`, `--label-nodes N`, and `--label-interval K` re-search sampled positions deeper for their labels while play keeps the cheaper budget. Opening files accept the same named UCI move lines and FEN lines as `tools/match.py`; without `--openings`, use `--start-fen` or the start position. Games start with `--random-plies` deterministic random moves and sample from `--skip-plies` onward. `--random-move-permille N` adds controlled play diversity: after the random opening, each searched move is replaced by a uniformly random legal move with probability N/1000, while labels still use the deeper search and the default 0 keeps output identical. `--append` reads an existing output file and merges new positions before rewriting it atomically. The binary format starts with the `ARSD` magic, a version, a record count, and length-prefixed FEN plus score and result records.
 
 Each game derives its own seed from `--seed` and its game index, so results do not depend on worker scheduling. The transposition table is disabled by default (`--hash 0`) so games also stay identical across worker counts and resume segments; pass `--hash MB` to enable a shared table for faster deep searches. `--eval handcrafted` uses the classical evaluator instead of the embedded NNUE network, and `--net FILE` loads a TROXNNUE network for `--eval nnue`. The handcrafted evaluator is much stronger than the embedded v1 network (it won 200 of 200 depth-7 games), so generate self-play training data with `--eval handcrafted` and a deep label search until a trained network beats it. Run `build/datagen/datagen --help` for the full option list, and prefer the `--release --native` build since debug is several times slower.
 

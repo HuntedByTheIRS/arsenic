@@ -247,12 +247,12 @@ class ToolsSmokeTests(unittest.TestCase):
 
     def test_openings_random_suite(self) -> None:
         entries = match.load_openings(str(TOOLS / "openings_random.txt"), None)
-        self.assertEqual(len(entries), 400)
+        self.assertEqual(len(entries), 4096)
         prepared = [match.prepare_opening(entry) for entry in entries]
         lines = {tuple(item["uci_moves"]) for item in prepared}
         positions = {item["board"].position_key() for item in prepared}
-        self.assertEqual(len(lines), 400)
-        self.assertEqual(len(positions), 400)
+        self.assertEqual(len(lines), 4096)
+        self.assertEqual(len(positions), 4096)
         for item in prepared:
             self.assertEqual(len(item["uci_moves"]), 6)
             self.assertTrue(item["board"].legal_moves(), item["name"])
@@ -329,18 +329,18 @@ class ToolsSmokeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         text = output.read_text()
         lines = text.splitlines()
-        self.assertEqual(len(lines), 400)
+        self.assertEqual(len(lines), 4096)
         self.assertTrue(text.endswith("\n"))
         self.assertEqual(
             hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "63667b4c5c6d3573a9c9ea94d5b7e5a760be37435d5687d3611f8b40af5a9a5f",
+            "84a67c0a4e4489d298a264064c29404dbe39b6f1aca9e21ac331dc61ff26431a",
         )
         positions = set()
         for line in lines:
             board = match.Board.from_fen(line)
             self.assertTrue(board.legal_moves())
             positions.add(board.position_key())
-        self.assertEqual(len(positions), 400)
+        self.assertEqual(len(positions), 4096)
 
     def test_openings_to_epd_errors(self) -> None:
         bad_move = self.temp / "bad_move.txt"
