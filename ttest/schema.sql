@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS workers (
   cpu_count INTEGER NOT NULL,
   concurrency INTEGER NOT NULL,
   version TEXT NOT NULL DEFAULT '',
+  cpu_model TEXT NOT NULL DEFAULT '',
+  bench_nps INTEGER NOT NULL DEFAULT 0,
   ip TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
   last_seen REAL NOT NULL,
@@ -110,6 +112,8 @@ CREATE TABLE IF NOT EXISTS chunks (
   attempts INTEGER NOT NULL DEFAULT 0,
   pair_counts_json TEXT NOT NULL DEFAULT '',
   stage INTEGER NOT NULL DEFAULT 0,
+  nodes INTEGER NOT NULL DEFAULT 0,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
   UNIQUE(test_id, idx)
 );
 

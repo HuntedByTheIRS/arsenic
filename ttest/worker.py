@@ -44,6 +44,17 @@ class HttpFailure(WorkerError):
         self.code = code
 
 
+def detect_cpu_model() -> str:
+    model = ""
+    try:
+        model = platform.processor() or ""
+    except Exception:  # noqa: BLE001
+        model = ""
+    if not model:
+        model = platform.machine() or ""
+    return " ".join(model.split())[:128]
+
+
 def detect_target() -> str:
     system = platform.system().lower()
     machine = platform.machine().lower()
@@ -596,6 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--name", default="", help="worker display name")
     parser.add_argument("--target", default="", help="override detected platform target")
+    parser.add_argument("--bench-nps", type=int, default=0, help="measured engine nodes per second for hardware normalization")
     parser.add_argument("--work-dir", default="~/.ttest-worker", help="worker state directory")
     parser.add_argument("--concurrency", type=int, default=1, help="chunks to run at once")
     parser.add_argument("--heartbeat", type=int, default=30, metavar="SECONDS")
@@ -635,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
             "cpu_count": os.cpu_count() or 1,
             "concurrency": args.concurrency,
             "version": VERSION,
+            "cpu_model": detect_cpu_model(),
+            "bench_nps": max(0, int(args.bench_nps)),
             "key": args.key,
         }
         try:

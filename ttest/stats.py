@@ -217,6 +217,29 @@ def llr_history(
     return series
 
 
+def hardware_normalized_metrics(
+    nodes: int, elapsed_ms: int, cpu_count: int = 1, bench_nps: int = 0
+) -> dict[str, Any]:
+    """Compute NPS and per-core normalized throughput for a chunk or run."""
+    if nodes <= 0 or elapsed_ms <= 0:
+        return {
+            "nps": None,
+            "nps_per_core": None,
+            "bench_factor": None,
+            "cpu_count": max(1, int(cpu_count or 1)),
+        }
+    nps = nodes * 1000.0 / elapsed_ms
+    cores = max(1, int(cpu_count or 1))
+    per_core = nps / cores
+    factor = nps / bench_nps if bench_nps and bench_nps > 0 else None
+    return {
+        "nps": nps,
+        "nps_per_core": per_core,
+        "bench_factor": factor,
+        "cpu_count": cores,
+    }
+
+
 def elo_progression(
     chunks: Iterable[dict[str, Any]], sprt_config: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:

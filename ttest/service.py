@@ -27,6 +27,7 @@ from .repo import GitError, GitRepo
 from .stats import (
     elo_chart,
     elo_progression,
+    hardware_normalized_metrics,
     llr_chart,
     llr_history,
     normalize_pair_counts,
@@ -184,6 +185,13 @@ class TTestService:
             raise ServiceError(400, "cpu_count and concurrency must be integers") from error
         if not 1 <= cpu_count <= 1024 or not 1 <= concurrency <= 64:
             raise ServiceError(400, "cpu_count or concurrency out of range")
+        cpu_model = " ".join(str(payload.get("cpu_model", "")).split())[:128]
+        try:
+            bench_nps = int(payload.get("bench_nps", 0) or 0)
+        except (TypeError, ValueError) as error:
+            raise ServiceError(400, "bench_nps must be an integer") from error
+        if not 0 <= bench_nps <= 10**12:
+            raise ServiceError(400, "bench_nps is out of range")
         version = str(payload.get("version", ""))[:32]
         key = str(payload.get("key") or payload.get("invite") or "").strip()
         if not key:
@@ -200,6 +208,7 @@ class TTestService:
         worker_id = self.db.create_worker(
             int(owner["id"]), name, token_hash(secret), target, cpu_count,
             concurrency, version, ip, status, now,
+            cpu_model=cpu_model, bench_nps=bench_nps,
         )
         self.audit(
             owner["username"], "worker.register",
@@ -325,6 +334,13 @@ class TTestService:
                     "ok": False, "http": 400,
                     "error": "pair_results must describe games in pairs of two",
                 }
+        try:
+            nodes = int(payload.get("nodes", 0) or 0)
+            elapsed_ms = int(payload.get("elapsed_ms", 0) or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "http": 400, "error": "nodes and elapsed_ms must be integers"}
+        if nodes < 0 or elapsed_ms < 0:
+            return {"ok": False, "http": 400, "error": "nodes and elapsed_ms cannot be negative"}
         pgn_rel = ""
         pgn_text = payload.get("pgn")
         if pgn_text:
@@ -348,7 +364,7 @@ class TTestService:
                 os.replace(temporary, destination)
         result = self.db.submit_chunk_result(
             chunk_id, int(worker["id"]), wins, draws, losses, pgn_rel, now,
-            pair_counts=pair_counts,
+            pair_counts=pair_counts, nodes=nodes, elapsed_ms=elapsed_ms,
         )
         if result.get("ok") and result.get("finished") and result.get("accepted"):
             self.notify_test_finished(result.get("test"))
@@ -608,6 +624,28 @@ class TTestService:
                         chunk["pair_counts"] = None
                 else:
                     chunk["pair_counts"] = None
+            samples = []
+            for chunk in chunk_list:
+                metrics = hardware_normalized_metrics(
+                    int(chunk.get("nodes") or 0),
+                    int(chunk.get("elapsed_ms") or 0),
+                    int(chunk.get("worker_cpu_count") or 1),
+                    int(chunk.get("worker_bench_nps") or 0),
+                )
+                chunk["hardware"] = metrics
+                if metrics["nps"] is not None:
+                    samples.append(metrics)
+            entry["hardware"] = {
+                "samples": len(samples),
+                "nps": (
+                    sum(item["nps"] for item in samples) / len(samples)
+                    if samples else None
+                ),
+                "nps_per_core": (
+                    sum(item["nps_per_core"] for item in samples) / len(samples)
+                    if samples else None
+                ),
+            }
             elo_series = elo_progression(chunk_list, config["sprt"])
             entry["elo_history"] = elo_series
             entry["elo_chart"] = elo_chart(elo_series)
@@ -635,6 +673,9 @@ class TTestService:
         workers = self.db.list_workers(include_pending=include_pending)
         for worker in workers:
             worker["online"] = (now - float(worker["last_seen"])) < window
+            bench = int(worker.get("bench_nps") or 0)
+            cores = max(1, int(worker.get("cpu_count") or 1))
+            worker["nps_per_core"] = bench / cores if bench > 0 else None
         return workers
 
     def snapshot(self) -> dict[str, Any]:

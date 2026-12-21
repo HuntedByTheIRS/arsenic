@@ -217,18 +217,21 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         return response.get_json()
 
-    def register_worker(self, key: str, name: str = "test-worker", target: str | None = None) -> dict[str, Any]:
-        response = self.client.post(
-            "/api/worker/register",
-            json={
-                "name": name,
-                "target": target or host_target(),
-                "cpu_count": 4,
-                "concurrency": 2,
-                "version": "2.0",
-                "key": key,
-            },
-        )
+    def register_worker(
+        self, key: str, name: str = "test-worker", target: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "target": target or host_target(),
+            "cpu_count": 4,
+            "concurrency": 2,
+            "version": "2.0",
+            "key": key,
+        }
+        if extra:
+            payload.update(extra)
+        response = self.client.post("/api/worker/register", json=payload)
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
         return response.get_json()
 
@@ -875,6 +878,61 @@ class TTestCase(unittest.TestCase):
                       "pair_results": [1, 1, 0, 0, 0]},
             )
             self.assertEqual(response.status_code, 400)
+
+    def test_hardware_normalized_worker_metrics(self) -> None:
+        from ttest.stats import hardware_normalized_metrics
+
+        metrics = hardware_normalized_metrics(1_000_000, 500, 4, 4_000_000)
+        self.assertAlmostEqual(metrics["nps"], 2_000_000.0)
+        self.assertAlmostEqual(metrics["nps_per_core"], 500_000.0)
+        self.assertAlmostEqual(metrics["bench_factor"], 0.5)
+        self.assertIsNone(hardware_normalized_metrics(0, 500)["nps"])
+        user = self.make_user("hardware")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_hw_key"
+        self.db.create_worker_token(user["id"], "hw", token_hash(raw_key), 1.0)
+        worker = self.register_worker(
+            raw_key, name="hw-worker",
+            extra={"cpu_model": "Test CPU 8-core", "bench_nps": 4_000_000},
+        )
+        self.assertEqual(worker["status"], "pending")
+        admin = self.make_admin_client()
+        self.post_form(admin, f"/admin/workers/{worker['worker_id']}/approve", {})
+        headers = self.worker_headers(worker["secret"])
+        self.create_test_via_api()
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={
+                "games": 2, "wins": 1, "draws": 0, "losses": 1,
+                "nodes": 1_000_000, "elapsed_ms": 500,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        detail = self.client.get("/api/tests/1").get_json()["test"]
+        self.assertEqual(detail["hardware"]["samples"], 1)
+        self.assertAlmostEqual(detail["hardware"]["nps"], 2_000_000.0)
+        self.assertAlmostEqual(detail["hardware"]["nps_per_core"], 500_000.0)
+        chunk = detail["chunks"][0]
+        self.assertAlmostEqual(chunk["hardware"]["nps"], 2_000_000.0)
+        self.assertEqual(chunk["worker_cpu_model"], "Test CPU 8-core")
+        workers = self.client.get("/api/workers").get_json()["workers"]
+        stored = next(item for item in workers if item["id"] == worker["worker_id"])
+        self.assertEqual(stored["cpu_model"], "Test CPU 8-core")
+        self.assertAlmostEqual(stored["nps_per_core"], 1_000_000.0)
+        response = self.client.post(
+            "/api/worker/register",
+            json={
+                "name": "bad-hw", "target": target, "cpu_count": 2,
+                "concurrency": 1, "key": raw_key, "bench_nps": -5,
+            },
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_automatic_regression_bisection(self) -> None:
         commits = [f"{index + 10:040x}" for index in range(5)]

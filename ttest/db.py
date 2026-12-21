@@ -62,6 +62,22 @@ class Database:
                 "chunks", "stage",
                 "ALTER TABLE chunks ADD COLUMN stage INTEGER NOT NULL DEFAULT 0",
             )
+            self._ensure_column(
+                "workers", "cpu_model",
+                "ALTER TABLE workers ADD COLUMN cpu_model TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "workers", "bench_nps",
+                "ALTER TABLE workers ADD COLUMN bench_nps INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "chunks", "nodes",
+                "ALTER TABLE chunks ADD COLUMN nodes INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "chunks", "elapsed_ms",
+                "ALTER TABLE chunks ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -272,15 +288,18 @@ class Database:
         ip: str,
         status: str,
         now: float,
+        cpu_model: str = "",
+        bench_nps: int = 0,
     ) -> int:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "INSERT INTO workers(user_id, name, secret_hash, target, cpu_count, "
-                "concurrency, version, ip, created_at, last_seen, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "concurrency, version, ip, created_at, last_seen, status, "
+                "cpu_model, bench_nps) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     user_id, name, secret_hash, target, cpu_count, concurrency,
-                    version, ip, now, now, status,
+                    version, ip, now, now, status, cpu_model, bench_nps,
                 ),
             )
             return int(cursor.lastrowid)
@@ -327,7 +346,8 @@ class Database:
             where = "" if include_pending else "WHERE w.status = 'approved'"
             rows = self.conn.execute(
                 "SELECT w.id, w.user_id, w.name, w.target, w.cpu_count, w.concurrency, "
-                "w.version, w.created_at, w.last_seen, w.status, w.chunks_done, "
+                "w.version, w.cpu_model, w.bench_nps, w.created_at, w.last_seen, "
+                "w.status, w.chunks_done, "
                 "w.games_done, u.username AS owner, u.status AS owner_status "
                 f"FROM workers w JOIN users u ON u.id = w.user_id {where} "
                 "ORDER BY (w.status = 'pending') DESC, w.last_seen DESC"
@@ -806,6 +826,7 @@ class Database:
     def submit_chunk_result(
         self, chunk_id: int, worker_id: int, wins: int, draws: int, losses: int,
         pgn_rel: str, now: float, pair_counts: list[int] | None = None,
+        nodes: int = 0, elapsed_ms: int = 0,
     ) -> dict[str, Any]:
         games = wins + draws + losses
         with self.lock, self.conn:
@@ -854,11 +875,11 @@ class Database:
             self.conn.execute(
                 "UPDATE chunks SET status = 'done', finished_at = ?, candidate_wins = ?, "
                 "draws = ?, baseline_wins = ?, pgn_path = ?, error = '', "
-                "pair_counts_json = ? WHERE id = ?",
+                "pair_counts_json = ?, nodes = ?, elapsed_ms = ? WHERE id = ?",
                 (
                     now, wins, draws, losses, pgn_rel,
                     json.dumps(pair_counts) if pair_counts is not None else "",
-                    chunk_id,
+                    nodes, elapsed_ms, chunk_id,
                 ),
             )
             self.conn.execute(
@@ -1031,6 +1052,8 @@ class Database:
         with self.lock:
             rows = self.conn.execute(
                 "SELECT c.*, w.name AS worker_name, w.user_id AS worker_user_id, "
+                "w.cpu_count AS worker_cpu_count, w.cpu_model AS worker_cpu_model, "
+                "w.bench_nps AS worker_bench_nps, "
                 "u.username AS worker_owner "
                 "FROM chunks c LEFT JOIN workers w ON w.id = c.worker_id "
                 "LEFT JOIN users u ON u.id = w.user_id WHERE c.test_id = ? "
