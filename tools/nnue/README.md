@@ -167,6 +167,17 @@ Other settings, measured on the 99,547-position pool unless noted:
 - Shuffle: shuffling improved early loss on the older sorted 1M pool (0.00398 against 0.00483 at 5 epochs, 0.00333 against 0.00368 at 20 epochs) and made little difference after convergence. Keep it as the standard step.
 - Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss.
 
+## Larger runs in the background
+
+`tools/nnue/train_big.sh` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun.
+
+```bash
+nohup tools/nnue/train_big.sh > build/nnue/big.log 2>&1 &
+tail -f build/nnue/big/logs/train.log
+```
+
+Use `--games`, `--workers`, `--hidden`, and `--epochs` to change the run, for example `--games 60000 --workers 8 --hidden 1024 --epochs 3`. Pass `--val path/to/val.txt` to run `validate.py` on the exported network. The finished file is written to `build/nnue/big/<net-id>.nnue`; match it against the embedded network with `tools/match.py` before submitting.
+
 ## Exporting a network
 
 `bullet_export.py` reads `quantised.bin` from a checkpoint and writes a checksummed TROXNNUE v4 file by default, or a v5 file with `--format v5`:
