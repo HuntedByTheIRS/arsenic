@@ -152,7 +152,7 @@ struct Accumulator {
 // Compact accumulator used when Network::accumulator_fits_int16 is set. The
 // values are exact for every board with at most 32 pieces, so evaluation
 // returns the same integer score as the 32-bit accumulator.
-struct Accumulator16 {
+struct alignas(32) Accumulator16 {
   std::array<std::int16_t, kMaxHidden> values{};
 };
 
