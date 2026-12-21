@@ -27,6 +27,32 @@ struct Evaluator {
 
 inline constexpr types::Score kMateScore = 30000;
 
+// Bounded plan hint passed by an engine through Limits::plan. It carries the
+// active root plan score, a permille confidence, and the plan-advancing root
+// moves. Searches leave the context empty and the Tuning weights zero unless an
+// engine opts in, so the default search policy is unchanged.
+struct PlanContext {
+  static constexpr std::size_t kMaxMoves = 16;
+  move::Move moves[kMaxMoves]{};
+  std::size_t move_count = 0;
+  int plan_score = 0;
+  int confidence = 0;
+};
+
+inline bool has_plan_move(const PlanContext& context,
+                          const move::Move& candidate) noexcept {
+  const std::size_t limit =
+      context.move_count < PlanContext::kMaxMoves
+          ? context.move_count
+          : PlanContext::kMaxMoves;
+  for (std::size_t index = 0; index < limit; ++index) {
+    if (context.moves[index] == candidate) {
+      return true;
+    }
+  }
+  return false;
+}
+
 struct Tuning {
   // Search policy values. Defaults reproduce the long-standing engine
   // behavior; engines may override them through Limits::tuning.
@@ -110,6 +136,16 @@ struct Tuning {
   // the child path. 64 uses the full schedule remainder and 128 doubles it.
   // The added ply obeys the normal LMR maximum reduction.
   int lmr_fractional_weight = 0;
+  // Plan-conditioned search. Limits::plan supplies a bounded plan hint. Every
+  // weight is zero by default, so searches without an opt-in keep their
+  // policy. Plan-matched late quiet moves lose this many reduction plies,
+  // clamped at zero. Non-plan late quiet moves take the extra reduction plies
+  // when a plan hint is present and its confidence is at or below the
+  // threshold. Plan moves also receive the ordering bonus in move scoring.
+  int plan_lmr_matched_delta = 0;
+  int plan_lmr_low_confidence_extra = 0;
+  int plan_confidence_threshold = 500;
+  int plan_order_bonus = 0;
 };
 
 // Optional search telemetry. A search fills these counters only when
@@ -194,6 +230,8 @@ struct Limits {
   std::vector<move::Move> root_bonus_moves{};
   int root_ordering_bonus = 0;
   std::vector<move::Move> root_extended_moves{};
+  // Optional bounded plan hint used by the plan-conditioned Tuning weights.
+  PlanContext plan{};
   // Engine-supplied search policy. Defaults keep policy-free behavior.
   Tuning tuning{};
   // Optional cheap skeleton evaluator used by the dual-eval gap gate.

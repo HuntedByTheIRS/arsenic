@@ -6,6 +6,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Added
 
+- Ratsbane plan-conditioned search options (`Plan LMR Matched Delta`, `Plan LMR Low Confidence Extra`, `Plan Confidence Threshold`, and `Plan Order Bonus`) backed by a bounded `search::PlanContext`, with default parity and option effect tests (`b060d8e`).
 - Quantized TROXNNUE v1 network format, side-to-move feature extraction, incremental accumulator updates, checksummed load and save, and inference in libtrioxide (`ac9392b`).
 - UCI string options on `EngineInfo` and `setoption` handling for engines that need path or text options (`62d1926`).
 - Arsenic `EvalFile` option that loads a `.nnue` network for evaluation and returns to the handcrafted evaluation when cleared (`0e0638c`).

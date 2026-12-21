@@ -443,6 +443,7 @@ class Searcher {
            int root_ordering_bonus = 0,
            const std::vector<move::Move>& root_extended_moves = {},
            const Tuning& tuning = Tuning{},
+           const PlanContext& plan = PlanContext{},
            EvalFunction skeleton_eval = nullptr, Stats* stats = nullptr)
       : eval_(eval),
         max_nodes_(max_nodes),
@@ -460,6 +461,7 @@ class Searcher {
         root_ordering_bonus_(root_ordering_bonus),
         root_extended_moves_(root_extended_moves.begin(), root_extended_moves.end()),
         tuning_(tuning),
+        plan_(plan),
         lmr_table_(make_lmr_table(tuning.lmr_scale)),
         lmr_fraction_table_(make_lmr_fraction_table(tuning.lmr_scale)),
         stats_(stats) {
@@ -859,6 +861,9 @@ class Searcher {
         std::find(root_bonus_moves_.begin(), root_bonus_moves_.end(), move) !=
             root_bonus_moves_.end()) {
       item.score += root_ordering_bonus_;
+    }
+    if (tuning_.plan_order_bonus != 0 && has_plan_move(plan_, move)) {
+      item.score += tuning_.plan_order_bonus;
     }
     if (ply == 0 && tuning_.root_previous_ordering != 0 &&
         !root_previous_scores_.empty()) {
@@ -2137,6 +2142,19 @@ class Searcher {
           reduction += accumulated / kLmrFractionUnit;
           child_lmr_fraction = accumulated % kLmrFractionUnit;
         }
+        if (plan_.move_count > 0 &&
+            (tuning_.plan_lmr_matched_delta > 0 ||
+             tuning_.plan_lmr_low_confidence_extra > 0)) {
+          if (has_plan_move(plan_, move)) {
+            if (tuning_.plan_lmr_matched_delta > 0) {
+              reduction =
+                  std::max(0, reduction - tuning_.plan_lmr_matched_delta);
+            }
+          } else if (tuning_.plan_lmr_low_confidence_extra > 0 &&
+                     plan_.confidence <= tuning_.plan_confidence_threshold) {
+            reduction += tuning_.plan_lmr_low_confidence_extra;
+          }
+        }
         const Depth max_reduction =
             base_child_depth > 1 ? base_child_depth - 1 : 0;
         if (reduction > max_reduction) {
@@ -2286,6 +2304,7 @@ class Searcher {
   std::vector<move::Move> root_extended_moves_;
   std::vector<ScoredMove> root_previous_scores_;
   Tuning tuning_;
+  PlanContext plan_;
   LmrTable lmr_table_;
   LmrFractionTable lmr_fraction_table_;
   EvalFunction skeleton_eval_ = nullptr;
@@ -2307,9 +2326,9 @@ Result run_deepening(const position::Position& position, const Limits& limits,
   Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
                     limits.stop_flag, limits.ponderhit_flag,
                     limits.search_moves, limits.history_keys, shared_stop,
-                    variant, shared_nodes, limits.root_bonus_moves,
+                    variant, shared_nodes,                    limits.root_bonus_moves,
                     limits.root_ordering_bonus, limits.root_extended_moves,
-                    limits.tuning, limits.skeleton_eval, stats);
+                    limits.tuning, limits.plan, limits.skeleton_eval, stats);
   EvalNodeGuard root_guard(eval, position);
   Result result;
   result.best_move = fallback_best;

@@ -814,6 +814,97 @@ int main() {
           "stronger fractional lmr search counts nodes");
   }
 
+  {
+    const Tuning defaults{};
+    check(defaults.plan_lmr_matched_delta == 0 &&
+              defaults.plan_lmr_low_confidence_extra == 0 &&
+              defaults.plan_order_bonus == 0,
+          "plan conditioned options default off");
+
+    const Position passed =
+        must_parse("k7/8/8/4P3/8/8/8/4K3 w - - 0 1");
+    PlanContext plan;
+    plan.moves[0] = Move(Square::E5, Square::E6);
+    plan.move_count = 1;
+    plan.plan_score = 113;
+    plan.confidence = 565;
+    check(has_plan_move(plan, Move(Square::E5, Square::E6)),
+          "plan context matches a listed move");
+    check(!has_plan_move(plan, Move(Square::E1, Square::E2)),
+          "plan context rejects an unlisted move");
+
+    clear_tables();
+    const auto baseline = search(passed, Limits{.max_depth = 5});
+    clear_tables();
+    Limits hinted{.max_depth = 5};
+    hinted.plan = plan;
+    const auto unchanged = search(passed, hinted);
+    check(unchanged.best_move == baseline.best_move &&
+              unchanged.score == baseline.score &&
+              unchanged.nodes == baseline.nodes,
+          "plan hint with default weights keeps baseline search exactly");
+
+    // All legal moves listed so late quiet moves match the plan hint and lose
+    // reduction plies.
+    std::vector<Move> legal;
+    trioxide::movegen::generate_legal(passed, legal);
+    PlanContext broad;
+    broad.move_count = legal.size() < PlanContext::kMaxMoves
+                           ? legal.size()
+                           : PlanContext::kMaxMoves;
+    for (std::size_t index = 0; index < broad.move_count; ++index) {
+      broad.moves[index] = legal[index];
+    }
+    broad.plan_score = 113;
+    broad.confidence = 565;
+    clear_tables();
+    const auto broad_base = search(passed, Limits{.max_depth = 6});
+    clear_tables();
+    Limits matched{.max_depth = 6};
+    matched.plan = broad;
+    matched.tuning.plan_lmr_matched_delta = 2;
+    const auto matched_result = search(passed, matched);
+    check(matched_result.best_move.is_null() ||
+              is_legal(passed, matched_result.best_move),
+          "plan matched reduction returns a legal move");
+    check(matched_result.nodes > 0, "plan matched reduction counts nodes");
+    check(matched_result.nodes != broad_base.nodes,
+          "plan matched reduction changes late move search");
+
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    PlanContext root_plan;
+    root_plan.moves[0] = Move(Square::E2, Square::E4, PieceType::None,
+                              MoveFlags::DoublePush);
+    root_plan.move_count = 1;
+    root_plan.plan_score = 120;
+    root_plan.confidence = 0;
+    clear_tables();
+    const auto start_base = search(start, Limits{.max_depth = 5});
+    clear_tables();
+    Limits low_confidence{.max_depth = 5};
+    low_confidence.plan = root_plan;
+    low_confidence.tuning.plan_lmr_low_confidence_extra = 2;
+    low_confidence.tuning.plan_confidence_threshold = 500;
+    const auto low_result = search(start, low_confidence);
+    check(low_result.best_move.is_null() ||
+              is_legal(start, low_result.best_move),
+          "low confidence reduction returns a legal move");
+    check(low_result.nodes > 0, "low confidence reduction counts nodes");
+    check(low_result.nodes != start_base.nodes,
+          "low confidence reduction changes late move search");
+
+    clear_tables();
+    Limits ordered{.max_depth = 5};
+    ordered.plan = root_plan;
+    ordered.tuning.plan_order_bonus = 100000;
+    const auto ordered_result = search(start, ordered);
+    check(ordered_result.best_move.is_null() ||
+              is_legal(start, ordered_result.best_move),
+          "plan ordering returns a legal move");
+    check(ordered_result.nodes != start_base.nodes,
+          "plan ordering changes search order");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

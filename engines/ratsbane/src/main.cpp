@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr std::array<trioxide::uci::SpinOption, 61> kExperimentOptions{{
+constexpr std::array<trioxide::uci::SpinOption, 65> kExperimentOptions{{
     {"King Attack Scale", 150, 25, 300},
     {"King Attack Stack Scale", 200, 0, 400},
     {"Mobility Scale", 125, 0, 250},
@@ -20,6 +20,10 @@ constexpr std::array<trioxide::uci::SpinOption, 61> kExperimentOptions{{
     {"Tempo Bonus", 14, -50, 100},
     {"Plan Bonus", 0, 0, 200000},
     {"Plan Extension", 0, 0, 1},
+    {"Plan LMR Matched Delta", 0, 0, 3},
+    {"Plan LMR Low Confidence Extra", 0, 0, 2},
+    {"Plan Confidence Threshold", 500, 0, 1000},
+    {"Plan Order Bonus", 0, 0, 100000},
     {"Plan Count", 2, 0, 8},
     {"Prophet Extra Percent", 0, 0, 300},
     {"Prophet Threshold", 150, 0, 1000},
@@ -84,8 +88,10 @@ void set_ratsbane_option(std::string_view name, int value) {
 void on_search_limits(trioxide::search::Limits& limits,
                       const trioxide::position::Position& position,
                       const trioxide::time::Clock& clock) {
-  ratsbane::planning::on_search_limits(limits, position, clock);
+  // Search tuning owns the whole Tuning struct, so it runs before planning
+  // fills the plan-conditioned tuning fields and the bounded plan context.
   ratsbane::tuning::apply(limits);
+  ratsbane::planning::on_search_limits(limits, position, clock);
 }
 
 }  // namespace

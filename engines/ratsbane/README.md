@@ -7,7 +7,7 @@ It links against [libtrioxide](../../libtrioxide/README.md) for board state, mov
 ```
 include/ratsbane/   engine headers, included as "ratsbane/...hpp"
 src/eval/           experimental evaluation profile and runtime scales
-src/planning/       option-space root guidance and Search Prophet time scaling
+src/planning/       option-space root guidance, plan-conditioned search context, and Search Prophet time scaling
 src/tuning/         runtime search policy options
 src/main.cpp        entry point, experiment options, and time values
 tests/              engine tests
@@ -30,6 +30,10 @@ The default evaluation starts from Arsenic's material, placement, mobility, pawn
 | `Tempo Bonus`              | 14      | -50-100 | Flat side-to-move bonus in centipawns         |
 | `Plan Bonus`               | 0       | 0-200000 | Root ordering bonus for plan-advancing moves  |
 | `Plan Extension`           | 0       | 0-1     | Search plan-advancing root moves one ply deeper |
+| `Plan LMR Matched Delta`   | 0       | 0-3     | LMR plies removed for plan-matched moves      |
+| `Plan LMR Low Confidence Extra` | 0  | 0-2     | Extra LMR plies when plan confidence is low   |
+| `Plan Confidence Threshold` | 500    | 0-1000  | Plan confidence permille for low-confidence LMR |
+| `Plan Order Bonus`         | 0       | 0-100000 | Move ordering bonus for plan moves           |
 | `Plan Count`               | 2       | 0-8     | Number of top plan options to guide the root  |
 | `Prophet Extra Percent`    | 0       | 0-300   | Extra time on positions above the criticality threshold |
 | `Prophet Threshold`        | 150     | 0-1000  | Predicted score gap in centipawns that counts as critical |
@@ -102,6 +106,8 @@ Two default-off experiments add pawn-conditioned history and bounded multi-ply e
 ## Option-space planning and Search Prophet
 
 The planner in `libtrioxide::plan` collects outpost, open-file, passed-pawn, and king-ring options for the side to move. Each option carries a shortest route over piece move geometry and any blockers on the direct line. `Plan Count` selects how many top options guide the root. Plan-advancing moves are legal moves that shorten an option's route or clear a blocker. `Plan Bonus` gives those moves a root ordering bonus, and `Plan Extension` searches them one ply deeper at the root. `Plan Gain Only` drops blocker-clearing moves and keeps only moves that shorten the option route.
+
+Plan-conditioned search is default off. When `Plan LMR Matched Delta`, `Plan LMR Low Confidence Extra`, or `Plan Order Bonus` is nonzero, the planner fills a bounded `trioxide::search::PlanContext` with up to 16 plan-advancing moves from the top `Plan Count` options. The context records the top option value as `plan_score` and `confidence = clamp(plan_score * 1000 / 200, 0, 1000)` permille. For late quiet moves (depth at least 3, move index above zero, not in check, non-PV), the search subtracts `Plan LMR Matched Delta` from the reduction when the move matches a context move (clamped at zero). When the move does not match and the context is nonempty with confidence at or below `Plan Confidence Threshold`, it adds `Plan LMR Low Confidence Extra` plies. `Plan Order Bonus` adds to the move ordering score of every context move at every ply. With an empty context or every weight zero, the search behaves exactly as the default policy. The reductions are applied after the other LMR adjustments and before the remaining-depth cap.
 
 The optional Search Prophet hook loads a `.sprp` model from `RATSBANE_PROPHET_MODEL` and computes its 30 side-to-move features at the root. When the predicted score gap reaches `Prophet Threshold`, `Prophet Extra Percent` scales the soft and hard time budgets. The model is a small criticality predictor, not an evaluation function; Ratsbane does not wire up the shared NNUE evaluation yet.
 
