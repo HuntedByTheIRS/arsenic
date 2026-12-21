@@ -116,6 +116,67 @@ ROOK_DIRS = [(-1, 0), (1, 0), (0, -1), (0, 1)]
 QUEEN_DIRS = BISHOP_DIRS + ROOK_DIRS
 PROMO_PIECES = ("q", "r", "b", "n")
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+ROOK_RIGHTS = {0: "Q", 7: "K", 56: "q", 63: "k"}
+
+
+def _build_attack_tables() -> tuple:
+    knight_targets = []
+    king_targets = []
+    pawn_white_sources = []
+    pawn_black_sources = []
+    bishop_rays = []
+    rook_rays = []
+    for sq in range(64):
+        rank, file = divmod(sq, 8)
+        knight_targets.append(tuple(
+            (rank + dr) * 8 + file + df
+            for df, dr in KNIGHT_DELTAS
+            if 0 <= file + df < 8 and 0 <= rank + dr < 8
+        ))
+        king_targets.append(tuple(
+            (rank + dr) * 8 + file + df
+            for df, dr in KING_DELTAS
+            if 0 <= file + df < 8 and 0 <= rank + dr < 8
+        ))
+        pawn_white_sources.append(tuple(
+            (rank - 1) * 8 + file + df
+            for df in (-1, 1)
+            if 0 <= file + df < 8 and 0 <= rank - 1 < 8
+        ))
+        pawn_black_sources.append(tuple(
+            (rank + 1) * 8 + file + df
+            for df in (-1, 1)
+            if 0 <= file + df < 8 and 0 <= rank + 1 < 8
+        ))
+
+        def build_rays(directions):
+            rays = []
+            for df, dr in directions:
+                ray = []
+                nf, nr = file + df, rank + dr
+                while 0 <= nf < 8 and 0 <= nr < 8:
+                    ray.append(nr * 8 + nf)
+                    nf += df
+                    nr += dr
+                rays.append(tuple(ray))
+            return tuple(rays)
+
+        bishop_rays.append(build_rays(BISHOP_DIRS))
+        rook_rays.append(build_rays(ROOK_DIRS))
+    return (
+        knight_targets, king_targets, pawn_white_sources, pawn_black_sources,
+        bishop_rays, rook_rays,
+    )
+
+
+(
+    _KNIGHT_TARGETS,
+    _KING_TARGETS,
+    _PAWN_WHITE_SOURCES,
+    _PAWN_BLACK_SOURCES,
+    _BISHOP_RAYS,
+    _ROOK_RAYS,
+) = _build_attack_tables()
 
 
 class OpeningError(Exception):
@@ -242,18 +303,39 @@ class Board:
             return False
         return is_attacked(self.board, king_sq, "b" if color == "w" else "w")
 
+    def _board_after(self, move: tuple[int, int, str | None]) -> list[str]:
+        frm, to, promo = move
+        board = self.board[:]
+        piece = board[frm]
+        is_white = piece.isupper()
+        if piece.upper() == "P" and to == self.ep and board[to] == "":
+            board[to - (8 if is_white else -8)] = ""
+        if piece.upper() == "K" and abs(to - frm) == 2:
+            if to > frm:
+                rook_from, rook_to = frm + 3, frm + 1
+            else:
+                rook_from, rook_to = frm - 4, frm - 1
+            board[rook_to] = board[rook_from]
+            board[rook_from] = ""
+        board[frm] = ""
+        if promo:
+            board[to] = promo.upper() if is_white else promo.lower()
+        else:
+            board[to] = piece
+        return board
+
     def legal_moves(self) -> list[tuple[int, int, str | None]]:
         side = self.side
         king = "K" if side == "w" else "k"
         enemy = "b" if side == "w" else "w"
         moves = []
         for move in generate_pseudo(self):
-            nb = self.apply(move)
+            board = self._board_after(move)
             try:
-                ksq = nb.board.index(king)
+                ksq = board.index(king)
             except ValueError:
                 continue
-            if not is_attacked(nb.board, ksq, enemy):
+            if not is_attacked(board, ksq, enemy):
                 moves.append(move)
         return moves
 
@@ -292,19 +374,16 @@ class Board:
         else:
             board[to] = piece
 
-        rights = set(nb.castling)
+        rights = nb.castling
         if piece == "K":
-            rights.discard("K")
-            rights.discard("Q")
+            rights = rights.replace("K", "").replace("Q", "")
         elif piece == "k":
-            rights.discard("k")
-            rights.discard("q")
-        rook_rights = {0: "Q", 7: "K", 56: "q", 63: "k"}
-        if frm in rook_rights:
-            rights.discard(rook_rights[frm])
-        if to in rook_rights:
-            rights.discard(rook_rights[to])
-        nb.castling = "".join(c for c in "KQkq" if c in rights)
+            rights = rights.replace("k", "").replace("q", "")
+        if frm in ROOK_RIGHTS:
+            rights = rights.replace(ROOK_RIGHTS[frm], "")
+        if to in ROOK_RIGHTS:
+            rights = rights.replace(ROOK_RIGHTS[to], "")
+        nb.castling = rights
 
         if piece.upper() == "P" and abs(to - frm) == 16:
             nb.ep = (frm + to) // 2
@@ -336,11 +415,19 @@ class Board:
         key = self.position_key()
         return self.history.count(key) >= 3
 
-    def san(self, move: tuple[int, int, str | None]) -> str:
+    def san(
+        self,
+        move: tuple[int, int, str | None],
+        legal: list[tuple[int, int, str | None]] | None = None,
+        next_board: "Board | None" = None,
+        in_check: bool | None = None,
+        opponent_has_legal: bool | None = None,
+    ) -> str:
         frm, to, promo = move
         piece = self.board[frm]
         piece_type = piece.upper()
-        legal = self.legal_moves()
+        if legal is None:
+            legal = self.legal_moves()
         capture = self.board[to] != "" or (
             piece_type == "P" and to == self.ep and self.board[to] == ""
         )
@@ -372,63 +459,55 @@ class Board:
             if capture:
                 text += "x"
             text += SQUARE_NAMES[to]
-        nb = self.apply(move)
-        opponent = nb.side
-        if nb.is_check(opponent):
-            text += "#" if not nb.legal_moves() else "+"
+        if next_board is None:
+            next_board = self.apply(move)
+        if in_check is None:
+            in_check = next_board.is_check(next_board.side)
+        if in_check:
+            if opponent_has_legal is None:
+                opponent_has_legal = bool(next_board.legal_moves())
+            text += "+" if opponent_has_legal else "#"
         return text
 
 
 def is_attacked(board: list[str], sq: int, by: str) -> bool:
-    rank, file = divmod(sq, 8)
     if by == "w":
-        if rank > 0:
-            if file > 0 and board[sq - 9] == "P":
-                return True
-            if file < 7 and board[sq - 7] == "P":
-                return True
+        pawn_sources = _PAWN_WHITE_SOURCES[sq]
+        pawn = "P"
     else:
-        if rank < 7:
-            if file > 0 and board[sq + 7] == "p":
-                return True
-            if file < 7 and board[sq + 9] == "p":
-                return True
+        pawn_sources = _PAWN_BLACK_SOURCES[sq]
+        pawn = "p"
+    for source in pawn_sources:
+        if board[source] == pawn:
+            return True
 
     knight = "N" if by == "w" else "n"
-    for df, dr in KNIGHT_DELTAS:
-        nf, nr = file + df, rank + dr
-        if 0 <= nf < 8 and 0 <= nr < 8 and board[nr * 8 + nf] == knight:
+    for target in _KNIGHT_TARGETS[sq]:
+        if board[target] == knight:
             return True
 
     king = "K" if by == "w" else "k"
-    for df, dr in KING_DELTAS:
-        nf, nr = file + df, rank + dr
-        if 0 <= nf < 8 and 0 <= nr < 8 and board[nr * 8 + nf] == king:
+    for target in _KING_TARGETS[sq]:
+        if board[target] == king:
             return True
 
     bishop = "B" if by == "w" else "b"
     rook = "R" if by == "w" else "r"
     queen = "Q" if by == "w" else "q"
-    for df, dr in BISHOP_DIRS:
-        nf, nr = file + df, rank + dr
-        while 0 <= nf < 8 and 0 <= nr < 8:
-            p = board[nr * 8 + nf]
+    for ray in _BISHOP_RAYS[sq]:
+        for target in ray:
+            p = board[target]
             if p:
-                if p in (bishop, queen):
+                if p == bishop or p == queen:
                     return True
                 break
-            nf += df
-            nr += dr
-    for df, dr in ROOK_DIRS:
-        nf, nr = file + df, rank + dr
-        while 0 <= nf < 8 and 0 <= nr < 8:
-            p = board[nr * 8 + nf]
+    for ray in _ROOK_RAYS[sq]:
+        for target in ray:
+            p = board[target]
             if p:
-                if p in (rook, queen):
+                if p == rook or p == queen:
                     return True
                 break
-            nf += df
-            nr += dr
     return False
 
 
@@ -618,15 +697,32 @@ def prepare_opening(entry: dict) -> dict:
     initial_fullmove = board.fullmove
     uci_moves: list[str] = []
     san_moves: list[str] = []
-    for token in entry["moves"]:
+    tokens = entry["moves"]
+    legal = board.legal_moves()
+    for index, token in enumerate(tokens):
         move = parse_uci_move(token)
         if move is None:
             raise OpeningError(f"opening {entry['name']}: invalid move {token!r}")
-        legal = board.legal_moves()
         if move not in legal:
             raise OpeningError(f"opening {entry['name']}: illegal move {token!r}")
-        san_moves.append(board.san(move))
-        board = board.apply(move)
+        next_board = board.apply(move)
+        in_check = next_board.is_check(next_board.side)
+        last = index + 1 == len(tokens)
+        if in_check or not last:
+            next_legal = next_board.legal_moves()
+        else:
+            next_legal = []
+        san_moves.append(
+            board.san(
+                move,
+                legal=legal,
+                next_board=next_board,
+                in_check=in_check,
+                opponent_has_legal=bool(next_legal) if in_check else True,
+            )
+        )
+        board = next_board
+        legal = next_legal
         uci_moves.append(token.lower())
     return {
         "name": entry["name"],
@@ -1129,7 +1225,9 @@ def play_game(
 ) -> dict:
     if abort_event is not None and abort_event.is_set():
         raise GameAborted()
-    opening = prepare_opening(opening_entry)
+    opening = opening_entry.get("_prepared")
+    if opening is None:
+        opening = prepare_opening(opening_entry)
     board: Board = opening["board"]
     base_fen = opening["base_fen"]
     base_command = f"position startpos" if base_fen is None else f"position fen {base_fen}"
@@ -1277,15 +1375,23 @@ def play_game(
                 break
             move = legal_map[best.strip().lower()]
 
-            san = board.san(move)
-            board = board.apply(move)
+            next_board = board.apply(move)
+            opponent = next_board.side
+            opponent_legal = next_board.legal_moves()
+            opponent_in_check = next_board.is_check(opponent)
+            san = board.san(
+                move,
+                legal=legal,
+                next_board=next_board,
+                in_check=opponent_in_check,
+                opponent_has_legal=bool(opponent_legal),
+            )
+            board = next_board
             all_uci.append(best.strip().lower())
             all_san.append(san)
 
-            opponent = board.side
-            opponent_legal = board.legal_moves()
             if not opponent_legal:
-                if board.is_check(opponent):
+                if opponent_in_check:
                     winner = mover
                     reason = "checkmate"
                 else:
@@ -1787,7 +1893,7 @@ def main(argv: list[str] | None = None) -> int:
     # Validate all openings before starting any games.
     for entry in openings:
         try:
-            prepare_opening(entry)
+            entry["_prepared"] = prepare_opening(entry)
         except OpeningError as exc:
             raise SystemExit(f"error: {exc}") from exc
 

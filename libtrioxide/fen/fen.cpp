@@ -1,5 +1,7 @@
 #include "trioxide/fen.hpp"
 
+#include <array>
+#include <charconv>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -20,11 +22,21 @@ using types::rank_of;
 using bitboard::popcount;
 using position::Position;
 using util::parse_unsigned;
-using util::split_fields;
 
 namespace {
 
 constexpr std::string_view kPieceLetters = "PNBRQKpnbrqk";
+
+constexpr std::array<Piece, 128> make_piece_lookup() noexcept {
+  std::array<Piece, 128> table{};
+  for (std::size_t index = 0; index < kPieceLetters.size(); ++index) {
+    table[static_cast<unsigned char>(kPieceLetters[index])] =
+        static_cast<Piece>(index + 1);
+  }
+  return table;
+}
+
+constexpr std::array<Piece, 128> kPieceFromChar = make_piece_lookup();
 
 char piece_to_char(Piece piece) noexcept {
   if (piece == Piece::None) {
@@ -34,11 +46,11 @@ char piece_to_char(Piece piece) noexcept {
 }
 
 Piece piece_from_char(char c) noexcept {
-  const auto index = kPieceLetters.find(c);
-  if (index == std::string_view::npos) {
+  const auto code = static_cast<unsigned char>(c);
+  if (code >= kPieceFromChar.size()) {
     return Piece::None;
   }
-  return static_cast<Piece>(index + 1);
+  return kPieceFromChar[code];
 }
 
 Square parse_square(std::string_view text) noexcept {
@@ -48,11 +60,10 @@ Square parse_square(std::string_view text) noexcept {
   return make_square(text[0] - 'a', text[1] - '1');
 }
 
-std::string square_to_string(Square square) {
-  std::string text(2, ' ');
-  text[0] = static_cast<char>('a' + file_of(square));
-  text[1] = static_cast<char>('1' + rank_of(square));
-  return text;
+void append_uint(std::string& text, std::uint32_t value) {
+  char buffer[16];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  text.append(buffer, result.ptr);
 }
 
 bool parse_castling(std::string_view field, CastlingRight& rights) {
@@ -85,8 +96,25 @@ bool parse_castling(std::string_view field, CastlingRight& rights) {
 }  // namespace
 
 std::optional<Position> parse_fen(std::string_view text) {
-  const auto fields = split_fields(text);
-  if (fields.size() < 4 || fields.size() > 6) {
+  std::string_view fields[6];
+  std::size_t field_count = 0;
+  for (std::size_t index = 0; index < text.size();) {
+    while (index < text.size() && text[index] == ' ') {
+      ++index;
+    }
+    if (index >= text.size()) {
+      break;
+    }
+    const std::size_t start = index;
+    while (index < text.size() && text[index] != ' ') {
+      ++index;
+    }
+    if (field_count < 6) {
+      fields[field_count] = text.substr(start, index - start);
+    }
+    ++field_count;
+  }
+  if (field_count < 4 || field_count > 6) {
     return std::nullopt;
   }
 
@@ -147,14 +175,14 @@ std::optional<Position> parse_fen(std::string_view text) {
     position.set_ep_square(ep);
   }
 
-  if (fields.size() >= 5) {
+  if (field_count >= 5) {
     std::uint32_t halfmove = 0;
     if (!parse_unsigned(fields[4], 0, halfmove)) {
       return std::nullopt;
     }
     position.set_halfmove_clock(halfmove);
   }
-  if (fields.size() >= 6) {
+  if (field_count >= 6) {
     std::uint32_t fullmove = 0;
     if (!parse_unsigned(fields[5], 1, fullmove)) {
       return std::nullopt;
@@ -172,6 +200,7 @@ std::optional<Position> parse_fen(std::string_view text) {
 
 std::string to_fen(const Position& position) {
   std::string fen;
+  fen.reserve(96);
   for (int rank = 7; rank >= 0; --rank) {
     int empty_count = 0;
     for (int file = 0; file < 8; ++file) {
@@ -218,13 +247,15 @@ std::string to_fen(const Position& position) {
   if (position.ep_square() == Square::None) {
     fen += '-';
   } else {
-    fen += square_to_string(position.ep_square());
+    const Square ep = position.ep_square();
+    fen.push_back(static_cast<char>('a' + file_of(ep)));
+    fen.push_back(static_cast<char>('1' + rank_of(ep)));
   }
 
   fen += ' ';
-  fen += std::to_string(position.halfmove_clock());
+  append_uint(fen, position.halfmove_clock());
   fen += ' ';
-  fen += std::to_string(position.fullmove_number());
+  append_uint(fen, position.fullmove_number());
   return fen;
 }
 

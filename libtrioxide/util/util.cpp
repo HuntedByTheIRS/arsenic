@@ -1,8 +1,7 @@
 #include "trioxide/util.hpp"
 
-#include <charconv>
 #include <cstddef>
-#include <system_error>
+#include <limits>
 
 namespace trioxide::util {
 
@@ -29,14 +28,19 @@ bool parse_unsigned(std::string_view text, std::uint32_t minimum, std::uint32_t&
   if (text.empty()) {
     return false;
   }
+  std::uint32_t parsed = 0;
   for (const char c : text) {
     if (c < '0' || c > '9') {
       return false;
     }
+    const std::uint32_t digit = static_cast<std::uint32_t>(c - '0');
+    constexpr std::uint32_t kMax = std::numeric_limits<std::uint32_t>::max();
+    if (parsed > (kMax - digit) / 10U) {
+      return false;
+    }
+    parsed = parsed * 10U + digit;
   }
-  std::uint32_t parsed = 0;
-  const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed < minimum) {
+  if (parsed < minimum) {
     return false;
   }
   value = parsed;
