@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -985,12 +986,13 @@ class Searcher {
     bool losses_ready = false;
   };
 
-  static bool scored_before(const ScoredMove& a,
-                            const ScoredMove& b) noexcept {
-    if (a.score != b.score) {
-      return a.score > b.score;
-    }
-    return a.move.raw() < b.move.raw();
+  static std::uint64_t picker_key(const ScoredMove& item) noexcept {
+    std::uint64_t packed = 0;
+    std::memcpy(&packed, &item, sizeof(packed));
+    // Layout is {move at bits 0..31, score at bits 32..63}. Flipping the sign
+    // bit orders signed scores descending, and inverting the low word breaks
+    // ties by ascending move encoding, matching scored_before.
+    return packed ^ 0x80000000FFFFFFFFULL;
   }
 
   static bool pick_next_scored(std::vector<ScoredMove>& list,
@@ -999,9 +1001,13 @@ class Searcher {
     if (index >= list.size()) {
       return false;
     }
+    static_assert(sizeof(ScoredMove) == sizeof(std::uint64_t));
     std::size_t best = index;
+    std::uint64_t best_key = picker_key(list[best]);
     for (std::size_t i = index + 1; i < list.size(); ++i) {
-      if (scored_before(list[i], list[best])) {
+      const std::uint64_t key = picker_key(list[i]);
+      if (key > best_key) {
+        best_key = key;
         best = i;
       }
     }
