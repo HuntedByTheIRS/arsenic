@@ -875,11 +875,26 @@ Score mobility_score(const position::Position& position, Color color,
       break;
     }
   }
+  if (!need_safe) {
+    for (int index = static_cast<int>(PieceType::Knight);
+         index <= static_cast<int>(PieceType::Queen); ++index) {
+      const Score weight = blended.mobility[index];
+      if (weight == 0) {
+        continue;
+      }
+      Bitboard pieces = position.pieces(color, static_cast<PieceType>(index));
+      while (pieces != 0) {
+        const Square square = bitboard::pop_lsb(pieces);
+        const Bitboard moves =
+            context.piece_attacks[static_cast<std::size_t>(square)] &
+            ~own_occupied;
+        total += weight * static_cast<Score>(bitboard::popcount(moves));
+      }
+    }
+    return total;
+  }
   const Bitboard enemy_pawn_attacks =
-      need_safe
-          ? context.pawn_attacks[static_cast<std::size_t>(
-                types::opposite(color))]
-          : Bitboard{0};
+      context.pawn_attacks[static_cast<std::size_t>(types::opposite(color))];
   const auto accumulate = [&](PieceType type) noexcept {
     const int index = static_cast<int>(type);
     const Score weight = blended.mobility[index];
