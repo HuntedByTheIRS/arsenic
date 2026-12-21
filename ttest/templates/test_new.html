@@ -63,6 +63,11 @@
       <label for="b_options_text">Baseline-only options</label>
       <textarea id="b_options_text" name="b_options_text" rows="2">{{ values.b_options_text }}</textarea>
     </div>
+    <div class="field field-wide">
+      <label for="stages_text">Stages (JSON, optional)</label>
+      <textarea id="stages_text" name="stages_text" rows="3" placeholder='[{"name": "stc", "control": "tc:10+0.1"}, {"name": "ltc", "control": "tc:60+0.6", "max_games": 1000}]'>{{ values.stages_text }}</textarea>
+      <p class="hint">Runs each stage in order after SPRT accepts H1, for example STC then LTC. Each stage inherits the fields above unless it sets them.</p>
+    </div>
     <div class="form-actions field-wide">
       <button type="submit" class="btn btn-primary">Create test</button>
       <a class="btn" href="{{ url_for('main.index') }}">Back to tests</a>

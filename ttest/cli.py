@@ -163,6 +163,25 @@ def cmd_create(client: Client, args: argparse.Namespace) -> int:
         payload["pull_request"] = args.pull_request
     if args.pr_url:
         payload["pr_url"] = args.pr_url
+    if args.stages_file:
+        path = Path(args.stages_file).expanduser()
+        if not path.is_file():
+            raise CliError(f"file not found: {path}")
+        try:
+            stages = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise CliError("stages file is not valid JSON") from error
+        payload["stages"] = stages
+    if args.stage:
+        stages = []
+        for item in args.stage:
+            if "=" not in item:
+                raise CliError("--stage must be NAME=CONTROL")
+            name, control = item.split("=", 1)
+            if not name.strip() or not control.strip():
+                raise CliError("--stage must be NAME=CONTROL")
+            stages.append({"name": name.strip(), "control": control.strip()})
+        payload["stages"] = stages
     options: dict[str, str] = {}
     a_options: dict[str, str] = {}
     b_options: dict[str, str] = {}
@@ -343,6 +362,222 @@ def cmd_builds(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tournament_create(client: Client, args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "name": args.name,
+        "base_ref": args.base or "main",
+        "network_ids": args.networks,
+    }
+    for key in ("time_control", "max_games", "chunk_games", "elo0", "elo1",
+                "alpha", "beta"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    result = client.request(
+        "POST", "/api/admin/nnue/tournaments", payload, admin=True
+    )
+    tournament = result["tournament"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"tournament #{tournament['id']} {tournament['status']} "
+            f"{tournament['match_count']} matches"
+        )
+    return 0
+
+
+def cmd_tournaments(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/nnue/tournaments", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for item in result.get("tournaments", []):
+        print(
+            f"#{item['id']} {item['status']} {item['name']} "
+            f"networks {item['network_ids']} "
+            f"matches {item['completed_matches']}/{item['match_count']}"
+        )
+    return 0
+
+
+def cmd_tournament_show(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "GET", f"/api/admin/nnue/tournaments/{args.id}", admin=True
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    tournament = result["tournament"]
+    print(
+        f"tournament #{tournament['id']} {tournament['status']} "
+        f"{tournament['name']} ({tournament['completed_matches']}/"
+        f"{tournament['match_count']} matches)"
+    )
+    for row in tournament.get("standings", []):
+        print(
+            f"  net {row['network_id']}: games {row['games']} "
+            f"W/D/L {row['wins']}/{row['draws']}/{row['losses']} "
+            f"score {row['score_pct']:.1f}%"
+        )
+    return 0
+
+
+def cmd_tournament_cancel(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "POST", f"/api/admin/nnue/tournaments/{args.id}/cancel",
+        {"reason": args.reason}, admin=True,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        tournament = result["tournament"]
+        print(f"tournament #{tournament['id']} is now {tournament['status']}")
+    return 0
+
+
+def cmd_bisect_create(client: Client, args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "good_ref": args.good,
+        "bad_ref": args.bad,
+    }
+    for key in ("name", "time_control", "max_games", "chunk_games",
+                "elo0", "elo1", "alpha", "beta", "target"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    result = client.request("POST", "/api/admin/bisects", payload, admin=True)
+    bisect = result["bisect"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"bisect #{bisect['id']} {bisect['status']} "
+            f"{bisect['low_sha'][:12]}..{bisect['high_sha'][:12]} "
+            f"probe test #{bisect.get('current_test_id') or '-'}"
+        )
+    return 0
+
+
+def cmd_bisects(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/bisects", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for bisect in result.get("bisects", []):
+        print(
+            f"#{bisect['id']} {bisect['status']} {bisect['name']} "
+            f"{bisect['low_sha'][:12]}..{bisect['high_sha'][:12]} "
+            f"first_bad {bisect.get('first_bad_sha', '')[:12] or '-'} "
+            f"steps {len(bisect.get('steps', []))}"
+        )
+    return 0
+
+
+def cmd_bisect_show(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", f"/api/admin/bisects/{args.id}", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    bisect = result["bisect"]
+    print(
+        f"bisect #{bisect['id']} {bisect['status']} {bisect['name']}: "
+        f"low {bisect['low_sha'][:12]} high {bisect['high_sha'][:12]} "
+        f"first_bad {bisect.get('first_bad_sha', '')[:12] or '-'}"
+    )
+    for step in bisect.get("steps", []):
+        print(
+            f"  test #{step['test_id']} {step['status']} "
+            f"{step['candidate_sha'][:12]} vs {step['base_sha'][:12]} "
+            f"LLR {step['llr']:+.2f}"
+        )
+    return 0
+
+
+def cmd_bisect_cancel(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "POST", f"/api/admin/bisects/{args.id}/cancel",
+        {"reason": args.reason}, admin=True,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        bisect = result["bisect"]
+        print(f"bisect #{bisect['id']} is now {bisect['status']}")
+    return 0
+
+
+def cmd_telemetry_import(client: Client, args: argparse.Namespace) -> int:
+    if args.file:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            raise CliError(f"file not found: {path}")
+        output = path.read_text(encoding="utf-8", errors="replace")
+    else:
+        output = sys.stdin.read()
+    payload: dict[str, Any] = {
+        "label": args.label,
+        "commit_sha": args.commit or "",
+        "target": args.target or "",
+        "depth": args.depth,
+        "output": output,
+    }
+    result = client.request("POST", "/api/admin/telemetry", payload, admin=True)
+    run = result["run"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"telemetry run #{run['id']} {run['label'] or run['commit_sha'][:12]} "
+            f"depth {run['depth']} positions {run['positions']} "
+            f"nodes {run['summary'].get('nodes', 0)}"
+        )
+    return 0
+
+
+def cmd_telemetry_runs(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/telemetry", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    runs = result.get("runs", [])
+    if not runs:
+        print("No telemetry runs.")
+        return 0
+    for run in runs:
+        summary = run.get("summary", {})
+        print(
+            f"#{run['id']} {run['label'] or run['commit_sha'][:12]} "
+            f"depth {run['depth']} positions {run['positions']} "
+            f"nodes {summary.get('nodes', 0)} "
+            f"tt_hit_rate {run['rates'].get('tt_hit_rate')}"
+        )
+    return 0
+
+
+def cmd_telemetry_compare(client: Client, args: argparse.Namespace) -> int:
+    query = urllib.parse.urlencode(
+        {"baseline": str(args.baseline), "candidate": str(args.candidate)}
+    )
+    result = client.request("GET", f"/api/admin/telemetry/compare?{query}", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    print(
+        f"baseline #{args.baseline} vs candidate #{args.candidate}"
+    )
+    for key, item in result.get("counters", {}).items():
+        delta = item.get("delta")
+        pct = item.get("pct")
+        delta_text = "-" if delta is None else f"{delta:+d}"
+        pct_text = "-" if pct is None else f"{pct:+.1f}%"
+        print(
+            f"{key}: {item.get('baseline')} -> {item.get('candidate')} "
+            f"({delta_text}, {pct_text})"
+        )
+    return 0
+
+
 def cmd_workers(client: Client, args: argparse.Namespace) -> int:
     result = client.request("GET", "/api/workers")
     if args.json:
@@ -402,6 +637,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--b-option", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--pull-request", type=int, default=None)
     p.add_argument("--pr-url", default="")
+    p.add_argument("--stage", action="append", default=[], metavar="NAME=CONTROL", help="ordered test stage, repeatable")
+    p.add_argument("--stages-file", default="", help="JSON list of stage objects")
     p.set_defaults(func=cmd_create)
 
     p = sub.add_parser("status", parents=[common], help="show server or test status")
@@ -431,6 +668,75 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("workers", parents=[common], help="list workers")
     p.set_defaults(func=cmd_workers)
+
+    p = sub.add_parser("nnue-tournament", parents=[common], help="start an automatic NNUE tournament")
+    p.add_argument("--name", default="")
+    p.add_argument("--base", default="main")
+    p.add_argument("--networks", required=True, help="comma-separated network ids or official")
+    p.add_argument("--time-control", default="")
+    p.add_argument("--max-games", type=int, default=None)
+    p.add_argument("--chunk-games", type=int, default=None)
+    p.add_argument("--elo0", type=float, default=None)
+    p.add_argument("--elo1", type=float, default=None)
+    p.add_argument("--alpha", type=float, default=None)
+    p.add_argument("--beta", type=float, default=None)
+    p.set_defaults(func=cmd_tournament_create)
+
+    p = sub.add_parser("nnue-tournaments", parents=[common], help="list NNUE tournaments")
+    p.set_defaults(func=cmd_tournaments)
+
+    p = sub.add_parser("nnue-tournament-show", parents=[common], help="show a tournament")
+    p.add_argument("id", type=int)
+    p.set_defaults(func=cmd_tournament_show)
+
+    p = sub.add_parser("nnue-tournament-cancel", parents=[common], help="cancel a tournament")
+    p.add_argument("id", type=int)
+    p.add_argument("--reason", default="cancelled by admin")
+    p.set_defaults(func=cmd_tournament_cancel)
+
+    p = sub.add_parser("bisect", parents=[common], help="start automatic regression bisection")
+    p.add_argument("--good", required=True, help="known good ref or commit")
+    p.add_argument("--bad", required=True, help="known bad ref or commit")
+    p.add_argument("--name", default="")
+    p.add_argument("--time-control", default="")
+    p.add_argument("--max-games", type=int, default=None)
+    p.add_argument("--chunk-games", type=int, default=None)
+    p.add_argument("--elo0", type=float, default=None)
+    p.add_argument("--elo1", type=float, default=None)
+    p.add_argument("--alpha", type=float, default=None)
+    p.add_argument("--beta", type=float, default=None)
+    p.add_argument("--target", default="")
+    p.set_defaults(func=cmd_bisect_create)
+
+    p = sub.add_parser("bisects", parents=[common], help="list bisections")
+    p.set_defaults(func=cmd_bisects)
+
+    p = sub.add_parser("bisect-show", parents=[common], help="show a bisection")
+    p.add_argument("id", type=int)
+    p.set_defaults(func=cmd_bisect_show)
+
+    p = sub.add_parser("bisect-cancel", parents=[common], help="cancel a bisection")
+    p.add_argument("id", type=int)
+    p.add_argument("--reason", default="cancelled by admin")
+    p.set_defaults(func=cmd_bisect_cancel)
+
+    p = sub.add_parser("telemetry-import", parents=[common], help="import benchstats output")
+    p.add_argument("--file", default="", help="benchstats output file (default stdin)")
+    p.add_argument("--label", default="")
+    p.add_argument("--commit", default="")
+    p.add_argument("--target", default="")
+    p.add_argument("--depth", type=int, default=0)
+    p.set_defaults(func=cmd_telemetry_import)
+
+    p = sub.add_parser("telemetry-runs", parents=[common], help="list telemetry runs")
+    p.set_defaults(func=cmd_telemetry_runs)
+
+    p = sub.add_parser(
+        "telemetry-compare", parents=[common], help="compare two telemetry runs"
+    )
+    p.add_argument("baseline", type=int)
+    p.add_argument("candidate", type=int)
+    p.set_defaults(func=cmd_telemetry_compare)
 
     return parser
 

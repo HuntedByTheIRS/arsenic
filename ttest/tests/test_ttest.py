@@ -25,7 +25,10 @@ from ttest.builds import BuildManager  # noqa: E402
 from ttest.config import Config, host_target  # noqa: E402
 from ttest.repo import GitError  # noqa: E402
 from ttest.service import TTestService  # noqa: E402
-from ttest.stats import sprt_state  # noqa: E402
+from ttest.stats import (  # noqa: E402
+    elo_chart, elo_progression, normalize_pair_counts, pentanomial_state,
+    sprt_state,
+)
 from ttest.validation import (  # noqa: E402
     ValidationError, normalize_control, parse_option_lines, validate_target,
 )
@@ -38,6 +41,7 @@ CANDIDATE2_SHA = "4" * 40
 
 class FakeRepo:
     def __init__(self) -> None:
+        self.linear: list[str] = []
         self.refs = {
             "main": BASE_SHA,
             BASE_SHA: BASE_SHA,
@@ -56,7 +60,24 @@ class FakeRepo:
     def resolve_ref(self, ref: str) -> str:
         if ref in self.refs:
             return self.refs[ref]
+        if ref in self.linear:
+            return ref
         raise GitError(f"ref {ref} was not found")
+
+    def parent_of(self, sha: str) -> str:
+        if sha in self.linear:
+            index = self.linear.index(sha)
+            if index > 0:
+                return self.linear[index - 1]
+        raise GitError(f"commit {sha[:12]} has no parent")
+
+    def commits_between(self, good: str, bad: str) -> list[str]:
+        if good in self.linear and bad in self.linear:
+            start = self.linear.index(good)
+            end = self.linear.index(bad)
+            if end > start:
+                return self.linear[start + 1:end + 1]
+        raise GitError("no commits found between the good and bad revisions")
 
     def worktree_add(self, directory: Path, sha: str) -> None:
         raise AssertionError("build thread is disabled in tests")
@@ -196,18 +217,21 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         return response.get_json()
 
-    def register_worker(self, key: str, name: str = "test-worker", target: str | None = None) -> dict[str, Any]:
-        response = self.client.post(
-            "/api/worker/register",
-            json={
-                "name": name,
-                "target": target or host_target(),
-                "cpu_count": 4,
-                "concurrency": 2,
-                "version": "2.0",
-                "key": key,
-            },
-        )
+    def register_worker(
+        self, key: str, name: str = "test-worker", target: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "target": target or host_target(),
+            "cpu_count": 4,
+            "concurrency": 2,
+            "version": "2.0",
+            "key": key,
+        }
+        if extra:
+            payload.update(extra)
+        response = self.client.post("/api/worker/register", json=payload)
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
         return response.get_json()
 
@@ -775,11 +799,519 @@ class TTestCase(unittest.TestCase):
             for _ in range(90):
                 reference.add_score(0.0)
             self.assertAlmostEqual(state["llr"], reference.llr, places=9)
-        from ttest.worker import Worker, parse_summary
+            counts = module.pair_score_counts([
+                {"game": 1, "winner": "A"}, {"game": 2, "winner": "A"},
+                {"game": 3, "winner": "A"}, {"game": 4, "winner": "B"},
+            ])
+            self.assertEqual(counts, [0, 0, 1, 0, 1])
+        from ttest.worker import Worker, parse_pair_results, parse_summary
 
         self.assertEqual(parse_summary("Games: 4\nfoo wins: 1, draws: 2, bar wins: 1\n"), (1, 2, 1))
         with self.assertRaises(Exception):
             parse_summary("nothing useful")
+        self.assertEqual(
+            parse_pair_results(
+                "Pair results: 0-2: 1, 0.5-1.5: 2, 1-1: 0, 1.5-0.5: 0, 2-0: 3\n"
+            ),
+            [1, 2, 0, 0, 3],
+        )
+        self.assertIsNone(parse_pair_results("no pairs"))
+
+    def test_pentanomial_stats_and_elo_progression(self) -> None:
+        self.assertEqual(normalize_pair_counts([1, 2, 0, 0, 1]), [1, 2, 0, 0, 1])
+        self.assertEqual(
+            normalize_pair_counts({"0": 1, "0.5": 2, "1": 0, "1.5": 0, "2": 1}),
+            [1, 2, 0, 0, 1],
+        )
+        with self.assertRaises(ValueError):
+            normalize_pair_counts([1, 2, 3])
+        with self.assertRaises(ValueError):
+            normalize_pair_counts([1, -1, 0, 0, 0])
+        state = pentanomial_state([2, 1, 4, 1, 2])
+        self.assertEqual(state["pairs"], 10)
+        self.assertEqual(state["games"], 20)
+        self.assertAlmostEqual(state["score"], 0.5)
+        self.assertAlmostEqual(state["elo"], 0.0)
+        self.assertGreater(state["variance"], 0.0)
+        self.assertGreater(state["elo_error"], 0.0)
+        self.assertLess(state["elo_ci_low"], 0.0)
+        self.assertGreater(state["elo_ci_high"], 0.0)
+        uneven = pentanomial_state([0, 0, 1, 1, 8])
+        self.assertGreater(uneven["score"], 0.5)
+        self.assertLess(uneven["variance"], pentanomial_state([5, 0, 0, 0, 5])["variance"])
+        empty = pentanomial_state([0, 0, 0, 0, 0])
+        self.assertEqual(empty["pairs"], 0)
+        self.assertIsNone(empty["elo"])
+        # End-to-end pair results on a chunk.
+        worker, headers, admin = self.make_worker_ready("penta")
+        self.create_test_via_api()
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        chunk_id = claim["chunk"]["id"]
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={
+                "games": 2, "wins": 1, "draws": 1, "losses": 0,
+                "pair_results": [0, 0, 1, 0, 0],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        detail = self.client.get("/api/tests/1").get_json()["test"]
+        self.assertEqual(detail["pentanomial"]["pair_counts"], [0, 0, 1, 0, 0])
+        self.assertAlmostEqual(detail["pentanomial"]["score"], 0.5)
+        self.assertEqual(detail["chunks"][0]["pair_counts"], [0, 0, 1, 0, 0])
+        self.assertTrue(detail["elo_history"])
+        self.assertTrue(detail["elo_chart"]["has_data"])
+        progression = elo_progression(detail["chunks"])
+        self.assertEqual(progression[0]["method"], "pentanomial")
+        self.assertTrue(elo_chart(progression)["has_data"])
+        # Mismatched pair totals are rejected.
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        if claim.get("chunk"):
+            response = self.client.post(
+                f"/api/worker/chunk/{claim['chunk']['id']}/result",
+                headers=headers,
+                json={"games": 2, "wins": 1, "draws": 1, "losses": 0,
+                      "pair_results": [1, 1, 0, 0, 0]},
+            )
+            self.assertEqual(response.status_code, 400)
+
+    def test_automatic_nnue_tournament(self) -> None:
+        from ttest.worker import Worker
+        import base64
+
+        admin = self.make_admin_client()
+        user = self.make_user("netplayer")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_tournament_key"
+        self.db.create_worker_token(user["id"], "tournament", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        blobs: list[bytes] = []
+        ids: list[int] = []
+        for seed in (21, 22):
+            blob, _ = nnue.serialize_nnue(nnue.init_weights(8, seed))
+            blobs.append(blob)
+            response = self.client.post(
+                "/api/nnue/submit",
+                json={
+                    "filename": f"net-{seed}.nnue",
+                    "nnue_b64": base64.b64encode(blob).decode(),
+                    "metadata": {"positions": 10},
+                },
+                headers=headers,
+            )
+            self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+            candidate_id = response.get_json()["id"]
+            ids.append(candidate_id)
+            self.post_form(admin, f"/admin/nnue/candidates/{candidate_id}/accept", {})
+        worker, worker_headers, _ = self.make_worker_ready("tourney")
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "name": "round robin",
+                "base_ref": "main",
+                "network_ids": ids,
+                "time_control": "depth:1",
+                "max_games": 2,
+                "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        tournament = response.get_json()["tournament"]
+        tournament_id = tournament["id"]
+        self.assertEqual(tournament["status"], "running")
+        self.assertEqual(tournament["match_count"], 1)
+        self.assertEqual(tournament["matches"][0]["network_a"], ids[0])
+        self.assertEqual(tournament["matches"][0]["network_b"], ids[1])
+        test_id = tournament["matches"][0]["test_id"]
+        test = self.db.get_test(test_id)
+        self.assertEqual(test["base_sha"], BASE_SHA)
+        self.assertEqual(test["candidate_sha"], BASE_SHA)
+        self.upload_build(BASE_SHA, host_target(), b"tournament-build")
+        claim = self.client.post("/api/worker/claim", headers=worker_headers).get_json()
+        self.assertEqual(claim["test"]["id"], test_id)
+        networks = claim["networks"]
+        self.assertEqual(networks["candidate"]["id"], ids[0])
+        self.assertEqual(networks["baseline"]["id"], ids[1])
+        download = self.client.get(
+            networks["candidate"]["download_path"], headers=worker_headers
+        )
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, blobs[0])
+        self.assertEqual(
+            download.headers["X-Checksum-Sha256"], networks["candidate"]["sha256"]
+        )
+        self.assertEqual(
+            self.client.get(networks["candidate"]["download_path"]).status_code, 401
+        )
+        dummy = Worker.__new__(Worker)
+        dummy.match_script = ROOT / "tools" / "match.py"
+        command = dummy.build_match_command(
+            {"control": {"depth": 1}, "options": {}, "a_options": {}, "b_options": {}},
+            {"games": 2, "seed": 1}, Path("/tmp/a"), Path("/tmp/b"),
+            Path("/tmp/out.pgn"),
+            networks={"candidate": Path("/tmp/net1.nnue"), "baseline": Path("/tmp/net2.nnue")},
+        )
+        self.assertIn("EvalFile=/tmp/net1.nnue", command)
+        self.assertIn("EvalFile=/tmp/net2.nnue", command)
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=worker_headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        final = self.client.get(
+            f"/api/admin/nnue/tournaments/{tournament_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["tournament"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["completed_matches"], 1)
+        standings = {row["network_id"]: row for row in final["standings"]}
+        self.assertEqual(standings[ids[0]]["games"], 2)
+        self.assertEqual(standings[ids[0]]["wins"], 2)
+        self.assertAlmostEqual(standings[ids[0]]["score_pct"], 100.0)
+        self.assertEqual(standings[ids[1]]["losses"], 2)
+        self.assertEqual(standings[ids[0]]["network_id"], final["standings"][0]["network_id"])
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "base_ref": "main", "network_ids": [ids[0], 9999],
+                "time_control": "depth:1", "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 400)
+        listed = self.client.get(
+            "/api/admin/nnue/tournaments",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["tournaments"]
+        self.assertEqual(len(listed), 1)
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "base_ref": "main", "network_ids": ids, "time_control": "depth:1",
+                "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        second = response.get_json()["tournament"]
+        response = self.client.post(
+            f"/api/admin/nnue/tournaments/{second['id']}/cancel",
+            json={"reason": "no longer needed"},
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["tournament"]["status"], "cancelled")
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/nnue/tournaments/999",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code,
+            404,
+        )
+
+    def test_hardware_normalized_worker_metrics(self) -> None:
+        from ttest.stats import hardware_normalized_metrics
+
+        metrics = hardware_normalized_metrics(1_000_000, 500, 4, 4_000_000)
+        self.assertAlmostEqual(metrics["nps"], 2_000_000.0)
+        self.assertAlmostEqual(metrics["nps_per_core"], 500_000.0)
+        self.assertAlmostEqual(metrics["bench_factor"], 0.5)
+        self.assertIsNone(hardware_normalized_metrics(0, 500)["nps"])
+        user = self.make_user("hardware")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_hw_key"
+        self.db.create_worker_token(user["id"], "hw", token_hash(raw_key), 1.0)
+        worker = self.register_worker(
+            raw_key, name="hw-worker",
+            extra={"cpu_model": "Test CPU 8-core", "bench_nps": 4_000_000},
+        )
+        self.assertEqual(worker["status"], "pending")
+        admin = self.make_admin_client()
+        self.post_form(admin, f"/admin/workers/{worker['worker_id']}/approve", {})
+        headers = self.worker_headers(worker["secret"])
+        self.create_test_via_api()
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={
+                "games": 2, "wins": 1, "draws": 0, "losses": 1,
+                "nodes": 1_000_000, "elapsed_ms": 500,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        detail = self.client.get("/api/tests/1").get_json()["test"]
+        self.assertEqual(detail["hardware"]["samples"], 1)
+        self.assertAlmostEqual(detail["hardware"]["nps"], 2_000_000.0)
+        self.assertAlmostEqual(detail["hardware"]["nps_per_core"], 500_000.0)
+        chunk = detail["chunks"][0]
+        self.assertAlmostEqual(chunk["hardware"]["nps"], 2_000_000.0)
+        self.assertEqual(chunk["worker_cpu_model"], "Test CPU 8-core")
+        workers = self.client.get("/api/workers").get_json()["workers"]
+        stored = next(item for item in workers if item["id"] == worker["worker_id"])
+        self.assertEqual(stored["cpu_model"], "Test CPU 8-core")
+        self.assertAlmostEqual(stored["nps_per_core"], 1_000_000.0)
+        response = self.client.post(
+            "/api/worker/register",
+            json={
+                "name": "bad-hw", "target": target, "cpu_count": 2,
+                "concurrency": 1, "key": raw_key, "bench_nps": -5,
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_automatic_regression_bisection(self) -> None:
+        commits = [f"{index + 10:040x}" for index in range(5)]
+        self.repo.linear = commits
+        for sha in commits:
+            self.repo.refs[sha] = sha
+        worker, headers, admin = self.make_worker_ready("bisecter")
+        response = self.client.post(
+            "/api/admin/bisects",
+            json={
+                "good_ref": commits[0],
+                "bad_ref": commits[4],
+                "name": "regression hunt",
+                "time_control": "depth:1",
+                "max_games": 2,
+                "chunk_games": 2,
+                "elo0": 0.0,
+                "elo1": 1000.0,
+                "alpha": 0.49,
+                "beta": 0.49,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        bisect = response.get_json()["bisect"]
+        bisect_id = bisect["id"]
+        self.assertEqual(bisect["status"], "running")
+        self.assertEqual(bisect["current_test"]["candidate_sha"], commits[2])
+        self.assertEqual(bisect["current_test"]["base_sha"], commits[1])
+        target = host_target()
+        for sha in commits:
+            self.upload_build(sha, target, f"build-{sha[:4]}".encode())
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["test"]["candidate_sha"], commits[2])
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 0, "draws": 0, "losses": 2},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        mid = self.client.get(
+            f"/api/admin/bisects/{bisect_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["bisect"]
+        self.assertEqual(mid["status"], "running")
+        self.assertEqual(mid["high_sha"], commits[2])
+        self.assertEqual(mid["low_sha"], commits[0])
+        self.assertEqual(len(mid["steps"]), 1)
+        self.assertEqual(mid["current_test"]["candidate_sha"], commits[1])
+        self.assertEqual(mid["current_test"]["base_sha"], commits[0])
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["test"]["candidate_sha"], commits[1])
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        final = self.client.get(
+            f"/api/admin/bisects/{bisect_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["bisect"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["finish_reason"], "first_bad")
+        self.assertEqual(final["first_bad_sha"], commits[2])
+        self.assertEqual(len(final["steps"]), 2)
+        self.assertIsNone(final["current_test_id"])
+        listed = self.client.get(
+            "/api/admin/bisects", headers={"Authorization": "Bearer admin-token"}
+        ).get_json()["bisects"]
+        self.assertEqual(len(listed), 1)
+        # A second bisect can be cancelled while its first probe runs.
+        response = self.client.post(
+            "/api/admin/bisects",
+            json={
+                "good_ref": commits[0], "bad_ref": commits[4],
+                "time_control": "depth:1", "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        second = response.get_json()["bisect"]
+        response = self.client.post(
+            f"/api/admin/bisects/{second['id']}/cancel",
+            json={"reason": "superseded"},
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 200)
+        cancelled = response.get_json()["bisect"]
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/bisects/999",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code,
+            404,
+        )
+
+    def test_stc_ltc_stage_configuration_and_transition(self) -> None:
+        worker, headers, admin = self.make_worker_ready("stager")
+        strict_sprt = {"elo0": 0.0, "elo1": 1000.0, "alpha": 0.49, "beta": 0.49}
+        test = self.create_test_via_api(
+            stages=[
+                {
+                    "name": "stc", "control": "tc:10+0.1",
+                    "max_games": 2, "chunk_games": 2, "sprt": strict_sprt,
+                },
+                {
+                    "name": "ltc", "control": "tc:60+0.6",
+                    "max_games": 2, "chunk_games": 2, "sprt": strict_sprt,
+                },
+            ]
+        )
+        self.assertEqual(test["config"]["control"], {"tc": "10+0.1"})
+        self.assertEqual(len(test["config"]["stages"]), 2)
+        self.assertEqual(test["stage_index"], 0)
+        self.assertEqual(test["stage_count"], 2)
+        self.assertEqual(test["stage_name"], "stc")
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["chunk"]["stage"], 0)
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0,
+                  "pair_results": [0, 0, 0, 0, 1]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        body = response.get_json()
+        self.assertTrue(body["stage_advanced"])
+        self.assertFalse(body["finished"])
+        advanced = body["test"]
+        self.assertEqual(advanced["status"], "running")
+        self.assertEqual(advanced["stage_index"], 1)
+        self.assertEqual(advanced["games"], 0)
+        config = json.loads(advanced["config_json"])
+        self.assertEqual(config["control"], {"tc": "60+0.6"})
+        self.assertEqual(len(json.loads(advanced["stage_results_json"])), 1)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        self.assertEqual(claim["chunk"]["stage"], 1)
+        self.assertEqual(claim["test"]["config"]["control"], {"tc": "60+0.6"})
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0,
+                  "pair_results": [0, 0, 0, 0, 1]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        body = response.get_json()
+        self.assertTrue(body["finished"])
+        self.assertEqual(body["test"]["status"], "passed")
+        detail = self.client.get(f"/api/tests/{test['id']}").get_json()["test"]
+        self.assertEqual(detail["stage_index"], 1)
+        self.assertEqual(len(detail["stage_results"]), 2)
+        self.assertEqual(detail["stage_results"][0]["name"], "stc")
+        self.assertEqual(detail["stage_results"][1]["name"], "ltc")
+        for bad_stages in ("notalist", [{"control": "bogus"}], [{}] * 9):
+            response = self.client.post(
+                "/api/admin/tests",
+                json={
+                    "base_ref": "main", "candidate_ref": "candidate",
+                    "time_control": "depth:1", "stages": bad_stages,
+                },
+                headers={"Authorization": "Bearer admin-token"},
+            )
+            self.assertEqual(response.status_code, 400)
+
+    def test_search_telemetry_import_and_comparison(self) -> None:
+        from ttest.telemetry import parse_benchstats
+
+        baseline_text = (
+            "info string benchstats 1/2 depth 2 nodes 1000 quiescence_nodes 200 "
+            "tt_probes 500 tt_hits 100 tt_cutoffs 5 cutoffs 50 first_move_cutoffs 30 "
+            "null_move_attempts 20 null_move_successes 5 probcut_attempts 10 "
+            "probcut_successes 2 lmr_reductions 40 lmr_researches 4\n"
+            "info string benchstats 2/2 depth 2 nodes 2000 quiescence_nodes 400 "
+            "tt_probes 900 tt_hits 180 tt_cutoffs 8 cutoffs 70 first_move_cutoffs 45 "
+            "null_move_attempts 30 null_move_successes 9 probcut_attempts 12 "
+            "probcut_successes 3 lmr_reductions 50 lmr_researches 5\n"
+            "info string benchstats summary positions 2 depth 2 nodes 3000 "
+            "quiescence_nodes 600 tt_probes 1400 tt_hits 280 tt_cutoffs 13 "
+            "cutoffs 120 first_move_cutoffs 75 null_move_attempts 50 "
+            "null_move_successes 14 probcut_attempts 22 probcut_successes 5 "
+            "lmr_reductions 90 lmr_researches 9\n"
+        )
+        parsed = parse_benchstats(baseline_text)
+        self.assertEqual(parsed["depth"], 2)
+        self.assertEqual(parsed["positions_count"], 2)
+        self.assertEqual(parsed["summary"]["counters"]["nodes"], 3000)
+        with self.assertRaises(ValueError):
+            parse_benchstats("not benchstats")
+        headers = {"Authorization": "Bearer admin-token"}
+        response = self.client.post(
+            "/api/admin/telemetry",
+            json={"label": "base", "commit_sha": BASE_SHA, "output": baseline_text},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        base_run = response.get_json()["run"]
+        self.assertEqual(base_run["summary"]["nodes"], 3000)
+        self.assertAlmostEqual(base_run["rates"]["tt_hit_rate"], 0.2)
+        candidate_text = baseline_text.replace(
+            "cutoffs 120 first_move_cutoffs 75", "cutoffs 150 first_move_cutoffs 90"
+        ).replace("nodes 3000", "nodes 2700")
+        response = self.client.post(
+            "/api/admin/telemetry",
+            json={
+                "label": "candidate", "commit_sha": CANDIDATE_SHA,
+                "summary": {"nodes": 2700, "cutoffs": 150, "first_move_cutoffs": 90,
+                            "tt_probes": 1400, "tt_hits": 300},
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        cand_run = response.get_json()["run"]
+        response = self.client.get(
+            f"/api/admin/telemetry/compare?baseline={base_run['id']}&candidate={cand_run['id']}",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        comparison = response.get_json()
+        self.assertEqual(comparison["counters"]["nodes"]["delta"], -300)
+        self.assertAlmostEqual(comparison["counters"]["nodes"]["pct"], -10.0)
+        self.assertEqual(comparison["counters"]["cutoffs"]["delta"], 30)
+        self.assertGreater(comparison["rates"]["tt_hit_rate"]["delta"], 0.0)
+        listed = self.client.get("/api/admin/telemetry", headers=headers).get_json()
+        self.assertEqual(len(listed["runs"]), 2)
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/telemetry/compare?baseline=99&candidate=1", headers=headers
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post("/api/admin/telemetry", json={"summary": {}}, headers=headers).status_code,
+            400,
+        )
+        unauthorized = self.client.get(
+            "/api/admin/telemetry", headers={"Authorization": "Bearer wrong"}
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertIn("admin authentication", unauthorized.get_data(as_text=True))
 
     def test_password_change(self) -> None:
         self.make_user("changer", "oldpassword1")
@@ -886,6 +1418,80 @@ class TTestCase(unittest.TestCase):
             sorted(path.name for path in prune_dir.iterdir()),
             ["arsenic-v3.nnue", "arsenic-v4.nnue", "weights-v3.npz", "weights-v4.npz"],
         )
+
+    def test_nnue_lineage_metadata(self) -> None:
+        admin = self.make_admin_client()
+        user = self.make_user("lineage")
+        from ttest.auth import token_hash
+        import base64
+
+        raw_key = "ttw_lineage_key"
+        self.db.create_worker_token(user["id"], "lineage", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        base_blob, _ = nnue.serialize_nnue(nnue.init_weights(8, 11))
+        base_sha = hashlib.sha256(base_blob).hexdigest()
+        response = self.client.post(
+            "/api/nnue/submit",
+            json={
+                "filename": "base.nnue",
+                "nnue_b64": base64.b64encode(base_blob).decode(),
+                "metadata": {"positions": 100},
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        base_id = response.get_json()["id"]
+        self.post_form(admin, f"/admin/nnue/candidates/{base_id}/accept", {})
+        child_blob, _ = nnue.serialize_nnue(nnue.init_weights(8, 12))
+        child_sha = hashlib.sha256(child_blob).hexdigest()
+        response = self.client.post(
+            "/api/nnue/submit",
+            json={
+                "filename": "child.nnue",
+                "nnue_b64": base64.b64encode(child_blob).decode(),
+                "metadata": {
+                    "positions": 200,
+                    "init_net": {"name": "base.nnue", "sha256": base_sha},
+                    "match_results": [
+                        {
+                            "opponent_sha256": base_sha, "opponent": "base",
+                            "games": 20, "wins": 7, "draws": 10, "losses": 3,
+                            "elo": 35.0, "control": "tc:10+0.1",
+                        }
+                    ],
+                },
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        child_id = response.get_json()["id"]
+        row = self.db.nnue_candidate_by_id(child_id)
+        self.assertEqual(row["parent_sha256"], base_sha)
+        metadata = json.loads(row["metadata_json"])
+        self.assertEqual(metadata["parent_sha256"], base_sha)
+        self.assertEqual(len(metadata["lineage"]), 1)
+        self.assertEqual(metadata["lineage"][0]["sha256"], base_sha)
+        self.assertEqual(metadata["lineage"][0]["kind"], "candidate")
+        self.assertEqual(metadata["match_results"][0]["elo"], 35.0)
+        self.assertEqual(self.client.get(f"/api/nnue/lineage/{child_sha}").get_json()["candidates"], [])
+        self.post_form(admin, f"/admin/nnue/candidates/{child_id}/accept", {})
+        lineage = self.client.get(f"/api/nnue/lineage/{child_sha}")
+        self.assertEqual(lineage.status_code, 200, lineage.get_data(as_text=True))
+        body = lineage.get_json()
+        self.assertEqual(body["ancestors"][0]["sha256"], base_sha)
+        self.assertEqual([item["id"] for item in body["candidates"]], [child_id])
+        self.assertEqual(body["match_results"][0]["games"], 20)
+        self.assertEqual(self.client.get("/api/nnue/lineage/not-a-sha").status_code, 404)
+        # Promoting records lineage in the manifest.
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{child_id}/promote", {"verified": "1"}
+        )
+        self.assertEqual(response.status_code, 302)
+        manifest = json.loads(
+            (self.config.data_dir / "nnue" / "published" / "manifest.json").read_text()
+        )
+        self.assertEqual(manifest["parent_sha256"], base_sha)
+        self.assertEqual(manifest["lineage"][0]["sha256"], base_sha)
 
     def test_nnue_offline_submission_and_review(self) -> None:
         admin = self.make_admin_client()

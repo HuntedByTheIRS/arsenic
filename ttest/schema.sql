@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS workers (
   cpu_count INTEGER NOT NULL,
   concurrency INTEGER NOT NULL,
   version TEXT NOT NULL DEFAULT '',
+  cpu_model TEXT NOT NULL DEFAULT '',
+  bench_nps INTEGER NOT NULL DEFAULT 0,
   ip TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
   last_seen REAL NOT NULL,
@@ -84,7 +86,10 @@ CREATE TABLE IF NOT EXISTS tests (
   last_activity REAL NOT NULL,
   promotion_attempted INTEGER NOT NULL DEFAULT 0,
   promoted_at REAL,
-  promotion_note TEXT NOT NULL DEFAULT ''
+  promotion_note TEXT NOT NULL DEFAULT '',
+  pentanomial_json TEXT NOT NULL DEFAULT '',
+  stage_index INTEGER NOT NULL DEFAULT 0,
+  stage_results_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -105,6 +110,10 @@ CREATE TABLE IF NOT EXISTS chunks (
   pgn_path TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   attempts INTEGER NOT NULL DEFAULT 0,
+  pair_counts_json TEXT NOT NULL DEFAULT '',
+  stage INTEGER NOT NULL DEFAULT 0,
+  nodes INTEGER NOT NULL DEFAULT 0,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
   UNIQUE(test_id, idx)
 );
 
@@ -154,6 +163,8 @@ CREATE TABLE IF NOT EXISTS nnue_candidates (
   metadata_json TEXT NOT NULL DEFAULT '{}',
   notes TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending',
+  parent_sha256 TEXT NOT NULL DEFAULT '',
+  lineage_json TEXT NOT NULL DEFAULT '[]',
   reviewer TEXT NOT NULL DEFAULT '',
   review_note TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
@@ -161,3 +172,77 @@ CREATE TABLE IF NOT EXISTS nnue_candidates (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nnue_candidates_status ON nnue_candidates(status, id);
+
+CREATE TABLE IF NOT EXISTS telemetry_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  label TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  target TEXT NOT NULL DEFAULT '',
+  depth INTEGER NOT NULL DEFAULT 0,
+  positions INTEGER NOT NULL DEFAULT 0,
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  positions_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_created ON telemetry_runs(created_at);
+
+CREATE TABLE IF NOT EXISTS bisects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  good_sha TEXT NOT NULL,
+  bad_sha TEXT NOT NULL,
+  low_sha TEXT NOT NULL,
+  high_sha TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  config_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  current_test_id INTEGER,
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  first_bad_sha TEXT NOT NULL DEFAULT '',
+  finish_reason TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  last_activity REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bisects_status ON bisects(status);
+CREATE INDEX IF NOT EXISTS idx_bisects_test ON bisects(current_test_id);
+
+CREATE TABLE IF NOT EXISTS nnue_tournaments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  base_ref TEXT NOT NULL DEFAULT 'main',
+  base_sha TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  network_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'running',
+  current_match_id INTEGER,
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  last_activity REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nnue_tournament_matches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tournament_id INTEGER NOT NULL REFERENCES nnue_tournaments(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  network_a INTEGER NOT NULL,
+  network_b INTEGER NOT NULL,
+  test_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  created_at REAL NOT NULL,
+  finished_at REAL,
+  UNIQUE(tournament_id, idx)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_tournament
+  ON nnue_tournament_matches(tournament_id, status);
+CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_test
+  ON nnue_tournament_matches(test_id);

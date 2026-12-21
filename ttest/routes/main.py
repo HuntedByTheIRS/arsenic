@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from flask import (
@@ -61,6 +62,7 @@ def new_test():
             "options_text": "",
             "a_options_text": "",
             "b_options_text": "",
+            "stages_text": "",
         },
     )
 
@@ -84,8 +86,17 @@ def new_test_submit():
         "options_text": form.get("options_text", ""),
         "a_options_text": form.get("a_options_text", ""),
         "b_options_text": form.get("b_options_text", ""),
+        "stages_text": form.get("stages_text", ""),
     }
     try:
+        stages = []
+        if values["stages_text"].strip():
+            try:
+                stages = json.loads(values["stages_text"])
+            except ValueError as error:
+                raise ValidationError("stages must be valid JSON") from error
+            if not isinstance(stages, list):
+                raise ValidationError("stages must be a JSON list")
         params = {
             "name": values["name"],
             "base_ref": values["base_ref"],
@@ -101,6 +112,8 @@ def new_test_submit():
             "a_options": parse_option_lines(values["a_options_text"], "Candidate options"),
             "b_options": parse_option_lines(values["b_options_text"], "Baseline options"),
         }
+        if stages:
+            params["stages"] = stages
         test = svc.create_test(
             params, actor_user=g.user, actor=g.user["username"],
             ip=(request.headers.get("CF-Connecting-IP") or request.remote_addr or ""),

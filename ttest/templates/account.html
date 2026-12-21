@@ -140,7 +140,11 @@
         {% for candidate in candidates %}
         <tr>
           <td class="mono">#{{ candidate.id }}</td>
-          <td><strong>{{ candidate.filename }}</strong></td>
+          <td><strong>{{ candidate.filename }}</strong>
+            {% if candidate.lineage %}
+            <div class="muted tiny">ancestors {% for ancestor in candidate.lineage %}<span class="mono" title="{{ ancestor.sha256 }}">{{ ancestor.sha256[:8] }}</span>{{ ' ' if not loop.last }}{% endfor %}</div>
+            {% endif %}
+          </td>
           <td class="mono">{{ candidate.hidden }}</td>
           <td>{{ status_badge(candidate.status) }}</td>
           <td>{{ candidate.created_at|dt }}</td>

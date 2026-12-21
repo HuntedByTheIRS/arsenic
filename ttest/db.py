@@ -30,19 +30,67 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(schema)
-            columns = {
-                row["name"]
-                for row in self.conn.execute("PRAGMA table_info(nnue_candidates)")
-            }
-            if columns and "public_path" not in columns:
-                self.conn.execute(
-                    "ALTER TABLE nnue_candidates ADD COLUMN public_path TEXT NOT NULL DEFAULT ''"
-                )
+            self._ensure_column(
+                "nnue_candidates", "public_path",
+                "ALTER TABLE nnue_candidates ADD COLUMN public_path TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "tests", "pentanomial_json",
+                "ALTER TABLE tests ADD COLUMN pentanomial_json TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "chunks", "pair_counts_json",
+                "ALTER TABLE chunks ADD COLUMN pair_counts_json TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "nnue_candidates", "parent_sha256",
+                "ALTER TABLE nnue_candidates ADD COLUMN parent_sha256 TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "nnue_candidates", "lineage_json",
+                "ALTER TABLE nnue_candidates ADD COLUMN lineage_json TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(
+                "tests", "stage_index",
+                "ALTER TABLE tests ADD COLUMN stage_index INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "tests", "stage_results_json",
+                "ALTER TABLE tests ADD COLUMN stage_results_json TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(
+                "chunks", "stage",
+                "ALTER TABLE chunks ADD COLUMN stage INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "workers", "cpu_model",
+                "ALTER TABLE workers ADD COLUMN cpu_model TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "workers", "bench_nps",
+                "ALTER TABLE workers ADD COLUMN bench_nps INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "chunks", "nodes",
+                "ALTER TABLE chunks ADD COLUMN nodes INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "chunks", "elapsed_ms",
+                "ALTER TABLE chunks ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
             )
             self.conn.commit()
+
+    def _ensure_column(self, table: str, column: str, ddl: str) -> None:
+        columns = {
+            row["name"]
+            for row in self.conn.execute(f"PRAGMA table_info({table})")
+        }
+        if columns and column not in columns:
+            self.conn.execute(ddl)
 
     def close(self) -> None:
         with self.lock:
@@ -240,15 +288,18 @@ class Database:
         ip: str,
         status: str,
         now: float,
+        cpu_model: str = "",
+        bench_nps: int = 0,
     ) -> int:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "INSERT INTO workers(user_id, name, secret_hash, target, cpu_count, "
-                "concurrency, version, ip, created_at, last_seen, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "concurrency, version, ip, created_at, last_seen, status, "
+                "cpu_model, bench_nps) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     user_id, name, secret_hash, target, cpu_count, concurrency,
-                    version, ip, now, now, status,
+                    version, ip, now, now, status, cpu_model, bench_nps,
                 ),
             )
             return int(cursor.lastrowid)
@@ -295,7 +346,8 @@ class Database:
             where = "" if include_pending else "WHERE w.status = 'approved'"
             rows = self.conn.execute(
                 "SELECT w.id, w.user_id, w.name, w.target, w.cpu_count, w.concurrency, "
-                "w.version, w.created_at, w.last_seen, w.status, w.chunks_done, "
+                "w.version, w.cpu_model, w.bench_nps, w.created_at, w.last_seen, "
+                "w.status, w.chunks_done, "
                 "w.games_done, u.username AS owner, u.status AS owner_status "
                 f"FROM workers w JOIN users u ON u.id = w.user_id {where} "
                 "ORDER BY (w.status = 'pending') DESC, w.last_seen DESC"
@@ -617,26 +669,32 @@ class Database:
                 ).fetchone()
                 if chunk_row is None:
                     totals = self.conn.execute(
-                        "SELECT COUNT(*) AS count, COALESCE(SUM(games), 0) AS assigned "
-                        "FROM chunks WHERE test_id = ? AND status NOT IN ('failed','cancelled')",
+                        "SELECT SUM(games) AS assigned FROM chunks "
+                        "WHERE test_id = ? AND status NOT IN ('failed','cancelled') "
+                        "AND stage = ?",
+                        (test["id"], int(test.get("stage_index") or 0)),
+                    ).fetchone()
+                    count_row = self.conn.execute(
+                        "SELECT COUNT(*) AS count FROM chunks WHERE test_id = ?",
                         (test["id"],),
                     ).fetchone()
-                    assigned = int(totals["assigned"])
+                    assigned = int(totals["assigned"] or 0)
                     max_games = int(config["max_games"])
                     if assigned >= max_games:
                         continue
                     chunk_games = min(int(config["chunk_games"]), max_games - assigned)
-                    next_index = int(totals["count"])
+                    next_index = int(count_row["count"])
                     seed = int.from_bytes(
                         __import__("secrets").token_bytes(4), "big"
                     ) & 0x7FFFFFFF
                     cursor = self.conn.execute(
                         "INSERT INTO chunks(test_id, idx, games, seed, status, worker_id, "
-                        "lease_expires, created_at, started_at) "
-                        "VALUES (?, ?, ?, ?, 'leased', ?, ?, ?, ?)",
+                        "lease_expires, created_at, started_at, stage) "
+                        "VALUES (?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?)",
                         (
                             test["id"], next_index, chunk_games, seed, worker_id,
                             now + lease_seconds, now, now,
+                            int(test.get("stage_index") or 0),
                         ),
                     )
                     chunk_id = int(cursor.lastrowid)
@@ -738,9 +796,37 @@ class Database:
             )
             return {"ok": True, "accepted": True, "status": status, "attempts": attempts}
 
+    def _aggregate_pair_counts(self, test_id: int, stage: int = 0) -> str:
+        rows = self.conn.execute(
+            "SELECT games, pair_counts_json FROM chunks "
+            "WHERE test_id = ? AND status = 'done' AND games > 0 AND stage = ?",
+            (test_id, stage),
+        ).fetchall()
+        if not rows:
+            return ""
+        totals = [0, 0, 0, 0, 0]
+        games = 0
+        for row in rows:
+            raw = row["pair_counts_json"] or ""
+            if not raw:
+                return ""
+            try:
+                counts = json.loads(raw)
+            except ValueError:
+                return ""
+            if not isinstance(counts, list) or len(counts) != 5:
+                return ""
+            for index in range(5):
+                totals[index] += int(counts[index])
+            games += int(row["games"] or 0)
+        if sum(totals) * 2 != games:
+            return ""
+        return json.dumps(totals)
+
     def submit_chunk_result(
         self, chunk_id: int, worker_id: int, wins: int, draws: int, losses: int,
-        pgn_rel: str, now: float,
+        pgn_rel: str, now: float, pair_counts: list[int] | None = None,
+        nodes: int = 0, elapsed_ms: int = 0,
     ) -> dict[str, Any]:
         games = wins + draws + losses
         with self.lock, self.conn:
@@ -769,6 +855,17 @@ class Database:
                     "reason": "test_finished",
                     "test_status": test["status"],
                 }
+            stage_index = int(test.get("stage_index") or 0)
+            if int(chunk.get("stage") or 0) != stage_index:
+                self.conn.execute(
+                    "UPDATE chunks SET status = 'cancelled' WHERE id = ?", (chunk_id,)
+                )
+                return {
+                    "ok": True,
+                    "accepted": False,
+                    "reason": "stage_finished",
+                    "stage": stage_index,
+                }
             if games != int(chunk["games"]):
                 return {
                     "ok": False,
@@ -777,8 +874,13 @@ class Database:
                 }
             self.conn.execute(
                 "UPDATE chunks SET status = 'done', finished_at = ?, candidate_wins = ?, "
-                "draws = ?, baseline_wins = ?, pgn_path = ?, error = '' WHERE id = ?",
-                (now, wins, draws, losses, pgn_rel, chunk_id),
+                "draws = ?, baseline_wins = ?, pgn_path = ?, error = '', "
+                "pair_counts_json = ?, nodes = ?, elapsed_ms = ? WHERE id = ?",
+                (
+                    now, wins, draws, losses, pgn_rel,
+                    json.dumps(pair_counts) if pair_counts is not None else "",
+                    nodes, elapsed_ms, chunk_id,
+                ),
             )
             self.conn.execute(
                 "UPDATE workers SET chunks_done = chunks_done + 1, "
@@ -794,10 +896,86 @@ class Database:
             new_status = "running"
             finish_reason = test["finish_reason"]
             finished_at = test["finished_at"]
+            stage_advanced = False
+            stage_results_update: str | None = None
             if state["decision"] == "accept_h1":
-                new_status = "passed"
-                finish_reason = "sprt_accept_h1"
-                finished_at = now
+                stages = config.get("stages") or []
+                if stages and stage_index + 1 < len(stages):
+                    try:
+                        stage_results = json.loads(
+                            test.get("stage_results_json") or "[]"
+                        )
+                    except ValueError:
+                        stage_results = []
+                    if not isinstance(stage_results, list):
+                        stage_results = []
+                    stage_results.append(
+                        {
+                            "index": stage_index,
+                            "name": stages[stage_index].get("name", f"stage-{stage_index + 1}"),
+                            "games": total_games,
+                            "wins": total_wins,
+                            "draws": total_draws,
+                            "losses": total_losses,
+                            "llr": state["llr"],
+                            "elo": state["elo"],
+                            "control": stages[stage_index].get("control", config.get("control")),
+                        }
+                    )
+                    next_stage = stages[stage_index + 1]
+                    config["control"] = next_stage["control"]
+                    config["sprt"] = next_stage["sprt"]
+                    config["max_games"] = next_stage["max_games"]
+                    config["chunk_games"] = next_stage["chunk_games"]
+                    new_stage_index = stage_index + 1
+                    self.conn.execute(
+                        "UPDATE tests SET games = 0, wins = 0, draws = 0, losses = 0, "
+                        "llr = 0, status = 'running', finish_reason = 'stage_passed', "
+                        "finished_at = NULL, last_activity = ?, config_json = ?, "
+                        "stage_index = ?, stage_results_json = ?, pentanomial_json = '' "
+                        "WHERE id = ?",
+                        (
+                            now, json.dumps(config, sort_keys=True), new_stage_index,
+                            json.dumps(stage_results), test["id"],
+                        ),
+                    )
+                    self.conn.execute(
+                        "UPDATE chunks SET status = 'cancelled' WHERE test_id = ? "
+                        "AND stage = ? AND status IN ('available','leased')",
+                        (test["id"], stage_index),
+                    )
+                    stage_advanced = True
+                else:
+                    new_status = "passed"
+                    finish_reason = "sprt_accept_h1"
+                    finished_at = now
+                    if stages:
+                        try:
+                            final_results = json.loads(
+                                test.get("stage_results_json") or "[]"
+                            )
+                        except ValueError:
+                            final_results = []
+                        if not isinstance(final_results, list):
+                            final_results = []
+                        final_results.append(
+                            {
+                                "index": stage_index,
+                                "name": stages[stage_index].get(
+                                    "name", f"stage-{stage_index + 1}"
+                                ),
+                                "games": total_games,
+                                "wins": total_wins,
+                                "draws": total_draws,
+                                "losses": total_losses,
+                                "llr": state["llr"],
+                                "elo": state["elo"],
+                                "control": stages[stage_index].get(
+                                    "control", config.get("control")
+                                ),
+                            }
+                        )
+                        stage_results_update = json.dumps(final_results)
             elif state["decision"] == "accept_h0":
                 new_status = "failed"
                 finish_reason = "sprt_accept_h0"
@@ -806,24 +984,30 @@ class Database:
                 new_status = "inconclusive"
                 finish_reason = "max_games"
                 finished_at = now
-            self.conn.execute(
-                "UPDATE tests SET games = ?, wins = ?, draws = ?, losses = ?, llr = ?, "
-                "status = ?, finish_reason = ?, finished_at = ?, last_activity = ?, "
-                "started_at = COALESCE(started_at, ?) WHERE id = ?",
-                (
-                    total_games,
-                    total_wins,
-                    total_draws,
-                    total_losses,
-                    state["llr"],
-                    new_status,
-                    finish_reason,
-                    finished_at,
-                    now,
-                    now,
-                    test["id"],
-                ),
-            )
+            if not stage_advanced:
+                self.conn.execute(
+                    "UPDATE tests SET games = ?, wins = ?, draws = ?, losses = ?, llr = ?, "
+                    "status = ?, finish_reason = ?, finished_at = ?, last_activity = ?, "
+                    "started_at = COALESCE(started_at, ?), pentanomial_json = ?, "
+                    "stage_results_json = ? WHERE id = ?",
+                    (
+                        total_games,
+                        total_wins,
+                        total_draws,
+                        total_losses,
+                        state["llr"],
+                        new_status,
+                        finish_reason,
+                        finished_at,
+                        now,
+                        now,
+                        self._aggregate_pair_counts(test["id"], stage_index),
+                        stage_results_update
+                        if stage_results_update is not None
+                        else (test.get("stage_results_json") or "[]"),
+                        test["id"],
+                    ),
+                )
             if new_status in TERMINAL_STATUSES:
                 self.conn.execute(
                     "UPDATE chunks SET status = 'cancelled' WHERE test_id = ? "
@@ -837,6 +1021,7 @@ class Database:
                 "chunk_id": chunk_id,
                 "test": updated,
                 "finished": new_status in TERMINAL_STATUSES,
+                "stage_advanced": stage_advanced,
                 "previous_status": test["status"],
             }
 
@@ -867,6 +1052,8 @@ class Database:
         with self.lock:
             rows = self.conn.execute(
                 "SELECT c.*, w.name AS worker_name, w.user_id AS worker_user_id, "
+                "w.cpu_count AS worker_cpu_count, w.cpu_model AS worker_cpu_model, "
+                "w.bench_nps AS worker_bench_nps, "
                 "u.username AS worker_owner "
                 "FROM chunks c LEFT JOIN workers w ON w.id = c.worker_id "
                 "LEFT JOIN users u ON u.id = w.user_id WHERE c.test_id = ? "
@@ -943,16 +1130,18 @@ class Database:
         self, user_id: int, username: str, filename: str, sha256: str,
         size: int, hidden: int, path: str, public_path: str,
         metadata_json: str, notes: str, now: float,
+        parent_sha256: str = "", lineage_json: str = "[]",
     ) -> int:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "INSERT INTO nnue_candidates(user_id, username, filename, "
                 "sha256, size, hidden, path, public_path, metadata_json, notes, "
-                "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "'pending', ?)",
+                "status, created_at, parent_sha256, lineage_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
                 (
                     user_id, username, filename, sha256, size, hidden, path,
-                    public_path, metadata_json, notes, now,
+                    public_path, metadata_json, notes, now, parent_sha256,
+                    lineage_json,
                 ),
             )
             assert cursor.lastrowid is not None
@@ -964,6 +1153,18 @@ class Database:
                 "SELECT * FROM nnue_candidates WHERE id = ?", (candidate_id,)
             ).fetchone()
             return self._dict(row)
+
+    def nnue_candidates_by_sha(self, sha256: str) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_candidates WHERE sha256 = ? ORDER BY id",
+                (sha256,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def nnue_candidate_by_sha(self, sha256: str) -> dict[str, Any] | None:
+        rows = self.nnue_candidates_by_sha(sha256)
+        return rows[-1] if rows else None
 
     def list_nnue_candidates(
         self, limit: int = 100, status: str | None = None,
@@ -995,6 +1196,230 @@ class Database:
                 "UPDATE nnue_candidates SET status = ?, reviewer = ?, "
                 "review_note = ?, reviewed_at = ? WHERE id = ?",
                 (status, reviewer, review_note, now, candidate_id),
+            )
+
+    def create_telemetry_run(
+        self, label: str, commit_sha: str, target: str, depth: int,
+        positions: int, summary_json: str, positions_json: str,
+        created_by: str, now: float,
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO telemetry_runs(label, commit_sha, target, depth, "
+                "positions, summary_json, positions_json, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    label[:128], commit_sha, target, depth, positions,
+                    summary_json, positions_json, created_by[:64], now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def telemetry_run_by_id(self, run_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM telemetry_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_telemetry_runs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM telemetry_runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def create_bisect(self, fields: dict[str, Any], now: float) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO bisects(name, user_id, good_sha, bad_sha, low_sha, "
+                "high_sha, target, config_json, status, steps_json, created_at, "
+                "started_at, last_activity) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', '[]', ?, ?, ?)",
+                (
+                    fields.get("name", ""),
+                    fields.get("user_id"),
+                    fields["good_sha"],
+                    fields["bad_sha"],
+                    fields["low_sha"],
+                    fields["high_sha"],
+                    fields.get("target", ""),
+                    json.dumps(fields["config"], sort_keys=True),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def get_bisect(self, bisect_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM bisects WHERE id = ?", (bisect_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def bisect_by_test_id(self, test_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM bisects WHERE current_test_id = ? AND status = 'running'",
+                (test_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def list_bisects(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM bisects ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_bisect(
+        self, bisect_id: int, fields: dict[str, Any], now: float
+    ) -> None:
+        allowed = {
+            "low_sha", "high_sha", "current_test_id", "steps_json",
+            "first_bad_sha", "finish_reason", "status", "finished_at",
+        }
+        updates = ["last_activity = ?"]
+        args: list[Any] = [now]
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid bisect field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        args.append(bisect_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE bisects SET {', '.join(updates)} WHERE id = ?", args
+            )
+
+    def create_nnue_tournament(
+        self, fields: dict[str, Any], matches: list[tuple[int, int]], now: float
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO nnue_tournaments(name, user_id, base_ref, base_sha, "
+                "config_json, network_ids_json, status, created_at, started_at, "
+                "last_activity) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+                (
+                    fields.get("name", ""),
+                    fields.get("user_id"),
+                    fields.get("base_ref", "main"),
+                    fields["base_sha"],
+                    json.dumps(fields["config"], sort_keys=True),
+                    json.dumps(fields["network_ids"]),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            tournament_id = int(cursor.lastrowid)
+            for index, (network_a, network_b) in enumerate(matches):
+                self.conn.execute(
+                    "INSERT INTO nnue_tournament_matches(tournament_id, idx, "
+                    "network_a, network_b, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (tournament_id, index, network_a, network_b, now),
+                )
+            return tournament_id
+
+    def get_nnue_tournament(self, tournament_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournaments WHERE id = ?", (tournament_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_nnue_tournaments(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_tournaments ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_nnue_tournament(
+        self, tournament_id: int, fields: dict[str, Any], now: float
+    ) -> None:
+        allowed = {
+            "status", "current_match_id", "finished_at",
+        }
+        updates = ["last_activity = ?"]
+        args: list[Any] = [now]
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue tournament field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        args.append(tournament_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE nnue_tournaments SET {', '.join(updates)} WHERE id = ?",
+                args,
+            )
+
+    def nnue_tournament_matches(self, tournament_id: int) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE tournament_id = ? "
+                "ORDER BY idx",
+                (tournament_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def nnue_tournament_match_by_id(self, match_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE id = ?", (match_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def nnue_tournament_match_by_test_id(self, test_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT m.*, t.config_json AS tournament_config_json, "
+                "t.status AS tournament_status, t.name AS tournament_name, "
+                "t.network_ids_json AS tournament_network_ids_json, "
+                "t.base_sha AS tournament_base_sha "
+                "FROM nnue_tournament_matches m "
+                "JOIN nnue_tournaments t ON t.id = m.tournament_id "
+                "WHERE m.test_id = ?",
+                (test_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def next_pending_nnue_tournament_match(
+        self, tournament_id: int
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE tournament_id = ? "
+                "AND status = 'pending' ORDER BY idx LIMIT 1",
+                (tournament_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def update_nnue_tournament_match(
+        self, match_id: int, fields: dict[str, Any]
+    ) -> None:
+        allowed = {"test_id", "status", "result_json", "finished_at"}
+        updates = []
+        args: list[Any] = []
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue tournament match field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        if not updates:
+            return
+        args.append(match_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE nnue_tournament_matches SET {', '.join(updates)} WHERE id = ?",
+                args,
             )
 
     def counts(self) -> dict[str, int]:

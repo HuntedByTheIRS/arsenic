@@ -191,6 +191,124 @@ def admin_upload_build(commit: str, target: str) -> Any:
     return jsonify(result)
 
 
+@api_bp.post("/telemetry")
+def admin_import_telemetry() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        run = svc.store_telemetry_run(payload, "admin-api", client_ip())
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"run": run}), 201
+
+
+@api_bp.get("/telemetry")
+def admin_list_telemetry() -> Any:
+    svc = service()
+    return jsonify({"runs": svc.list_telemetry_runs(100)})
+
+
+@api_bp.get("/telemetry/compare")
+def admin_compare_telemetry() -> Any:
+    svc = service()
+    try:
+        baseline_id = int(request.args.get("baseline", "0"))
+        candidate_id = int(request.args.get("candidate", "0"))
+    except ValueError:
+        return jsonify({"error": "baseline and candidate run ids must be integers"}), 400
+    try:
+        comparison = svc.telemetry_comparison(baseline_id, candidate_id)
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(comparison)
+
+
+@api_bp.post("/bisects")
+def admin_create_bisect() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        result = svc.create_bisect(payload, actor="admin-api", ip=client_ip())
+    except (ValidationError, ServiceError) as error:
+        message = getattr(error, "message", str(error))
+        status = getattr(error, "status", 400)
+        return jsonify({"error": message}), status
+    return jsonify({"bisect": result}), 201
+
+
+@api_bp.get("/bisects")
+def admin_list_bisects() -> Any:
+    svc = service()
+    return jsonify({"bisects": svc.list_bisects(100)})
+
+
+@api_bp.get("/bisects/<int:bisect_id>")
+def admin_get_bisect(bisect_id: int) -> Any:
+    bisect = service().get_bisect(bisect_id)
+    if bisect is None:
+        return jsonify({"error": "bisect not found"}), 404
+    return jsonify({"bisect": bisect})
+
+
+@api_bp.post("/bisects/<int:bisect_id>/cancel")
+def admin_cancel_bisect(bisect_id: int) -> Any:
+    svc = service()
+    payload = json_body(required=False)
+    reason = " ".join(str(payload.get("reason", "cancelled by admin")).split())[:200]
+    try:
+        bisect = svc.cancel_bisect(
+            bisect_id, reason, actor="admin-api", ip=client_ip()
+        )
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"bisect": bisect})
+
+
+@api_bp.post("/nnue/tournaments")
+def admin_create_nnue_tournament() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        result = svc.create_nnue_tournament(
+            payload, actor="admin-api", ip=client_ip()
+        )
+    except (ValidationError, ServiceError) as error:
+        message = getattr(error, "message", str(error))
+        status = getattr(error, "status", 400)
+        return jsonify({"error": message}), status
+    return jsonify({"tournament": result}), 201
+
+
+@api_bp.get("/nnue/tournaments")
+def admin_list_nnue_tournaments() -> Any:
+    svc = service()
+    return jsonify({"tournaments": svc.list_nnue_tournaments(100)})
+
+
+@api_bp.get("/nnue/tournaments/<int:tournament_id>")
+def admin_get_nnue_tournament(tournament_id: int) -> Any:
+    tournament = service().get_nnue_tournament(tournament_id)
+    if tournament is None:
+        return jsonify({"error": "tournament not found"}), 404
+    return jsonify({"tournament": tournament})
+
+
+@api_bp.post("/nnue/tournaments/<int:tournament_id>/cancel")
+def admin_cancel_nnue_tournament(tournament_id: int) -> Any:
+    svc = service()
+    payload = json_body(required=False)
+    reason = " ".join(str(payload.get("reason", "cancelled by admin")).split())[:200]
+    try:
+        tournament = svc.cancel_nnue_tournament(
+            tournament_id, reason, actor="admin-api", ip=client_ip()
+        )
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"tournament": tournament})
+
+
 # ----------------------------------------------------------------------
 # Worker API
 # ----------------------------------------------------------------------
@@ -306,6 +424,28 @@ def worker_build_download(build_id: int) -> Any:
         max_age=0,
     )
     response.headers["X-Checksum-Sha256"] = build["sha256"]
+    return response
+
+
+@worker_bp.get("/nnue/<int:network_id>")
+def worker_network_download(network_id: int) -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("download", svc.config.rate_limit_per_minute)
+    if worker["owner_status"] != "active" or worker["status"] != "approved":
+        return jsonify({"error": "worker is not approved"}), 403
+    descriptor = svc.nnue_network_descriptor(network_id)
+    source = svc.nnue_network_path(network_id)
+    if descriptor is None or source is None or not source.is_file():
+        return jsonify({"error": "network not found"}), 404
+    response = send_file(
+        source,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=descriptor["filename"],
+        max_age=0,
+    )
+    response.headers["X-Checksum-Sha256"] = descriptor["sha256"]
     return response
 
 

@@ -535,6 +535,8 @@ def build_manifest(
     format_version: int = FORMAT_VERSION,
     output_buckets: int | None = None,
     eval_scale_q8: int | None = None,
+    parent_sha256: str = "",
+    lineage: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     base = public_url.rstrip("/")
     manifest: dict[str, Any] = {
@@ -577,4 +579,8 @@ def build_manifest(
         manifest["source_submission"] = int(source_submission)
     if promoted_by is not None:
         manifest["promoted_by"] = promoted_by
+    if parent_sha256:
+        manifest["parent_sha256"] = parent_sha256
+    if lineage:
+        manifest["lineage"] = lineage
     return manifest

@@ -1524,6 +1524,26 @@ def make_sprt_report(
     }
 
 
+def pair_score_counts(results: list[dict]) -> list[int] | None:
+    """Count pentanomial pair scores for A from consecutive game pairs."""
+    ordered = sorted(results, key=lambda item: int(item.get("game", 0)))
+    if len(ordered) < 2 or len(ordered) % 2 != 0:
+        return None
+    counts = [0, 0, 0, 0, 0]
+    for index in range(0, len(ordered), 2):
+        pair = ordered[index:index + 2]
+        score = 0.0
+        for game in pair:
+            if game.get("winner") == "A":
+                score += 1.0
+            elif game.get("winner") is None:
+                score += 0.5
+        if score not in (0.0, 0.5, 1.0, 1.5, 2.0):
+            return None
+        counts[int(score * 2)] += 1
+    return counts
+
+
 def print_summary(
     spec_a: EngineSpec,
     spec_b: EngineSpec,
@@ -1570,6 +1590,13 @@ def print_summary(
     )
     if sprt_report is not None:
         print_sprt_report(sprt_report)
+    pair_counts = pair_score_counts(results)
+    if pair_counts is not None:
+        labels = ("0-2", "0.5-1.5", "1-1", "1.5-0.5", "2-0")
+        parts = [
+            f"{labels[index]}: {pair_counts[index]}" for index in range(5)
+        ]
+        print(f"Pair results: {', '.join(parts)}")
     print(f"Total time: {total_elapsed:.1f}s")
     failures = [r for r in results if "failed to start" in (r["reason"] or "")
                 or "timeout" in (r["reason"] or "")
@@ -1802,7 +1829,7 @@ def main(argv: list[str] | None = None) -> int:
         abort_event: threading.Event | None = None,
     ) -> concurrent.futures.Future:
         a_is_white = game_no % 2 == 1
-        entry = openings[(game_no - 1) % len(openings)]
+        entry = openings[((game_no - 1) // 2) % len(openings)]
         return pool.submit(
             play_game,
             game_no,

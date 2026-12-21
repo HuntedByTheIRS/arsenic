@@ -17,14 +17,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import nnue
+from . import nnue, telemetry
 from .auth import hash_password, token_hash
 from .builds import BuildManager
 from .config import Config, host_target
 from .db import TERMINAL_STATUSES, Database
 from .github import GitHubClient, GitHubError
 from .repo import GitError, GitRepo
-from .stats import llr_chart, llr_history, sprt_state
+from .stats import (
+    elo_chart,
+    elo_from_score,
+    elo_progression,
+    hardware_normalized_metrics,
+    llr_chart,
+    llr_history,
+    normalize_pair_counts,
+    pentanomial_state,
+    score_fraction,
+    sprt_state,
+)
 from .utils import now_ts, safe_http_url, sha256_hex
 from .validation import (
     ValidationError,
@@ -176,6 +187,13 @@ class TTestService:
             raise ServiceError(400, "cpu_count and concurrency must be integers") from error
         if not 1 <= cpu_count <= 1024 or not 1 <= concurrency <= 64:
             raise ServiceError(400, "cpu_count or concurrency out of range")
+        cpu_model = " ".join(str(payload.get("cpu_model", "")).split())[:128]
+        try:
+            bench_nps = int(payload.get("bench_nps", 0) or 0)
+        except (TypeError, ValueError) as error:
+            raise ServiceError(400, "bench_nps must be an integer") from error
+        if not 0 <= bench_nps <= 10**12:
+            raise ServiceError(400, "bench_nps is out of range")
         version = str(payload.get("version", ""))[:32]
         key = str(payload.get("key") or payload.get("invite") or "").strip()
         if not key:
@@ -192,6 +210,7 @@ class TTestService:
         worker_id = self.db.create_worker(
             int(owner["id"]), name, token_hash(secret), target, cpu_count,
             concurrency, version, ip, status, now,
+            cpu_model=cpu_model, bench_nps=bench_nps,
         )
         self.audit(
             owner["username"], "worker.register",
@@ -258,13 +277,17 @@ class TTestService:
                 "size": build["size"],
                 "download_path": f"/api/worker/builds/{build['id']}",
             }
-        return {
+        claimed_test = self.db.get_test(int(test["id"]))
+        if claimed_test is None:
+            raise ServiceError(404, "test not found")
+        response: dict[str, Any] = {
             "chunk": {
                 "id": chunk["id"],
                 "index": chunk["idx"],
                 "games": chunk["games"],
                 "seed": chunk["seed"],
                 "test_id": test["id"],
+                "stage": chunk.get("stage", 0),
             },
             "test": {
                 "id": test["id"],
@@ -272,11 +295,22 @@ class TTestService:
                 "base_sha": test["base_sha"],
                 "candidate_sha": test["candidate_sha"],
                 "config": config,
+                "stage_index": test.get("stage_index", 0),
             },
             "builds": builds,
             "lease_seconds": self.config.lease_seconds,
             "worker_status": worker["status"],
         }
+        tournament_match = self.db.nnue_tournament_match_by_test_id(int(test["id"]))
+        if tournament_match is not None:
+            candidate_net = self.nnue_network_descriptor(int(tournament_match["network_a"]))
+            baseline_net = self.nnue_network_descriptor(int(tournament_match["network_b"]))
+            if candidate_net is not None and baseline_net is not None:
+                response["networks"] = {
+                    "candidate": candidate_net,
+                    "baseline": baseline_net,
+                }
+        return response
 
     def submit_result(
         self, worker: dict[str, Any], chunk_id: int, payload: dict[str, Any]
@@ -300,6 +334,28 @@ class TTestService:
             return {"ok": False, "http": 400, "error": "game counts cannot be negative"}
         if games != wins + draws + losses:
             return {"ok": False, "http": 400, "error": "game counts do not add up"}
+        pair_counts: list[int] | None = None
+        raw_pairs = payload.get("pair_results", payload.get("pair_counts"))
+        if raw_pairs is not None:
+            if not isinstance(raw_pairs, (list, tuple, dict)):
+                return {"ok": False, "http": 400, "error": "pair_results must have five counts"}
+            try:
+                pair_counts = normalize_pair_counts(raw_pairs)
+            except ValueError as error:
+                return {"ok": False, "http": 400, "error": str(error)}
+            pairs = sum(pair_counts)
+            if pairs * 2 != games:
+                return {
+                    "ok": False, "http": 400,
+                    "error": "pair_results must describe games in pairs of two",
+                }
+        try:
+            nodes = int(payload.get("nodes", 0) or 0)
+            elapsed_ms = int(payload.get("elapsed_ms", 0) or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "http": 400, "error": "nodes and elapsed_ms must be integers"}
+        if nodes < 0 or elapsed_ms < 0:
+            return {"ok": False, "http": 400, "error": "nodes and elapsed_ms cannot be negative"}
         pgn_rel = ""
         pgn_text = payload.get("pgn")
         if pgn_text:
@@ -322,10 +378,13 @@ class TTestService:
                 temporary.write_bytes(data)
                 os.replace(temporary, destination)
         result = self.db.submit_chunk_result(
-            chunk_id, int(worker["id"]), wins, draws, losses, pgn_rel, now
+            chunk_id, int(worker["id"]), wins, draws, losses, pgn_rel, now,
+            pair_counts=pair_counts, nodes=nodes, elapsed_ms=elapsed_ms,
         )
         if result.get("ok") and result.get("finished") and result.get("accepted"):
             self.notify_test_finished(result.get("test"))
+            self.advance_bisect_for_test(result.get("test"))
+            self.advance_nnue_tournament_for_test(result.get("test"))
         return result
 
     # ------------------------------------------------------------------
@@ -333,7 +392,7 @@ class TTestService:
     # ------------------------------------------------------------------
     def create_test(
         self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
-        actor: str = "admin", ip: str = "",
+        actor: str = "admin", ip: str = "", allow_same_commit: bool = False,
     ) -> dict[str, Any]:
         try:
             config = normalize_test_config(params, self.config)
@@ -351,7 +410,7 @@ class TTestService:
             candidate_sha = self.repo.resolve_ref(candidate_ref)
         except GitError as error:
             raise ServiceError(502, str(error)) from error
-        if candidate_sha == base_sha:
+        if candidate_sha == base_sha and not allow_same_commit:
             raise ServiceError(400, "base and candidate resolve to the same commit")
         pull_request = params.get("pull_request")
         if pull_request is not None and pull_request != "":
@@ -499,6 +558,7 @@ class TTestService:
                 int(actor_user["id"]) if actor_user else None,
             )
             self.notify_test_finished(test)
+            self.advance_bisect_for_test(test)
         return test
 
     def serialize_test(
@@ -510,10 +570,36 @@ class TTestService:
         entry = dict(test)
         config = json.loads(entry.pop("config_json"))
         entry["config"] = config
+        raw_pairs = entry.pop("pentanomial_json", "") or ""
+        pair_counts = None
+        if raw_pairs:
+            try:
+                pair_counts = normalize_pair_counts(json.loads(raw_pairs))
+            except (ValueError, TypeError):
+                pair_counts = None
+        try:
+            stage_results = json.loads(entry.pop("stage_results_json", "[]") or "[]")
+        except ValueError:
+            stage_results = []
+        if not isinstance(stage_results, list):
+            stage_results = []
+        stages = config.get("stages") or []
+        stage_index = int(entry.get("stage_index") or 0)
+        entry["stage_index"] = stage_index
+        entry["stage_count"] = len(stages) if stages else 1
+        entry["stage_name"] = (
+            str(stages[stage_index].get("name", f"stage-{stage_index + 1}"))
+            if stages and 0 <= stage_index < len(stages) else ""
+        )
+        entry["stage_results"] = stage_results
         state = sprt_state(
-            config["sprt"], int(entry["wins"]), int(entry["draws"]), int(entry["losses"])
+            config["sprt"], int(entry["wins"]), int(entry["draws"]), int(entry["losses"]),
+            pair_counts=pair_counts,
         )
         entry["sprt_state"] = state
+        entry["pentanomial"] = (
+            pentanomial_state(pair_counts) if pair_counts is not None else None
+        )
         entry["state"] = state["decision"]
         entry["url"] = self.public_test_url(test_id)
         max_games = int(config.get("max_games", 0)) or 1
@@ -543,6 +629,42 @@ class TTestService:
             series = llr_history(chunk_list, config["sprt"])
             entry["llr_history"] = series
             entry["llr_chart"] = llr_chart(series, state)
+            for chunk in chunk_list:
+                raw_chunk_pairs = chunk.get("pair_counts_json") or ""
+                if raw_chunk_pairs:
+                    try:
+                        chunk["pair_counts"] = normalize_pair_counts(
+                            json.loads(raw_chunk_pairs)
+                        )
+                    except (ValueError, TypeError):
+                        chunk["pair_counts"] = None
+                else:
+                    chunk["pair_counts"] = None
+            samples = []
+            for chunk in chunk_list:
+                metrics = hardware_normalized_metrics(
+                    int(chunk.get("nodes") or 0),
+                    int(chunk.get("elapsed_ms") or 0),
+                    int(chunk.get("worker_cpu_count") or 1),
+                    int(chunk.get("worker_bench_nps") or 0),
+                )
+                chunk["hardware"] = metrics
+                if metrics["nps"] is not None:
+                    samples.append(metrics)
+            entry["hardware"] = {
+                "samples": len(samples),
+                "nps": (
+                    sum(item["nps"] for item in samples) / len(samples)
+                    if samples else None
+                ),
+                "nps_per_core": (
+                    sum(item["nps_per_core"] for item in samples) / len(samples)
+                    if samples else None
+                ),
+            }
+            elo_series = elo_progression(chunk_list, config["sprt"])
+            entry["elo_history"] = elo_series
+            entry["elo_chart"] = elo_chart(elo_series)
         return entry
 
     def list_tests_view(
@@ -567,6 +689,9 @@ class TTestService:
         workers = self.db.list_workers(include_pending=include_pending)
         for worker in workers:
             worker["online"] = (now - float(worker["last_seen"])) < window
+            bench = int(worker.get("bench_nps") or 0)
+            cores = max(1, int(worker.get("cpu_count") or 1))
+            worker["nps_per_core"] = bench / cores if bench > 0 else None
         return workers
 
     def snapshot(self) -> dict[str, Any]:
@@ -887,6 +1012,10 @@ class TTestService:
         notes = str(payload.get("notes") or metadata.get("notes", ""))[:2000]
         normalized = self.normalize_nnue_metadata(metadata, weights, sha, len(blob))
         normalized["notes"] = notes
+        parent_sha = normalized.get("parent_sha256") or ""
+        lineage = self.resolve_nnue_lineage(parent_sha) if parent_sha else []
+        normalized["parent_sha256"] = parent_sha
+        normalized["lineage"] = lineage
         metadata_json = json.dumps(normalized, sort_keys=True)
         if len(metadata_json) > 32 * 1024:
             raise ServiceError(400, "metadata is too large")
@@ -909,6 +1038,8 @@ class TTestService:
                 int(owner["id"]), str(owner["username"]), filename, sha, len(blob),
                 hidden, relative.as_posix(), public_relative.as_posix(),
                 metadata_json, notes, now,
+                parent_sha256=parent_sha,
+                lineage_json=json.dumps(lineage),
             )
         except OSError as error:
             internal_target.unlink(missing_ok=True)
@@ -933,6 +1064,12 @@ class TTestService:
                 row["metadata"] = json.loads(row.get("metadata_json") or "{}")
             except ValueError:
                 row["metadata"] = {}
+            try:
+                row["lineage"] = json.loads(row.get("lineage_json") or "[]")
+            except ValueError:
+                row["lineage"] = []
+            if not row["lineage"] and isinstance(row["metadata"], dict):
+                row["lineage"] = row["metadata"].get("lineage", []) or []
         return rows
 
     def nnue_candidate_path(self, candidate_id: int) -> Path | None:
@@ -1009,6 +1146,7 @@ class TTestService:
         metadata = self.normalize_nnue_metadata(
             stored_metadata, weights, sha, len(blob)
         )
+        metadata["lineage"] = stored_metadata.get("lineage", []) or []
         note = str(note or row.get("review_note") or "").strip()[:1000]
         now = now_ts()
         state = self.db.get_nnue_state()
@@ -1054,6 +1192,8 @@ class TTestService:
                 if nnue.network_format_version(weights) == 4
                 else None
             ),
+            parent_sha256=str(metadata.get("parent_sha256") or ""),
+            lineage=metadata.get("lineage") or None,
         )
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         publish_error = self._write_nnue_artifacts(
@@ -1135,6 +1275,14 @@ class TTestService:
             init_net = {"name": init_raw[:128], "sha256": ""}
         else:
             init_net = None
+        parent_sha = self._normalize_sha(
+            metadata.get("parent_sha256")
+            or metadata.get("parent_net")
+            or (init_net or {}).get("sha256", "")
+        )
+        match_results = self._normalize_match_results(
+            metadata.get("match_results", metadata.get("matches"))
+        )
         saturation_raw = metadata.get("saturation")
         saturation: dict[str, int] = {}
         if isinstance(saturation_raw, dict):
@@ -1172,6 +1320,9 @@ class TTestService:
             "positions_per_s": self._metadata_number(metadata.get("positions_per_s")),
             "dataset": dataset,
             "init_net": init_net,
+            "parent_sha256": parent_sha,
+            "lineage": [],
+            "match_results": match_results,
             "saturation": saturation,
             "match_evidence": str(metadata.get("match_evidence", ""))[:2000],
             "tool": str(metadata.get("tool", ""))[:64],
@@ -1189,6 +1340,839 @@ class TTestService:
                 metadata.get("batches_per_superbatch"), integer=True
             )
         return normalized
+
+    @staticmethod
+    def _normalize_sha(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if len(text) == 64 and all(char in "0123456789abcdef" for char in text):
+            return text
+        return ""
+
+    def _normalize_match_results(self, raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        results: list[dict[str, Any]] = []
+        for item in raw[:20]:
+            if not isinstance(item, dict):
+                continue
+            wins = self._metadata_number(item.get("wins"), integer=True) or 0
+            draws = self._metadata_number(item.get("draws"), integer=True) or 0
+            losses = self._metadata_number(item.get("losses"), integer=True) or 0
+            games = self._metadata_number(item.get("games"), integer=True)
+            if games is None:
+                games = wins + draws + losses
+            entry = {
+                "opponent_sha256": self._normalize_sha(
+                    item.get("opponent_sha256", item.get("opponent_net", ""))
+                ),
+                "opponent": str(item.get("opponent", item.get("opponent_name", "")))[:128],
+                "games": int(games),
+                "wins": int(wins),
+                "draws": int(draws),
+                "losses": int(losses),
+                "elo": self._metadata_number(item.get("elo")),
+                "score": self._metadata_number(item.get("score")),
+                "control": str(item.get("control", ""))[:64],
+                "notes": str(item.get("notes", ""))[:500],
+            }
+            if entry["games"] < 0 or min(entry["wins"], entry["draws"], entry["losses"]) < 0:
+                continue
+            results.append(entry)
+        return results
+
+    def official_nnue_sha256(self) -> str:
+        state = self.db.get_nnue_state()
+        if state.get("manifest_path"):
+            manifest = nnue.parse_manifest(self.config.data_dir / state["manifest_path"])
+            sha = self._normalize_sha(manifest.get("sha256", {}).get("nnue", ""))
+            if sha:
+                return sha
+        if state.get("nnue_path"):
+            path = self.config.data_dir / state["nnue_path"]
+            if path.is_file():
+                return nnue.sha256_file(path)
+        return ""
+
+    def resolve_nnue_lineage(self, parent_sha256: str) -> list[dict[str, Any]]:
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        current = self._normalize_sha(parent_sha256)
+        official_sha = self.official_nnue_sha256()
+        while current and current not in seen and len(chain) < 50:
+            seen.add(current)
+            row = self.db.nnue_candidate_by_sha(current)
+            is_official = current == official_sha
+            if row is not None:
+                entry: dict[str, Any] = {
+                    "sha256": current,
+                    "kind": "official" if is_official else "candidate",
+                    "id": int(row["id"]),
+                    "username": str(row.get("username", "")),
+                    "filename": str(row.get("filename", "")),
+                    "status": str(row.get("status", "")),
+                }
+                next_sha = str(row.get("parent_sha256") or "")
+                if not next_sha:
+                    try:
+                        stored = json.loads(row.get("metadata_json") or "{}")
+                    except ValueError:
+                        stored = {}
+                    next_sha = str(stored.get("parent_sha256") or "") if isinstance(stored, dict) else ""
+            elif is_official:
+                entry = {
+                    "sha256": current,
+                    "kind": "official",
+                    "id": None,
+                    "username": "",
+                    "filename": "arsenic.nnue",
+                    "status": "official",
+                }
+                next_sha = ""
+            else:
+                entry = {
+                    "sha256": current,
+                    "kind": "unknown",
+                    "id": None,
+                    "username": "",
+                    "filename": "",
+                    "status": "unknown",
+                }
+                next_sha = ""
+            chain.append(entry)
+            current = self._normalize_sha(next_sha)
+        chain.reverse()
+        return chain
+
+    def nnue_lineage_view(self, sha256: str) -> dict[str, Any] | None:
+        sha = self._normalize_sha(sha256)
+        if not sha:
+            return None
+        rows = self.db.nnue_candidates_by_sha(sha)
+        if not rows and sha != self.official_nnue_sha256():
+            return None
+        candidates = []
+        match_results: list[dict[str, Any]] = []
+        ancestors: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                metadata = json.loads(row.get("metadata_json") or "{}")
+            except ValueError:
+                metadata = {}
+            try:
+                lineage = json.loads(row.get("lineage_json") or "[]")
+            except ValueError:
+                lineage = []
+            if not lineage and isinstance(metadata, dict):
+                lineage = metadata.get("lineage", []) or []
+            candidates.append(
+                {
+                    "id": int(row["id"]),
+                    "sha256": row["sha256"],
+                    "filename": row["filename"],
+                    "username": row["username"],
+                    "status": row["status"],
+                    "parent_sha256": row.get("parent_sha256", ""),
+                    "lineage": lineage,
+                }
+            )
+            if not ancestors and lineage:
+                ancestors = lineage
+            if isinstance(metadata, dict):
+                match_results.extend(metadata.get("match_results", []) or [])
+        if not ancestors:
+            ancestors = self.resolve_nnue_lineage(
+                str(rows[-1].get("parent_sha256") or "") if rows else ""
+            )
+        return {
+            "sha256": sha,
+            "official": sha == self.official_nnue_sha256(),
+            "ancestors": ancestors,
+            "candidates": candidates,
+            "match_results": match_results,
+        }
+
+    def nnue_network_descriptor(self, network_id: int) -> dict[str, Any] | None:
+        if int(network_id) == 0:
+            path = self.nnue_local_nnue_path()
+            if path is None:
+                state = self.db.get_nnue_state()
+                if state.get("nnue_path"):
+                    candidate = self.config.data_dir / state["nnue_path"]
+                    path = candidate if candidate.is_file() else None
+            if path is None:
+                return None
+            digest = self.official_nnue_sha256() or nnue.sha256_file(path)
+            return {
+                "id": 0,
+                "filename": "arsenic.nnue",
+                "sha256": digest,
+                "size": path.stat().st_size,
+                "download_path": "/api/worker/nnue/0",
+                "official": True,
+            }
+        row = self.db.nnue_candidate_by_id(int(network_id))
+        if row is None or row["status"] not in ("accepted", "promoted"):
+            return None
+        path = self.config.data_dir / row["path"]
+        if not path.is_file():
+            return None
+        digest = str(row.get("sha256") or nnue.sha256_file(path))
+        return {
+            "id": int(row["id"]),
+            "filename": f"arsenic-net-{int(row['id'])}.nnue",
+            "sha256": digest,
+            "size": path.stat().st_size,
+            "download_path": f"/api/worker/nnue/{int(row['id'])}",
+            "official": False,
+            "filename_original": row["filename"],
+            "hidden": int(row["hidden"]),
+        }
+
+    def nnue_network_path(self, network_id: int) -> Path | None:
+        if int(network_id) == 0:
+            path = self.nnue_local_nnue_path()
+            if path is not None:
+                return path
+            state = self.db.get_nnue_state()
+            if state.get("nnue_path"):
+                candidate = self.config.data_dir / state["nnue_path"]
+                if candidate.is_file():
+                    return candidate
+            return None
+        row = self.db.nnue_candidate_by_id(int(network_id))
+        if row is None or row["status"] not in ("accepted", "promoted"):
+            return None
+        path = self.config.data_dir / row["path"]
+        return path if path.is_file() else None
+
+    def serialize_nnue_tournament(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            entry["config"] = json.loads(entry.pop("config_json", "{}") or "{}")
+        except ValueError:
+            entry["config"] = {}
+        try:
+            network_ids = json.loads(entry.pop("network_ids_json", "[]") or "[]")
+        except ValueError:
+            network_ids = []
+        if not isinstance(network_ids, list):
+            network_ids = []
+        entry["network_ids"] = [int(item) for item in network_ids]
+        matches = self.db.nnue_tournament_matches(int(row["id"]))
+        parsed_matches = []
+        standings: dict[int, dict[str, Any]] = {
+            int(network_id): {
+                "network_id": int(network_id),
+                "games": 0, "wins": 0, "draws": 0, "losses": 0, "score": 0.0,
+            }
+            for network_id in network_ids
+        }
+        for match in matches:
+            item = dict(match)
+            try:
+                result = json.loads(item.pop("result_json", "{}") or "{}")
+            except ValueError:
+                result = {}
+            item["result"] = result if isinstance(result, dict) else {}
+            parsed_matches.append(item)
+            if item["status"] != "done" or not item["result"]:
+                continue
+            games = int(item["result"].get("games") or 0)
+            wins = int(item["result"].get("wins") or 0)
+            draws = int(item["result"].get("draws") or 0)
+            losses = int(item["result"].get("losses") or 0)
+            for network, game_wins, game_losses in (
+                (int(item["network_a"]), wins, losses),
+                (int(item["network_b"]), losses, wins),
+            ):
+                stats = standings.setdefault(
+                    network,
+                    {
+                        "network_id": network, "games": 0, "wins": 0,
+                        "draws": 0, "losses": 0, "score": 0.0,
+                    },
+                )
+                stats["games"] += games
+                stats["wins"] += game_wins
+                stats["draws"] += draws
+                stats["losses"] += game_losses
+                stats["score"] += game_wins + 0.5 * draws
+        table = []
+        for stats in standings.values():
+            score = stats["score"] / stats["games"] if stats["games"] else 0.0
+            table.append(
+                {
+                    **stats,
+                    "score_fraction": score,
+                    "score_pct": score * 100.0,
+                    "elo": elo_from_score(score),
+                }
+            )
+        table.sort(key=lambda item: (-item["score"], -item["wins"], item["network_id"]))
+        entry["matches"] = parsed_matches
+        entry["standings"] = table
+        entry["match_count"] = len(parsed_matches)
+        entry["completed_matches"] = sum(
+            1 for item in parsed_matches if item["status"] == "done"
+        )
+        return entry
+
+    def create_nnue_tournament(
+        self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
+        actor: str = "admin", ip: str = "",
+    ) -> dict[str, Any]:
+        try:
+            base_ref = validate_ref(str(params.get("base_ref", "main")))
+            config = normalize_test_config(params, self.config)
+        except ValidationError as error:
+            raise ServiceError(400, str(error)) from error
+        raw_ids = params.get("network_ids")
+        if isinstance(raw_ids, str):
+            raw_ids = [item.strip() for item in raw_ids.split(",") if item.strip()]
+        if not isinstance(raw_ids, list) or not 2 <= len(raw_ids) <= 16:
+            raise ServiceError(400, "network_ids must list between 2 and 16 networks")
+        network_ids: list[int] = []
+        for item in raw_ids:
+            if item == "official":
+                item = 0
+            try:
+                network_ids.append(int(item))
+            except (TypeError, ValueError) as error:
+                raise ServiceError(400, "network ids must be integers or 'official'") from error
+        if len(set(network_ids)) != len(network_ids):
+            raise ServiceError(400, "network_ids must be unique")
+        for network_id in network_ids:
+            if self.nnue_network_descriptor(network_id) is None:
+                raise ServiceError(400, f"network {network_id} is not available for testing")
+        try:
+            base_sha = self.repo.resolve_ref(base_ref)
+        except GitError as error:
+            raise ServiceError(502, str(error)) from error
+        name = " ".join(str(params.get("name", "")).split())[:200]
+        if not name:
+            name = f"NNUE tournament {base_sha[:8]}"
+        matches: list[tuple[int, int]] = []
+        for left in range(len(network_ids)):
+            for right in range(left + 1, len(network_ids)):
+                matches.append((network_ids[left], network_ids[right]))
+        now = now_ts()
+        tournament_id = self.db.create_nnue_tournament(
+            {
+                "name": name,
+                "user_id": int(actor_user["id"]) if actor_user else None,
+                "base_ref": base_ref,
+                "base_sha": base_sha,
+                "config": config,
+                "network_ids": network_ids,
+            },
+            matches,
+            now,
+        )
+        self.audit(
+            actor_user["username"] if actor_user else actor,
+            "nnue.tournament.create",
+            f"tournament #{tournament_id} {name} networks {network_ids}",
+            ip, int(actor_user["id"]) if actor_user else None, now,
+        )
+        self._schedule_nnue_tournament_match(tournament_id, actor)
+        row = self.db.get_nnue_tournament(tournament_id)
+        assert row is not None
+        return self.serialize_nnue_tournament(row)
+
+    def _schedule_nnue_tournament_match(
+        self, tournament_id: int, actor: str = "tournament"
+    ) -> None:
+        row = self.db.get_nnue_tournament(tournament_id)
+        if row is None or row["status"] != "running":
+            return
+        match = self.db.next_pending_nnue_tournament_match(tournament_id)
+        now = now_ts()
+        if match is None:
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "completed", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            return
+        owner = None
+        if row.get("user_id"):
+            owner = self.db.user_by_id(int(row["user_id"]))
+        config = json.loads(row["config_json"])
+        try:
+            test = self.create_test(
+                {
+                    "name": (
+                        f"NNUE tournament #{tournament_id} match {int(match['idx']) + 1}: "
+                        f"net {match['network_a']} vs net {match['network_b']}"
+                    ),
+                    "base_ref": row["base_sha"],
+                    "candidate_ref": row["base_sha"],
+                    "owner_username": owner["username"] if owner else "",
+                    **config,
+                },
+                actor=actor,
+                allow_same_commit=True,
+            )
+        except ServiceError as error:
+            self.db.update_nnue_tournament_match(
+                int(match["id"]),
+                {
+                    "status": "error",
+                    "result_json": json.dumps({"error": error.message}),
+                    "finished_at": now,
+                },
+            )
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "error", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            return
+        self.db.update_nnue_tournament_match(
+            int(match["id"]), {"test_id": int(test["id"]), "status": "running"}
+        )
+        self.db.update_nnue_tournament(
+            tournament_id, {"current_match_id": int(match["id"])}, now
+        )
+
+    def advance_nnue_tournament_for_test(
+        self, test: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if test is None:
+            return None
+        match = self.db.nnue_tournament_match_by_test_id(int(test["id"]))
+        if match is None:
+            return None
+        if match["status"] in ("done", "cancelled", "error"):
+            return None
+        now = now_ts()
+        result = {
+            "test_id": int(test["id"]),
+            "status": str(test.get("status", "")),
+            "games": int(test.get("games") or 0),
+            "wins": int(test.get("wins") or 0),
+            "draws": int(test.get("draws") or 0),
+            "losses": int(test.get("losses") or 0),
+            "llr": float(test.get("llr") or 0.0),
+            "finish_reason": str(test.get("finish_reason", "")),
+        }
+        self.db.update_nnue_tournament_match(
+            int(match["id"]),
+            {
+                "status": "done",
+                "result_json": json.dumps(result),
+                "finished_at": now,
+            },
+        )
+        tournament_id = int(match["tournament_id"])
+        self.db.update_nnue_tournament(
+            tournament_id, {"current_match_id": None}, now
+        )
+        self._schedule_nnue_tournament_match(tournament_id)
+        updated = self.db.get_nnue_tournament(tournament_id)
+        return self.serialize_nnue_tournament(updated) if updated else None
+
+    def list_nnue_tournaments(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            self.serialize_nnue_tournament(row)
+            for row in self.db.list_nnue_tournaments(limit)
+        ]
+
+    def get_nnue_tournament(self, tournament_id: int) -> dict[str, Any] | None:
+        row = self.db.get_nnue_tournament(tournament_id)
+        return self.serialize_nnue_tournament(row) if row else None
+
+    def cancel_nnue_tournament(
+        self, tournament_id: int, reason: str = "cancelled", actor: str = "admin",
+        ip: str = "",
+    ) -> dict[str, Any]:
+        row = self.db.get_nnue_tournament(tournament_id)
+        if row is None:
+            raise ServiceError(404, "tournament not found")
+        now = now_ts()
+        if row["status"] == "running":
+            for match in self.db.nnue_tournament_matches(tournament_id):
+                if match["status"] == "pending":
+                    self.db.update_nnue_tournament_match(
+                        int(match["id"]),
+                        {
+                            "status": "cancelled",
+                            "result_json": json.dumps({"error": reason}),
+                            "finished_at": now,
+                        },
+                    )
+                elif match["status"] == "running" and match.get("test_id"):
+                    try:
+                        self.cancel_test(
+                            int(match["test_id"]), f"tournament cancelled: {reason}",
+                            actor=actor, ip=ip,
+                        )
+                    except ServiceError:
+                        pass
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "cancelled", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            self.audit(
+                actor, "nnue.tournament.cancel",
+                f"tournament #{tournament_id}: {reason[:200]}", ip,
+            )
+        updated = self.get_nnue_tournament(tournament_id)
+        assert updated is not None
+        return updated
+
+    def serialize_bisect(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            entry["config"] = json.loads(entry.pop("config_json", "{}") or "{}")
+        except ValueError:
+            entry["config"] = {}
+        try:
+            entry["steps"] = json.loads(entry.pop("steps_json", "[]") or "[]")
+        except ValueError:
+            entry["steps"] = []
+        if entry.get("current_test_id"):
+            test = self.db.get_test(int(entry["current_test_id"]))
+            entry["current_test"] = self.serialize_test(
+                int(entry["current_test_id"]), chunks=False
+            ) if test is not None else None
+        return entry
+
+    def create_bisect(
+        self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
+        actor: str = "admin", ip: str = "",
+    ) -> dict[str, Any]:
+        try:
+            good_ref = validate_ref(str(params.get("good_ref", params.get("good", ""))))
+            bad_ref = validate_ref(str(params.get("bad_ref", params.get("bad", ""))))
+            config = normalize_test_config(params, self.config)
+            target = validate_target(str(params["target"])) if params.get("target") else ""
+        except ValidationError as error:
+            raise ServiceError(400, str(error)) from error
+        try:
+            good_sha = self.repo.resolve_ref(good_ref)
+            bad_sha = self.repo.resolve_ref(bad_ref)
+            if good_sha == bad_sha:
+                raise ServiceError(400, "good and bad revisions resolve to the same commit")
+            self.repo.commits_between(good_sha, bad_sha)
+        except GitError as error:
+            raise ServiceError(400, str(error)) from error
+        name = " ".join(str(params.get("name", "")).split())[:200]
+        if not name:
+            name = f"bisect {good_sha[:8]}..{bad_sha[:8]}"
+        now = now_ts()
+        bisect_id = self.db.create_bisect(
+            {
+                "name": name,
+                "user_id": int(actor_user["id"]) if actor_user else None,
+                "good_sha": good_sha,
+                "bad_sha": bad_sha,
+                "low_sha": good_sha,
+                "high_sha": bad_sha,
+                "target": target,
+                "config": config,
+            },
+            now,
+        )
+        self.audit(
+            actor_user["username"] if actor_user else actor,
+            "bisect.create", f"bisect #{bisect_id} {name}", ip,
+            int(actor_user["id"]) if actor_user else None, now,
+        )
+        self._schedule_bisect_probe(bisect_id, actor)
+        row = self.db.get_bisect(bisect_id)
+        assert row is not None
+        return self.serialize_bisect(row)
+
+    def _schedule_bisect_probe(self, bisect_id: int, actor: str = "bisect") -> None:
+        row = self.db.get_bisect(bisect_id)
+        if row is None or row["status"] != "running":
+            return
+        now = now_ts()
+        low = row["low_sha"]
+        high = row["high_sha"]
+        try:
+            commits = self.repo.commits_between(low, high)
+            # Probe the lower middle to avoid retesting the upper bound.
+            mid = commits[(len(commits) - 1) // 2]
+            base = self.repo.parent_of(mid)
+        except GitError as error:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "error", "current_test_id": None,
+                    "finish_reason": str(error)[:500], "finished_at": now,
+                },
+                now,
+            )
+            return
+        owner = None
+        if row.get("user_id"):
+            owner = self.db.user_by_id(int(row["user_id"]))
+        try:
+            test = self.create_test(
+                {
+                    "name": f"bisect #{bisect_id}: {mid[:12]} vs {base[:12]}",
+                    "base_ref": base,
+                    "candidate_ref": mid,
+                    "owner_username": owner["username"] if owner else "",
+                    **json.loads(row["config_json"]),
+                },
+                actor=actor,
+            )
+        except ServiceError as error:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "error", "current_test_id": None,
+                    "finish_reason": error.message[:500], "finished_at": now,
+                },
+                now,
+            )
+            return
+        self.db.update_bisect(bisect_id, {"current_test_id": int(test["id"])}, now)
+
+    def advance_bisect_for_test(self, test: dict[str, Any] | None) -> dict[str, Any] | None:
+        if test is None:
+            return None
+        row = self.db.bisect_by_test_id(int(test["id"]))
+        if row is None:
+            return None
+        bisect_id = int(row["id"])
+        now = now_ts()
+        try:
+            steps = json.loads(row.get("steps_json") or "[]")
+        except ValueError:
+            steps = []
+        if not isinstance(steps, list):
+            steps = []
+        status = str(test.get("status", ""))
+        steps.append(
+            {
+                "test_id": int(test["id"]),
+                "candidate_sha": test.get("candidate_sha", ""),
+                "base_sha": test.get("base_sha", ""),
+                "status": status,
+                "games": int(test.get("games") or 0),
+                "wins": int(test.get("wins") or 0),
+                "draws": int(test.get("draws") or 0),
+                "losses": int(test.get("losses") or 0),
+                "llr": float(test.get("llr") or 0.0),
+                "finished_at": test.get("finished_at"),
+            }
+        )
+        steps_json = json.dumps(steps)
+        if status not in ("passed", "failed"):
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "steps_json": steps_json, "current_test_id": None,
+                    "status": "error", "finish_reason": f"probe {status}",
+                    "finished_at": now,
+                },
+                now,
+            )
+            updated = self.db.get_bisect(bisect_id)
+            return self.serialize_bisect(updated) if updated else None
+        low = row["low_sha"]
+        high = row["high_sha"]
+        mid = str(test.get("candidate_sha", ""))
+        if status == "passed":
+            low = mid
+        else:
+            high = mid
+        if low == high:
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                    "current_test_id": None, "status": "completed",
+                    "finish_reason": "not_reproduced", "first_bad_sha": "",
+                    "finished_at": now,
+                },
+                now,
+            )
+        else:
+            try:
+                parent = self.repo.parent_of(high)
+            except GitError:
+                parent = ""
+            if parent == low:
+                self.db.update_bisect(
+                    bisect_id,
+                    {
+                        "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                        "current_test_id": None, "status": "completed",
+                        "finish_reason": "first_bad", "first_bad_sha": high,
+                        "finished_at": now,
+                    },
+                    now,
+                )
+            else:
+                self.db.update_bisect(
+                    bisect_id,
+                    {
+                        "low_sha": low, "high_sha": high, "steps_json": steps_json,
+                        "current_test_id": None,
+                    },
+                    now,
+                )
+                self._schedule_bisect_probe(bisect_id)
+        updated = self.db.get_bisect(bisect_id)
+        return self.serialize_bisect(updated) if updated else None
+
+    def list_bisects(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [self.serialize_bisect(row) for row in self.db.list_bisects(limit)]
+
+    def get_bisect(self, bisect_id: int) -> dict[str, Any] | None:
+        row = self.db.get_bisect(bisect_id)
+        return self.serialize_bisect(row) if row else None
+
+    def cancel_bisect(
+        self, bisect_id: int, reason: str = "cancelled", actor: str = "admin", ip: str = ""
+    ) -> dict[str, Any]:
+        row = self.db.get_bisect(bisect_id)
+        if row is None:
+            raise ServiceError(404, "bisect not found")
+        if row["status"] == "running":
+            now = now_ts()
+            if row.get("current_test_id"):
+                try:
+                    self.cancel_test(
+                        int(row["current_test_id"]), f"bisect cancelled: {reason}",
+                        actor=actor, ip=ip,
+                    )
+                except ServiceError:
+                    pass
+            self.db.update_bisect(
+                bisect_id,
+                {
+                    "status": "cancelled", "current_test_id": None,
+                    "finish_reason": reason[:500], "finished_at": now,
+                },
+                now,
+            )
+            self.audit(actor, "bisect.cancel", f"bisect #{bisect_id}: {reason[:200]}", ip)
+        updated = self.get_bisect(bisect_id)
+        assert updated is not None
+        return updated
+
+    def serialize_telemetry_run(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            summary = json.loads(entry.pop("summary_json", "{}") or "{}")
+        except ValueError:
+            summary = {}
+        try:
+            positions = json.loads(entry.pop("positions_json", "[]") or "[]")
+        except ValueError:
+            positions = []
+        entry["summary"] = summary
+        entry["rates"] = telemetry.telemetry_rates(summary)
+        entry["positions_detail"] = positions
+        return entry
+
+    def store_telemetry_run(
+        self, payload: dict[str, Any], actor_username: str = "admin", ip: str = ""
+    ) -> dict[str, Any]:
+        from .validation import validate_commit_sha
+
+        commit_raw = str(payload.get("commit_sha") or "").strip()
+        commit = ""
+        if commit_raw:
+            try:
+                commit = validate_commit_sha(commit_raw)
+            except ValidationError as error:
+                raise ServiceError(400, str(error)) from error
+        target_raw = str(payload.get("target") or "").strip()
+        target = ""
+        if target_raw:
+            try:
+                target = validate_target(target_raw)
+            except ValidationError as error:
+                raise ServiceError(400, str(error)) from error
+        text = payload.get("output")
+        if text is None:
+            text = payload.get("benchstats")
+        positions: list[dict[str, Any]] = []
+        depth = 0
+        if isinstance(text, str) and text.strip():
+            try:
+                parsed = telemetry.parse_benchstats(text)
+            except ValueError as error:
+                raise ServiceError(400, str(error)) from error
+            summary = parsed["summary"]
+            counters = telemetry.normalize_summary(summary["counters"])
+            positions = parsed["positions"]
+            depth = int(summary["depth"])
+            position_count = int(summary["positions"])
+        else:
+            try:
+                counters = telemetry.normalize_summary(
+                    payload.get("summary", payload.get("counters"))
+                )
+            except ValueError as error:
+                raise ServiceError(400, str(error)) from error
+            try:
+                depth = int(payload.get("depth", 0))
+            except (TypeError, ValueError) as error:
+                raise ServiceError(400, "depth must be an integer") from error
+            position_count = int(payload.get("positions", 0) or 0)
+        if not 0 <= depth <= 64:
+            raise ServiceError(400, "depth must be between 0 and 64")
+        label = " ".join(str(payload.get("label") or "").split())[:128]
+        now = now_ts()
+        run_id = self.db.create_telemetry_run(
+            label, commit, target, depth, position_count,
+            json.dumps(counters, sort_keys=True), json.dumps(positions),
+            actor_username, now,
+        )
+        self.audit(
+            actor_username, "telemetry.import",
+            f"run #{run_id} {label or commit[:12] or 'benchstats'} depth {depth}",
+            ip,
+        )
+        row = self.db.telemetry_run_by_id(run_id)
+        assert row is not None
+        return self.serialize_telemetry_run(row)
+
+    def list_telemetry_runs(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            self.serialize_telemetry_run(row)
+            for row in self.db.list_telemetry_runs(limit)
+        ]
+
+    def telemetry_comparison(
+        self, baseline_id: int, candidate_id: int
+    ) -> dict[str, Any]:
+        base_row = self.db.telemetry_run_by_id(baseline_id)
+        cand_row = self.db.telemetry_run_by_id(candidate_id)
+        if base_row is None or cand_row is None:
+            raise ServiceError(404, "telemetry run not found")
+        base = self.serialize_telemetry_run(base_row)
+        cand = self.serialize_telemetry_run(cand_row)
+        result = telemetry.compare_telemetry(base["summary"], cand["summary"])
+        result["baseline_run"] = {
+            "id": base["id"], "label": base["label"],
+            "commit_sha": base["commit_sha"], "target": base["target"],
+            "depth": base["depth"], "positions": base["positions"],
+        }
+        result["candidate_run"] = {
+            "id": cand["id"], "label": cand["label"],
+            "commit_sha": cand["commit_sha"], "target": cand["target"],
+            "depth": cand["depth"], "positions": cand["positions"],
+        }
+        return result
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()

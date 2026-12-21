@@ -11,8 +11,10 @@ ttest/
   app.py, __main__.py     Flask app factory and Waitress entry point
   config.py               environment and CLI configuration
   db.py, schema.sql       SQLite models for users, keys, workers, builds, tests, chunks, audit
+  stats.py                SPRT, pentanomial pair statistics, Elo progression charts
+  telemetry.py            benchstats parsing, rate derivation, and run comparison
   auth.py                 scrypt passwords, sessions, CSRF, access decorators
-  service.py              test creation, worker scheduling, webhook handling, promotion
+  service.py              test creation, worker scheduling, webhook handling, promotion, bisection, tournaments
   routes/                 public, auth, account, admin, admin API, worker API, webhook blueprints
   templates/, static/     Jinja templates and CSS/JS assets
   worker.py               cross-platform standard-library worker
@@ -89,7 +91,7 @@ curl -O https://ttest.spectoria.dev/worker/match.py
 python3 worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --name my-machine
 ```
 
-The user-facing guide is at `/worker`. Workers register once, save credentials in `~/.ttest-worker/worker.json`, download builds with SHA-256 verification, run `tools/match.py`, and submit results and PGNs. A pending worker logs that it is waiting and retries until an administrator approves it.
+The user-facing guide is at `/worker`. Workers register once, save credentials in `~/.ttest-worker/worker.json`, download builds with SHA-256 verification, run `tools/match.py`, and submit results and PGNs. A pending worker logs that it is waiting and retries until an administrator approves it. Workers may pass `--bench-nps` to report measured engine throughput for hardware-normalized metrics, and they download tournament networks with SHA-256 verification before passing `EvalFile` to the engines.
 
 ## NNUE training and submissions
 
@@ -141,18 +143,44 @@ The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It acce
 
 The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and accepted networks wait under `potential/`. Builds read the expected network SHA-256 from `manifest.json`, so promotion does not require editing `buildstd/nnue.sh`.
 
+## Test statistics and testing tools
+
+Chunk results may include `pair_results`, a five-entry list counting completed game pairs by candidate score in the order 0, 0.5, 1, 1.5, 2. A pair covers two games, so the pair count times two must equal the chunk game count. `tools/match.py` now schedules two games per opening with reversed colors and prints a `Pair results:` summary line, and the worker forwards those counts automatically. Tests display pentanomial score and Elo with the logistic error bar, and store the aggregate counts in `tests.pentanomial_json`. The test API exposes `pentanomial` and `sprt_state.pentanomial` when complete pair data exists.
+
+Each chunk result may also report `nodes` and `elapsed_ms`. Stored chunk and test views compute NPS, NPS per core, and the ratio to the worker's `bench_nps` benchmark. Workers register with `cpu_model` and an optional `--bench-nps` value, and `/api/workers` reports `nps_per_core`. This normalizes throughput across machines without changing match rules.
+
+Search telemetry uses the existing UCI `benchstats` output. Import a run with `POST /api/admin/telemetry` and an `output` string, or pass a `summary` object of counters. List runs at `GET /api/admin/telemetry` and compare two runs at `GET /api/admin/telemetry/compare?baseline=ID&candidate=ID`. The comparison reports raw counter deltas and derived rates such as TT hit rate, cutoff rate, pruning success rates, and LMR research rate.
+
+Tests can define ordered `stages` such as STC then LTC. Each stage provides `name`, `control`, and optional `sprt`, `max_games`, and `chunk_games`; missing values inherit the top-level configuration. When SPRT accepts H1 in a non-final stage, the test resets its counters for the next stage, cancels outstanding chunks from the finished stage, records the stage summary in `stage_results`, and serves the next stage control to workers. The test detail page shows the active stage and completed stage history.
+
+NNUE submissions record lineage metadata. Submissions may pass `parent_sha256` or `init_net.sha256`, and `match_results` entries with opponent hashes, games, W/D/L, Elo, control, and notes. The server resolves ancestor chains across candidates and the official network, stores them in candidate columns and metadata, returns them from `GET /api/nnue/lineage/<sha256>`, and writes `parent_sha256` and `lineage` into promoted `manifest.json` files. Pending and rejected candidates stay private on the public lineage endpoint.
+
+Automatic regression bisection is available at `/api/admin/bisects`. Create one with `good_ref`, `bad_ref`, and test configuration. The scheduler creates midpoint tests against each commit's parent, advances the bounds from test outcomes, and finishes with `first_bad_sha`, or stops on an inconclusive, cancelled, or errored probe. Bisections can be listed, inspected, and cancelled.
+
+Automatic NNUE tournaments are available at `/api/admin/nnue/tournaments`. A tournament names a base ref, a list of accepted or promoted candidate ids (use `0` or `official` for the published network), and test configuration. The server builds a round robin, schedules one pairing at a time as a same-build test, and gives claiming workers signed network downloads through `/api/worker/nnue/<id>`. The worker passes each network to the engine with `EvalFile`. Completed pairings update standings with games, W/D/L, score percentage, and Elo.
+
 ## CLI
 
 ```bash
-ttest-cli create-user --username alice --password 'long-password' --role user --status active
+ttest-cli create-user --username alice --password long-password --role user --status active
 ttest-cli users
 ttest-cli create --base main --candidate feature/nnue --time-control depth:5
+ttest-cli create --base main --candidate feature/nnue --stage stc=tc:10+0.1 --stage ltc=tc:60+0.6
 ttest-cli status
 ttest-cli wait 1 --timeout 3600
 ttest-cli cancel 1 --reason "superseded"
 ttest-cli upload-build --commit SHA --target windows-x64 --file build/arsenic.exe
 ttest-cli builds
 ttest-cli workers
+ttest-cli telemetry-import --file benchstats.txt --label base --commit SHA --depth 8
+ttest-cli telemetry-runs
+ttest-cli telemetry-compare 1 2
+ttest-cli bisect --good main --bad feature/regression --time-control depth:5
+ttest-cli bisects
+ttest-cli bisect-show 1
+ttest-cli nnue-tournament --networks 0,3,4 --base main --time-control tc:10+0.1
+ttest-cli nnue-tournaments
+ttest-cli nnue-tournament-show 1
 ```
 
 The CLI talks to `/api/admin/*` with `TTEST_ADMIN_TOKEN` and uses public `/api/status`, `/api/tests/<id>`, `/api/builds`, and `/api/workers` for status output.
@@ -163,7 +191,7 @@ The CLI talks to `/api/admin/*` with `TTEST_ADMIN_TOKEN` and uses public `/api/s
 /path/to/venv/bin/python -m unittest discover -s ttest/tests -v
 ```
 
-The suite covers registration and admin approval, login and logout, CSRF checks, admin access control and user management, worker registration and approval, chunk lease and result lifecycle, PGN storage, test creation validation, owner cancellation, webhook deduplication and cancellation, auto-promotion and merge failure handling, build upload and retry, page rendering, SPRT parity with `tools/match.py`, and worker summary and parsing helpers.
+The suite covers registration and admin approval, login and logout, CSRF checks, admin access control and user management, worker registration and approval, chunk lease and result lifecycle, PGN storage, test creation validation, owner cancellation, webhook deduplication and cancellation, auto-promotion and merge failure handling, build upload and retry, page rendering, SPRT parity with `tools/match.py`, worker summary and parsing helpers, pentanomial pair statistics and Elo progression, NNUE lineage metadata, telemetry import and comparison, STC and LTC stage transitions, bisection scheduling, hardware normalization, and automatic NNUE tournaments.
 
 ## Deployment
 

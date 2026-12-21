@@ -44,6 +44,17 @@ class HttpFailure(WorkerError):
         self.code = code
 
 
+def detect_cpu_model() -> str:
+    model = ""
+    try:
+        model = platform.processor() or ""
+    except Exception:  # noqa: BLE001
+        model = ""
+    if not model:
+        model = platform.machine() or ""
+    return " ".join(model.split())[:128]
+
+
 def detect_target() -> str:
     system = platform.system().lower()
     machine = platform.machine().lower()
@@ -195,6 +206,54 @@ def download_build(
     return destination
 
 
+def download_network(
+    server: str, token: str, network: dict[str, Any], destination_dir: Path
+) -> Path:
+    filename = str(network.get("filename", ""))
+    if not FILE_RE.match(filename) or filename in (".", ".."):
+        raise WorkerError(f"server returned an invalid network filename: {filename!r}")
+    expected = str(network.get("sha256", "")).lower()
+    if len(expected) != 64:
+        raise WorkerError("server returned a network without a valid SHA-256")
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    destination = destination_dir / filename
+    if destination.is_file() and sha256_file(destination) == expected:
+        return destination
+    download_path = str(network.get("download_path", ""))
+    if not download_path.startswith("/"):
+        raise WorkerError("server returned an invalid network download path")
+    url = server.rstrip("/") + download_path
+    request = urllib.request.Request(url)
+    request.add_header("User-Agent", USER_AGENT)
+    request.add_header("Authorization", f"Bearer {token}")
+    temporary = destination.with_suffix(destination.suffix + ".part")
+    digest = hashlib.sha256()
+    total = 0
+    limit = 64 * 1024 * 1024
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response, temporary.open("wb") as out:
+            while True:
+                block = response.read(1024 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > limit:
+                    raise WorkerError("network artifact is too large")
+                digest.update(block)
+                out.write(block)
+    except urllib.error.HTTPError as error:
+        temporary.unlink(missing_ok=True)
+        raise WorkerError(f"network download failed with HTTP {error.code}") from error
+    except urllib.error.URLError as error:
+        temporary.unlink(missing_ok=True)
+        raise WorkerError(f"network download failed: {error.reason}") from error
+    if digest.hexdigest() != expected:
+        temporary.unlink(missing_ok=True)
+        raise WorkerError("network checksum did not match the manifest")
+    os.replace(temporary, destination)
+    return destination
+
+
 def parse_summary(output: str) -> tuple[int, int, int]:
     games: int | None = None
     wins = draws = losses = None
@@ -214,6 +273,31 @@ def parse_summary(output: str) -> tuple[int, int, int]:
     if wins + draws + losses != games:
         raise WorkerError("match summary game counts do not add up")
     return wins, draws, losses
+
+
+def parse_pair_results(output: str) -> list[int] | None:
+    labels = ("0-2", "0.5-1.5", "1-1", "1.5-0.5", "2-0")
+    for line in output.splitlines():
+        text = line.strip()
+        if not text.startswith("Pair results:"):
+            continue
+        values: dict[str, int] = {}
+        for part in text.split(":", 1)[1].split(","):
+            if ":" not in part:
+                continue
+            label, raw = part.split(":", 1)
+            label = label.strip()
+            try:
+                values[label] = int(raw.strip())
+            except ValueError:
+                return None
+        if any(label not in values for label in labels):
+            return None
+        counts = [values[label] for label in labels]
+        if any(value < 0 for value in counts):
+            return None
+        return counts
+    return None
 
 
 def find_match_script(explicit: str | None) -> Path:
@@ -318,6 +402,7 @@ class Worker:
         candidate: Path,
         baseline: Path,
         pgn_path: Path,
+        networks: dict[str, Path] | None = None,
     ) -> list[str]:
         command = [
             sys.executable, str(self.match_script),
@@ -346,6 +431,15 @@ class Worker:
             command.extend(["--a-option", f"{name}={candidate_options[name]}"])
         for name in sorted(baseline_options):
             command.extend(["--b-option", f"{name}={baseline_options[name]}"])
+        if networks:
+            if networks.get("candidate") is not None:
+                command.extend([
+                    "--a-option", f"EvalFile={networks['candidate']}"
+                ])
+            if networks.get("baseline") is not None:
+                command.extend([
+                    "--b-option", f"EvalFile={networks['baseline']}"
+                ])
         return command
 
     def submit_result(
@@ -409,8 +503,18 @@ class Worker:
             pgn_path = pgn_dir / f"test{int(test['id'])}_chunk{chunk_id}.pgn"
             if pgn_path.exists():
                 pgn_path.unlink()
+            network_paths: dict[str, Path] = {}
+            networks = claim.get("networks") or {}
+            for role in ("candidate", "baseline"):
+                network = networks.get(role)
+                if isinstance(network, dict):
+                    network_paths[role] = download_network(
+                        self.server, self.token, network,
+                        self.work_dir / "networks" / str(network.get("id", role)),
+                    )
             command = self.build_match_command(
-                config, chunk, candidate, baseline, pgn_path
+                config, chunk, candidate, baseline, pgn_path,
+                networks=network_paths or None,
             )
             process = subprocess.Popen(
                 command,
@@ -455,6 +559,9 @@ class Worker:
                 "draws": draws,
                 "losses": losses,
             }
+            pair_results = parse_pair_results(stdout)
+            if pair_results is not None and sum(pair_results) * 2 == wins + draws + losses:
+                payload["pair_results"] = pair_results
             if pgn_path.is_file():
                 if pgn_path.stat().st_size <= 4_000_000:
                     payload["pgn"] = pgn_path.read_text(
@@ -568,6 +675,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--name", default="", help="worker display name")
     parser.add_argument("--target", default="", help="override detected platform target")
+    parser.add_argument("--bench-nps", type=int, default=0, help="measured engine nodes per second for hardware normalization")
     parser.add_argument("--work-dir", default="~/.ttest-worker", help="worker state directory")
     parser.add_argument("--concurrency", type=int, default=1, help="chunks to run at once")
     parser.add_argument("--heartbeat", type=int, default=30, metavar="SECONDS")
@@ -607,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
             "cpu_count": os.cpu_count() or 1,
             "concurrency": args.concurrency,
             "version": VERSION,
+            "cpu_model": detect_cpu_model(),
+            "bench_nps": max(0, int(args.bench_nps)),
             "key": args.key,
         }
         try:
