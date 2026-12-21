@@ -136,6 +136,7 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 ./build.sh arsenic        # build only arsenic (and libtrioxide)
 ./build.sh ratsbane       # build only ratsbane (and libtrioxide)
 ./build.sh datagen        # build the native NNUE self-play datagen tool
+./build.sh net            # download the public self-play dataset for NNUE training
 ./build.sh --check        # syntax and warning check only, builds nothing
 ./build.sh test           # build and run tests
 ./build.sh --check test   # check all code, then build and run tests
@@ -144,6 +145,8 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 ```
 
 Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
+
+`./build.sh net` downloads the public Trioxide Test self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each shard's SHA-256, appends only new shards on later runs, and needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to fetch the combined archive instead, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
 
 ## Match harness
 

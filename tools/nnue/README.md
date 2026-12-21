@@ -169,7 +169,13 @@ Other settings, measured on the 99,547-position pool unless noted:
 
 ## Training on the public self-play dataset
 
-Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. Download the dataset incrementally as plain text lines with:
+Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. From an Arsenic checkout, download the monolithic compact binary with:
+
+```bash
+./build.sh net
+```
+
+`./build.sh net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
@@ -179,7 +185,7 @@ Trioxide Test publishes a continuously growing, deduplicated self-play dataset c
   --manifest build/nnue/public-selfplay.manifest.json
 ```
 
-`--incremental` reads the manifest's immutable shard list, verifies each shard's SHA-256, and appends only shards missing from the local state file (`OUT.state.json`, or `--state PATH`). Rerunning after a contributor upload downloads only the new shards, and an interrupted append is truncated back to the last committed shard before retrying. If the state file is missing or does not match the manifest shard prefix, the output is rebuilt from scratch. Without `--incremental` the helper streams the combined gzip dataset in one request, verifies the manifest's combined SHA-256 and compressed size when present, retries, and falls back to the Trioxide Test server route if the fileserver fails. It refuses an empty dataset with a clear error unless `--allow-empty` is passed. Both paths verify the manifest counts. Feed the text output to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening.
+`--incremental` reads the manifest's immutable shard list, verifies each shard's SHA-256, and appends only shards missing from the local state file (`OUT.state.json`, or `--state PATH`). Rerunning after a contributor upload downloads only the new shards, and an interrupted append is truncated back to the last committed shard before retrying. If the state file is missing or does not match the manifest shard prefix, the output is rebuilt from scratch. Without `--incremental` the helper streams the combined gzip dataset in one request, verifies the manifest's combined SHA-256 and compressed size when present, retries, and falls back to the Trioxide Test server route if the fileserver fails. It refuses an empty dataset with a clear error unless `--allow-empty` is passed. Both paths verify the manifest counts. The bullet output is ready for `arsenic-bullet --data` or `shuffle` directly; the text output feeds `bullet_data.py` and `arsenic-bullet convert` like a local self-play file. The recipe is handcrafted evaluation with depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening.
 
 For large datasets, request the compact binary format instead:
 

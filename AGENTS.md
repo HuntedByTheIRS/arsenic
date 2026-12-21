@@ -11,7 +11,7 @@
 
 - All builds go through `./build.sh`. Do not add CMake or Meson.
 - Project version is the `VERSION` variable at the top of `build.sh`. It reaches C++ as `TRIOXIDE_VERSION` and is shown at the top of `README.md`.
-- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
+- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
 - `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
 - `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.sh`.
 - Sub-builders discover `*.cpp` files automatically, so new source files need no registration.

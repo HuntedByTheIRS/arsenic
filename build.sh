@@ -20,12 +20,14 @@ EXTRA_LDFLAGS="${EXTRA_LDFLAGS:-}"
 source "$ROOT/buildstd/jobs.sh"
 source "$ROOT/buildstd/pgo.sh"
 source "$ROOT/buildstd/nnue.sh"
+source "$ROOT/buildstd/net.sh"
 
 use_sanitizers=0
 use_native=0
 check_only=0
 run_tests=0
 do_clean=0
+do_net=0
 targets=()
 
 for arg in "$@"; do
@@ -42,9 +44,10 @@ for arg in "$@"; do
     --check) check_only=1 ;;
     test) run_tests=1 ;;
     clean) do_clean=1 ;;
+    net) do_net=1 ;;
     ratsbane|arsenic|datagen) targets+=("$arg") ;;
     *)
-      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--pgo] [--check] [test] [arsenic|ratsbane|datagen] [-jN|--jobs=N] [clean]" >&2
+      echo "usage: ./build.sh [--release] [--sanitizers] [--native] [--pgo] [--check] [test] [arsenic|ratsbane|datagen] [-jN|--jobs=N] [clean] [net]" >&2
       echo "unknown argument: $arg" >&2
       exit 2
       ;;
@@ -54,6 +57,11 @@ done
 if [[ $do_clean -eq 1 ]]; then
   rm -rf "$BUILD_DIR"
   exit 0
+fi
+
+if [[ $do_net -eq 1 ]]; then
+  net_download_positions
+  exit $?
 fi
 
 case "$MODE" in

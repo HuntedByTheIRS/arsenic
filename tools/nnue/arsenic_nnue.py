@@ -7,7 +7,9 @@ v4, and v5 files and prints their metadata. The ``submit`` command uploads a
 finished network to Trioxide Test. The ``dataset`` command downloads the
 public distributed self-play dataset from Trioxide Test as plain text lines or
 compact 32-byte BulletFormat records, either from the combined file or
-incrementally shard by shard.
+incrementally shard by shard. The ``dataset`` and ``selfplay`` commands use
+only the Python standard library; NumPy is needed for network inspection and
+submission.
 
 Training lives in the Bullet crate under ``tools/nnue/bullet``; see
 ``tools/nnue/README.md`` for the full data preparation, training, export, and
@@ -38,8 +40,6 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 INPUTS = 768
 MAX_HIDDEN = 1024
@@ -201,8 +201,9 @@ def nnue_format_version(data: bytes) -> int:
     return network_info(data)["version"]
 
 
-def parse_nnue_weights(data: bytes) -> dict[str, np.ndarray]:
+def parse_nnue_weights(data: bytes) -> dict[str, Any]:
     """Parse a TROXNNUE v1, v2, v4, or v5 file into float weights."""
+    import numpy as np
     info = network_info(data)
     version = info["version"]
     hidden = info["hidden"]
