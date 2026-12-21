@@ -66,6 +66,8 @@ void set_option(std::string_view name, int value) noexcept {
     settings.continuation_history_weight = value;
   } else if (key == "correction history") {
     settings.correction_history_weight = value;
+  } else if (key == "continuation correction") {
+    settings.continuation_correction_weight = value;
   } else if (key == "see prune depth") {
     settings.see_prune_depth = value;
   } else if (key == "see prune margin") {
@@ -90,6 +92,8 @@ void set_option(std::string_view name, int value) noexcept {
     settings.null_adaptive_margin = value;
   } else if (key == "tt lmr weight") {
     settings.tt_lmr_weight = value;
+  } else if (key == "lmr fractional weight") {
+    settings.lmr_fractional_weight = value;
   }
 }
 

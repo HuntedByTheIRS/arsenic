@@ -31,6 +31,8 @@ int main() {
         "continuation history starts off");
   check(limits.tuning.correction_history_weight == 0,
         "correction history starts off");
+  check(limits.tuning.continuation_correction_weight == 0,
+        "continuation correction starts off");
   check(limits.tuning.see_prune_depth == 0, "see pruning starts off");
   check(limits.tuning.history_malus == 0, "history malus starts off");
   check(limits.tuning.defensive_prune_permille == 1000,
@@ -40,12 +42,15 @@ int main() {
   check(limits.tuning.null_adaptive_margin == 0,
         "adaptive null reduction starts off");
   check(limits.tuning.tt_lmr_weight == 0, "tt lmr starts off");
+  check(limits.tuning.lmr_fractional_weight == 0,
+        "fractional lmr starts off");
 
   set_option("LMR Scale", 45);
   set_option("RFP Margin", 80);
   set_option("Root Ordering", 1);
   set_option("Continuation History", 32);
   set_option("Correction History", 48);
+  set_option("Continuation Correction", 64);
   set_option("See Prune Depth", 3);
   set_option("See Prune Margin", 120);
   set_option("History Malus", 1);
@@ -59,6 +64,7 @@ int main() {
   set_option("IIR Min Depth", 4);
   set_option("Null Adaptive Margin", 90);
   set_option("TT LMR Weight", 2);
+  set_option("LMR Fractional Weight", 80);
   apply(limits);
   check(limits.tuning.lmr_scale == 45, "lmr option reaches limits");
   check(limits.tuning.rfp_margin == 80, "rfp option reaches limits");
@@ -68,6 +74,8 @@ int main() {
         "continuation history option reaches limits");
   check(limits.tuning.correction_history_weight == 48,
         "correction history option reaches limits");
+  check(limits.tuning.continuation_correction_weight == 64,
+        "continuation correction option reaches limits");
   check(limits.tuning.see_prune_depth == 3, "see depth option reaches limits");
   check(limits.tuning.see_prune_margin == 120,
         "see margin option reaches limits");
@@ -90,6 +98,8 @@ int main() {
   check(limits.tuning.null_adaptive_margin == 90,
         "adaptive null option reaches limits");
   check(limits.tuning.tt_lmr_weight == 2, "tt lmr option reaches limits");
+  check(limits.tuning.lmr_fractional_weight == 80,
+        "fractional lmr option reaches limits");
 
   set_option("unknown option", 7);
   apply(limits);
@@ -101,7 +111,9 @@ int main() {
         "reset restores defaults");
   check(limits.tuning.iir_min_depth == 0 &&
             limits.tuning.null_adaptive_margin == 0 &&
-            limits.tuning.tt_lmr_weight == 0,
+            limits.tuning.tt_lmr_weight == 0 &&
+            limits.tuning.continuation_correction_weight == 0 &&
+            limits.tuning.lmr_fractional_weight == 0,
         "reset turns experimental reductions off");
 
   if (failures != 0) {
