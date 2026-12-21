@@ -336,14 +336,14 @@ bool validate_config(const Config& config, std::string& error) {
 
 std::optional<trioxide::nnue::Network> active_network;
 
-struct HandcraftedCacheEntry {
-  std::uint64_t key = 0;
-  trioxide::types::Score score = 0;
-};
-
-constexpr std::size_t kHandcraftedCacheSize = 1u << 16;
-thread_local std::array<HandcraftedCacheEntry, kHandcraftedCacheSize>
-    handcrafted_cache{};
+// Direct-mapped evaluation cache: 64-bit key plus a 16-bit score. Scores
+// outside the stored range bypass the cache, so the optimization never
+// changes the returned value.
+constexpr std::size_t kHandcraftedCacheSize = 1u << 17;
+thread_local std::array<std::uint64_t, kHandcraftedCacheSize>
+    handcrafted_cache_keys{};
+thread_local std::array<std::int16_t, kHandcraftedCacheSize>
+    handcrafted_cache_scores{};
 
 trioxide::types::Score evaluate_handcrafted(
     const trioxide::position::Position& position) noexcept {
@@ -351,15 +351,16 @@ trioxide::types::Score evaluate_handcrafted(
   if (key == 0) {
     return trioxide::evaluation::evaluate(position);
   }
-  HandcraftedCacheEntry& entry =
-      handcrafted_cache[static_cast<std::size_t>(key) &
-                        (kHandcraftedCacheSize - 1)];
-  if (entry.key == key) {
-    return entry.score;
+  const std::size_t slot =
+      static_cast<std::size_t>(key) & (kHandcraftedCacheSize - 1);
+  if (handcrafted_cache_keys[slot] == key) {
+    return handcrafted_cache_scores[slot];
   }
   const trioxide::types::Score score = trioxide::evaluation::evaluate(position);
-  entry.key = key;
-  entry.score = score;
+  if (score >= -32768 && score <= 32767) {
+    handcrafted_cache_keys[slot] = key;
+    handcrafted_cache_scores[slot] = static_cast<std::int16_t>(score);
+  }
   return score;
 }
 
