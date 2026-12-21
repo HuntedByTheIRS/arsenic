@@ -143,11 +143,11 @@ BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/public-selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 1 \
+  --hidden 512 --superbatches 24 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400</code></div>
-        <p>The public file is already 32-byte BulletFormat data, so shuffle it directly without <code>bullet_data.py</code> or <code>convert</code>. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data. With the current public dataset one superbatch is roughly one epoch; adjust <code>--superbatches</code> so total training positions stay around 10M to 20M. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
+        <p>The public file is already 32-byte BulletFormat data, so shuffle it directly without <code>bullet_data.py</code> or <code>convert</code>. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data. With the current 13.9M-position public dataset, 24 superbatches (about 333M training positions) improved held-out loss through the run and beat the embedded network by +68.6 Elo over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
       </div>
     </div>
     <div class="step">
@@ -155,7 +155,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
       <div class="step-body">
         <h2>Export the TROXNNUE v4 network</h2>
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-1/quantised.bin \
+  build/nnue/bullet/my-net-24/quantised.bin \
   build/nnue/my-net.nnue \
   --hidden 512 --buckets 8 --eval-scale 400</code></div>
         <p>Use the same hidden size, buckets, and eval scale as the training run. The export writes a checksummed TROXNNUE v4 file with dual-perspective SCReLU evaluation and eight material output buckets.</p>

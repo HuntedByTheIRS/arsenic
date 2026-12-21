@@ -167,7 +167,7 @@ Other settings, measured on the 99,547-position pool unless noted:
 - Learning rate: 0.001 was best or tied on 100k to 1.2M pools; 0.002 was worse, and 0.0005 was slower to converge. Cosine and step schedules were within noise of each other at 100k and 1.2M.
 - Batch size: 16384 and 32768 matched at equal total positions.
 - Shuffle: shuffling improved early loss on the older sorted 1M pool (0.00398 against 0.00483 at 5 epochs, 0.00333 against 0.00368 at 20 epochs) and made little difference after convergence. Keep it as the standard step.
-- Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss.
+- Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss. On the 13.9M-position public dataset validation kept improving through 24 epochs; see the public self-play section below.
 
 ## Training on the public self-play dataset
 
@@ -201,6 +201,8 @@ The equivalent direct compact binary command is:
 The binary output is a sequence of 32-byte BulletFormat `ChessBoard` records, the same bytes produced by `bullet_data.py` followed by `arsenic-bullet convert`, with scores clipped to ±10000 and results mapped to 0, 0.5, or 1. It is separate from the text lines (FEN castling, en passant, and move clocks are not part of the BulletFormat record) and can be passed directly to `arsenic-bullet --data` or its `shuffle` subcommand. The manifest lists `shards[].binary_url`, `binary_sha256`, and `binary_bytes` for incremental binary downloads, plus the combined `binary_download_url`; 32 bytes per position keeps raw files and per-record indexing manageable as position counts grow into the high millions and billions.
 
 The dataset updates as contributors upload new batches, so rerun the helper before a fresh training run and record the manifest version and shard hashes with the trained network.
+
+A 2026-12-21 run on dataset v488 (13,885,109 unique positions, 488 shards) trained v4 512 hidden with batch 16384, 847 batches per superbatch, cosine 0.001 to 0.00001, WDL 0.0, eval scale 400, and shuffle seed 1. Validation on a disjoint 20,000-position depth-6 HCE set, with no board overlap against the public dataset, improved from loss 0.002655, cp MAE 79.84, and RMSE 135.37 at 1 epoch to 0.001670, 68.48, and 116.04 at 24 epochs (333M training positions). At 30 epochs max output weight reached 127 at loss 0.001631, cp MAE 68.10, and RMSE 115.30. In a 200-game depth-6 match on `tools/openings_random.txt`, the 24-epoch network scored 59.8% (+68.6 Elo, 95% CI +19.7 to +117.6) against the embedded network. The earlier 10M to 20M guidance came from 0.4M to 1.2M pools and under-trains the full public dataset; 24 epochs leaves headroom below the fast-kernel output weight limit of 127.
 
 ## Larger runs in the background
 

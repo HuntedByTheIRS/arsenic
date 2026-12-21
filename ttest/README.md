@@ -119,12 +119,12 @@ BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/public-selfplay.shuf.data \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 1 \
+  --hidden 512 --superbatches 24 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-1/quantised.bin \
+  build/nnue/bullet/my-net-24/quantised.bin \
   build/nnue/my-net.nnue --hidden 512 --buckets 8 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect \
   --net build/nnue/my-net.nnue
@@ -134,7 +134,7 @@ On Windows, use `python` in place of `python3` and `~/.venvs/nnue/Scripts/python
 
 `python3 build.py net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Shards download in parallel with 32 threads by default; `--jobs N` or `NET_JOBS=N` changes the count. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
 
-The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and chooses `superbatches` so total training positions stay around 10M to 20M; with the current dataset one epoch is roughly one superbatch. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
+The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and uses 24 superbatches on the current 13.9M-position dataset, about 333M training positions; validation kept improving through 24 epochs and the network scored +68.6 Elo over the embedded network in 200 depth-6 games. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
 
 Test the candidate against the embedded network with `tools/match.py` before submitting; see `tools/nnue/README.md` for the tuning tables, self-play options, dataset format, manifest fields, and match command. `validate.py` gives a comparable loss on a fixed held-out dataset; raw validation loss is not comparable across different datasets.
 
