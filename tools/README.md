@@ -271,6 +271,22 @@ python3 ttest/worker.py --server https://ttest.spectoria.dev --key WORKER_KEY --
 
 See `ttest/README.md` for the web interface, registration and approval flow, admin panel, configuration, GitHub webhook setup, build uploads, security notes, and deployment.
 
+## Native NNUE datagen
+
+`build/datagen/datagen` is a C++ self-play generator linked directly against libtrioxide. It uses the embedded NNUE network, plays seeded games from the start position or an opening file, and writes quiet positions labeled with the white-relative search score and game result. `./build.sh datagen` builds it, and `./build.sh test` runs `tools/datagen/tests/datagen_test.cpp`.
+
+```bash
+./build.sh --release --native datagen
+build/datagen/datagen --out build/nnue/selfplay.txt --games 500 --depth 6 \
+  --positions-per-game 64 --workers 8
+build/datagen/datagen --out build/nnue/selfplay.txt --append \
+  --games 100 --seed 7 --format bin
+```
+
+Text lines are `FEN | score | result`, where score is white-relative centipawns from the search and result is `1-0`, `0-1`, `1/2-1/2`, or a decimal average after deduplication. Positions are deduplicated by the first four FEN fields. Quiet filtering is on by default and drops positions where the side to move is in check or the selected move is a capture or promotion; `--no-filter-quiet` keeps them. Depth and node budgets use `--depth N` and `--nodes N`. Opening files accept the same named UCI move lines and FEN lines as `tools/match.py`; without `--openings`, use `--start-fen` or the start position. Games start with `--random-plies` deterministic random moves and sample from `--skip-plies` onward. `--append` reads an existing output file and merges new positions before rewriting it atomically. The binary format starts with the `ARSD` magic, a version, a record count, and length-prefixed FEN plus score and result records.
+
+Each game derives its own seed from `--seed` and its game index, so results do not depend on worker scheduling. The transposition table is disabled by default (`--hash 0`) so games also stay identical across worker counts and resume segments; pass `--hash MB` to enable a shared table for faster deep searches. `--eval handcrafted` uses the classical evaluator instead of the embedded NNUE network. Run `build/datagen/datagen --help` for the full option list.
+
 ## NNUE tooling
 
 `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, inspection, and submission; its only dependency is NumPy.

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "datagen/format.hpp"
+#include "datagen/openings.hpp"
+#include "datagen/rng.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/search.hpp"
+#include "trioxide/types.hpp"
+
+namespace datagen {
+
+struct GameSettings {
+  trioxide::types::Depth max_depth = 4;
+  std::uint64_t max_nodes = 0;
+  int max_plies = 160;
+  int skip_plies = 8;
+  int random_plies = 8;
+  int positions_per_game = 32;
+  bool filter_quiet = true;
+  int resign_score = 0;
+  int resign_plies = 3;
+};
+
+struct GameResult {
+  std::vector<Sample> samples;
+  double result = 0.5;
+  int plies = 0;
+};
+
+// Plays one deterministic self-play game from the given starting position.
+// start_keys must end with start.position.key(). opening_plies is the number
+// of moves already played to reach start, counted toward the ply limits.
+GameResult play_game(const Opening& start, const GameSettings& settings,
+                     Rng& rng, const trioxide::search::Evaluator& evaluator);
+
+// Opening from a parsed FEN or the start position with no moves played.
+Opening make_fen_opening(const trioxide::position::Position& position);
+
+}  // namespace datagen

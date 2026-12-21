@@ -1,0 +1,462 @@
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#include "datagen/format.hpp"
+#include "datagen/game.hpp"
+#include "datagen/openings.hpp"
+#include "datagen/rng.hpp"
+#include "trioxide/evaluation.hpp"
+#include "trioxide/fen.hpp"
+#include "trioxide/nnue.hpp"
+#include "trioxide/position.hpp"
+#include "trioxide/search.hpp"
+#include "trioxide/types.hpp"
+
+namespace {
+
+struct Config {
+  std::string out;
+  std::string format = "text";
+  std::string openings;
+  std::string start_fen;
+  std::string eval = "nnue";
+  int games = 20;
+  int depth = 4;
+  std::uint64_t nodes = 0;
+  int max_plies = 160;
+  int skip_plies = 8;
+  int random_plies = 8;
+  int positions_per_game = 32;
+  std::uint64_t seed = 20261219;
+  int workers = 1;
+  std::uint64_t hash_mb = 0;
+  bool append = false;
+  bool filter_quiet = true;
+  int resign_score = 0;
+  int resign_plies = 3;
+  bool help = false;
+};
+
+void print_usage(std::ostream& out) {
+  out << "usage: datagen --out PATH [options]\n"
+      << "\n"
+      << "Play deterministic self-play games with libtrioxide's search and\n"
+      << "write labeled quiet positions for NNUE training.\n"
+      << "\n"
+      << "Output:\n"
+      << "  --out PATH              output file (required)\n"
+      << "  --format text|bin       text lines or binary records (default text)\n"
+      << "  --append                merge into an existing output file\n"
+      << "\n"
+      << "Games and search:\n"
+      << "  --games N               games to play (default 20)\n"
+      << "  --depth N               maximum search depth (default 4)\n"
+      << "  --nodes N               maximum search nodes, 0 unlimited (default 0)\n"
+      << "  --max-plies N           stop a game after this many plies (default 160)\n"
+      << "  --skip-plies N          do not sample before this ply (default 8)\n"
+      << "  --random-plies N        play random legal moves for this many plies (default 8)\n"
+      << "  --positions-per-game N  sample at most N positions per game, 0 all (default 32)\n"
+      << "  --openings FILE         named UCI move lines or FEN lines\n"
+      << "  --start-fen FEN         starting position when no openings are loaded\n"
+      << "  --seed N                base random seed (default 20261219)\n"
+      << "  --workers N             parallel game workers (default 1)\n"
+      << "  --hash MB               shared transposition table size in MB (default 0;\n"
+      << "                          keep 0 for identical results across worker counts)\n"
+      << "  --eval nnue|handcrafted evaluation source (default nnue, embedded)\n"
+      << "  --resign-score CP       resign after losing by this many centipawns (0 off)\n"
+      << "  --resign-plies N        consecutive losing plies before resigning (default 3)\n"
+      << "  --filter-quiet          skip checks, captures, and promotions (default)\n"
+      << "  --no-filter-quiet       keep all searched positions\n"
+      << "  --help                  show this help\n"
+      << "\n"
+      << "Text lines are FEN | white-relative score | result. Binary files use\n"
+      << "the ARSD magic, version 1, little-endian records.\n";
+}
+
+bool parse_u64(std::string_view text, std::uint64_t& value) {
+  if (text.empty()) {
+    return false;
+  }
+  std::uint64_t parsed = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto result = std::from_chars(begin, end, parsed);
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+bool parse_int(std::string_view text, int& value) {
+  if (text.empty()) {
+    return false;
+  }
+  int parsed = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto result = std::from_chars(begin, end, parsed);
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+bool parse_config(int argc, char** argv, Config& config, std::string& error) {
+  for (int index = 1; index < argc; ++index) {
+    std::string argument = argv[index];
+    std::string inline_value;
+    bool has_inline = false;
+    const std::size_t equal = argument.find('=');
+    if (argument.rfind("--", 0) == 0 && equal != std::string::npos) {
+      inline_value = argument.substr(equal + 1);
+      argument = argument.substr(0, equal);
+      has_inline = true;
+    }
+    std::string value;
+    const auto take_value = [&]() -> bool {
+      if (has_inline) {
+        value = inline_value;
+        return true;
+      }
+      if (index + 1 >= argc) {
+        error = argument + " requires a value";
+        return false;
+      }
+      value = argv[++index];
+      return true;
+    };
+    const auto reject_inline = [&]() -> bool {
+      if (has_inline) {
+        error = argument + " does not take a value";
+        return false;
+      }
+      return true;
+    };
+
+    if (argument == "--help" || argument == "-h") {
+      config.help = true;
+      continue;
+    }
+    if (argument == "--out") {
+      if (!take_value()) return false;
+      config.out = value;
+    } else if (argument == "--format") {
+      if (!take_value()) return false;
+      config.format = value;
+    } else if (argument == "--games") {
+      if (!take_value() || !parse_int(value, config.games)) {
+        error = "invalid --games value: " + value;
+        return false;
+      }
+    } else if (argument == "--depth") {
+      if (!take_value() || !parse_int(value, config.depth)) {
+        error = "invalid --depth value: " + value;
+        return false;
+      }
+    } else if (argument == "--nodes") {
+      if (!take_value() || !parse_u64(value, config.nodes)) {
+        error = "invalid --nodes value: " + value;
+        return false;
+      }
+    } else if (argument == "--max-plies") {
+      if (!take_value() || !parse_int(value, config.max_plies)) {
+        error = "invalid --max-plies value: " + value;
+        return false;
+      }
+    } else if (argument == "--skip-plies") {
+      if (!take_value() || !parse_int(value, config.skip_plies)) {
+        error = "invalid --skip-plies value: " + value;
+        return false;
+      }
+    } else if (argument == "--random-plies") {
+      if (!take_value() || !parse_int(value, config.random_plies)) {
+        error = "invalid --random-plies value: " + value;
+        return false;
+      }
+    } else if (argument == "--positions-per-game") {
+      if (!take_value() || !parse_int(value, config.positions_per_game)) {
+        error = "invalid --positions-per-game value: " + value;
+        return false;
+      }
+    } else if (argument == "--openings") {
+      if (!take_value()) return false;
+      config.openings = value;
+    } else if (argument == "--start-fen") {
+      if (!take_value()) return false;
+      config.start_fen = value;
+    } else if (argument == "--seed") {
+      if (!take_value() || !parse_u64(value, config.seed)) {
+        error = "invalid --seed value: " + value;
+        return false;
+      }
+    } else if (argument == "--workers") {
+      if (!take_value() || !parse_int(value, config.workers)) {
+        error = "invalid --workers value: " + value;
+        return false;
+      }
+    } else if (argument == "--hash") {
+      if (!take_value() || !parse_u64(value, config.hash_mb)) {
+        error = "invalid --hash value: " + value;
+        return false;
+      }
+    } else if (argument == "--eval") {
+      if (!take_value()) return false;
+      config.eval = value;
+    } else if (argument == "--resign-score") {
+      if (!take_value() || !parse_int(value, config.resign_score)) {
+        error = "invalid --resign-score value: " + value;
+        return false;
+      }
+    } else if (argument == "--resign-plies") {
+      if (!take_value() || !parse_int(value, config.resign_plies)) {
+        error = "invalid --resign-plies value: " + value;
+        return false;
+      }
+    } else if (argument == "--append") {
+      if (!reject_inline()) return false;
+      config.append = true;
+    } else if (argument == "--filter-quiet") {
+      if (!reject_inline()) return false;
+      config.filter_quiet = true;
+    } else if (argument == "--no-filter-quiet") {
+      if (!reject_inline()) return false;
+      config.filter_quiet = false;
+    } else {
+      error = "unknown argument: " + std::string(argv[index]);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool validate_config(const Config& config, std::string& error) {
+  if (config.out.empty()) {
+    error = "--out is required";
+    return false;
+  }
+  if (config.format != "text" && config.format != "bin" &&
+      config.format != "binary") {
+    error = "--format must be text or bin";
+    return false;
+  }
+  if (config.games < 1) {
+    error = "--games must be positive";
+    return false;
+  }
+  if (config.depth < 1) {
+    error = "--depth must be positive";
+    return false;
+  }
+  if (config.max_plies < 1) {
+    error = "--max-plies must be positive";
+    return false;
+  }
+  if (config.skip_plies < 0 || config.skip_plies > config.max_plies) {
+    error = "--skip-plies must be in [0, max-plies]";
+    return false;
+  }
+  if (config.random_plies < 0) {
+    error = "--random-plies must be non-negative";
+    return false;
+  }
+  if (config.positions_per_game < 0) {
+    error = "--positions-per-game must be non-negative";
+    return false;
+  }
+  if (config.workers < 1) {
+    error = "--workers must be positive";
+    return false;
+  }
+  if (config.resign_score < 0) {
+    error = "--resign-score must be non-negative";
+    return false;
+  }
+  if (config.resign_plies < 1) {
+    error = "--resign-plies must be positive";
+    return false;
+  }
+  if (config.eval != "nnue" && config.eval != "handcrafted") {
+    error = "--eval must be nnue or handcrafted";
+    return false;
+  }
+  return true;
+}
+
+std::optional<trioxide::nnue::Network> active_network;
+
+struct NnueThreadState {
+  trioxide::nnue::IncrementalEvaluator evaluator;
+  bool bound = false;
+};
+
+thread_local NnueThreadState nnue_state;
+
+void ensure_nnue_bound() noexcept {
+  if (!nnue_state.bound && active_network.has_value()) {
+    nnue_state.evaluator.bind(*active_network);
+    nnue_state.bound = true;
+  }
+}
+
+trioxide::types::Score evaluate_nnue(
+    const trioxide::position::Position& position) noexcept {
+  ensure_nnue_bound();
+  return nnue_state.evaluator.evaluate(*active_network, position);
+}
+
+void push_nnue(const trioxide::position::Position& position) noexcept {
+  ensure_nnue_bound();
+  nnue_state.evaluator.push_child(*active_network, position);
+}
+
+void pop_nnue() noexcept { nnue_state.evaluator.pop(); }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Config config;
+  std::string error;
+  if (!parse_config(argc, argv, config, error)) {
+    std::cerr << "datagen: " << error << '\n';
+    std::cerr << "usage: datagen --out PATH [options] (try --help)\n";
+    return 2;
+  }
+  if (config.help) {
+    print_usage(std::cout);
+    return 0;
+  }
+  if (!validate_config(config, error)) {
+    std::cerr << "datagen: " << error << '\n';
+    return 2;
+  }
+
+  datagen::Opening start_opening = datagen::make_startpos_opening();
+  if (!config.start_fen.empty()) {
+    const auto parsed = trioxide::fen::parse_fen(config.start_fen);
+    if (!parsed.has_value()) {
+      std::cerr << "datagen: invalid --start-fen\n";
+      return 2;
+    }
+    start_opening = datagen::make_fen_opening(*parsed);
+  }
+  std::vector<datagen::Opening> openings;
+  if (!config.openings.empty()) {
+    if (!datagen::load_openings_file(config.openings, openings, error)) {
+      std::cerr << "datagen: " << error << '\n';
+      return 2;
+    }
+  }
+
+  trioxide::search::set_hash_size(static_cast<std::size_t>(config.hash_mb));
+
+  trioxide::search::Evaluator evaluator;
+  if (config.eval == "nnue") {
+    active_network = trioxide::nnue::load_embedded();
+    if (!active_network.has_value()) {
+      std::cerr << "datagen: no embedded NNUE network; rebuild with an NNUE "
+                   "file or use --eval handcrafted\n";
+      return 1;
+    }
+    evaluator.evaluate = &evaluate_nnue;
+    evaluator.push = &push_nnue;
+    evaluator.pop = &pop_nnue;
+  } else {
+    evaluator.evaluate = &trioxide::evaluation::evaluate;
+    evaluator.push = nullptr;
+    evaluator.pop = nullptr;
+  }
+
+  const bool binary =
+      config.format == "bin" || config.format == "binary";
+  datagen::OutcomeMap outcomes;
+  if (config.append && std::filesystem::exists(config.out)) {
+    if (!datagen::read_outcomes_file(config.out, binary, outcomes, error)) {
+      std::cerr << "datagen: " << error << '\n';
+      return 1;
+    }
+  }
+
+  datagen::GameSettings settings;
+  settings.max_depth = config.depth;
+  settings.max_nodes = config.nodes;
+  settings.max_plies = config.max_plies;
+  settings.skip_plies = config.skip_plies;
+  settings.random_plies = config.random_plies;
+  settings.positions_per_game = config.positions_per_game;
+  settings.filter_quiet = config.filter_quiet;
+  settings.resign_score = config.resign_score;
+  settings.resign_plies = config.resign_plies;
+
+  std::atomic<int> next_game{0};
+  std::atomic<int> games_done{0};
+  std::mutex outcomes_mutex;
+  std::uint64_t sampled_positions = 0;
+  const int progress_interval =
+      config.games >= 10 ? std::max(1, config.games / 10) : config.games;
+
+  const auto worker = [&]() {
+    for (;;) {
+      const int game_index = next_game.fetch_add(1);
+      if (game_index >= config.games) {
+        return;
+      }
+      datagen::Rng rng(
+          datagen::derive_game_seed(config.seed,
+                                    static_cast<std::uint64_t>(game_index)));
+      const datagen::Opening* opening = &start_opening;
+      if (!openings.empty()) {
+        opening = &openings[static_cast<std::size_t>(
+            rng.below(openings.size()))];
+      }
+      datagen::GameResult game =
+          datagen::play_game(*opening, settings, rng, evaluator);
+      std::lock_guard<std::mutex> lock(outcomes_mutex);
+      for (const datagen::Sample& sample : game.samples) {
+        if (datagen::fen_key(sample.fen).empty()) {
+          continue;
+        }
+        datagen::merge_sample(outcomes, sample.fen, sample.score,
+                              game.result);
+        ++sampled_positions;
+      }
+      const int completed = games_done.fetch_add(1) + 1;
+      if (config.games >= 10 &&
+          (completed % progress_interval == 0 || completed == config.games)) {
+        std::cerr << "datagen " << completed << '/' << config.games
+                  << " games, " << outcomes.size() << " unique positions\n";
+      }
+    }
+  };
+
+  const int thread_count = std::min(config.workers, config.games);
+  std::vector<std::thread> threads;
+  threads.reserve(static_cast<std::size_t>(thread_count));
+  for (int index = 0; index < thread_count; ++index) {
+    threads.emplace_back(worker);
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  if (!datagen::write_outcomes_file(config.out, binary, outcomes, error)) {
+    std::cerr << "datagen: " << error << '\n';
+    return 1;
+  }
+  std::cout << "wrote " << config.out << " with " << outcomes.size()
+            << " unique positions from " << config.games
+            << " self-play games (" << sampled_positions << " sampled)\n";
+  return 0;
+}
