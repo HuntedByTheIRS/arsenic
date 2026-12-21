@@ -15,13 +15,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build g++ curl python3
 
       - name: Syntax and warning check
-        run: ./build.sh --check
+        run: python3 build.py --check
 
       - name: Debug tests
-        run: ./build.sh --check test -j2
+        run: python3 build.py --check test -j2
 
       - name: Sanitizer tests
-        run: ./build.sh --sanitizers test -j2
+        run: python3 build.py --sanitizers test -j2
 
       - name: Release build
-        run: ./build.sh --release --native -j2
+        run: python3 build.py --release --native -j2
