@@ -28,9 +28,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.1"
+VERSION = "1.2"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
+MAX_LOG_BYTES = 5 * 1024 * 1024
+_LOG_FILE: Path | None = None
+_LOG_HANDLE: Any = None
 
 
 class WorkerError(RuntimeError):
@@ -40,9 +43,42 @@ class WorkerError(RuntimeError):
         self.message = message
 
 
+def _rotate_log(path: Path) -> None:
+    if not path.is_file():
+        return
+    backup = path.with_name(path.name + ".1")
+    backup.unlink(missing_ok=True)
+    try:
+        path.replace(backup)
+    except OSError:
+        pass
+
+
+def configure_log_file(path: Path) -> None:
+    global _LOG_FILE, _LOG_HANDLE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and path.stat().st_size >= MAX_LOG_BYTES:
+        _rotate_log(path)
+    _LOG_FILE = path
+    _LOG_HANDLE = path.open("a", encoding="utf-8", buffering=1)
+
+
 def log(message: str) -> None:
+    global _LOG_HANDLE
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[selfplay {stamp}] {message}", flush=True)
+    line = f"[selfplay {stamp}] {message}\n"
+    if _LOG_HANDLE is not None and _LOG_FILE is not None:
+        try:
+            _LOG_HANDLE.write(line)
+            _LOG_HANDLE.flush()
+            if _LOG_HANDLE.tell() >= MAX_LOG_BYTES:
+                _LOG_HANDLE.close()
+                _rotate_log(_LOG_FILE)
+                _LOG_HANDLE = _LOG_FILE.open("a", encoding="utf-8", buffering=1)
+            return
+        except OSError:
+            pass
+    print(line, end="", flush=True)
 
 
 def detect_cpu_model() -> str:
@@ -99,7 +135,7 @@ def download_file(server: str, path: str, target: Path, timeout: float = 60.0) -
     except urllib.error.HTTPError as error:
         raise WorkerError(error.code, f"download failed: {error.reason}") from error
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".tmp")
+    temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
     temporary.write_bytes(data)
     temporary.replace(target)
 
@@ -130,6 +166,64 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def pid_is_worker(pid: int) -> bool:
+    if not pid_alive(pid):
+        return False
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    if cmdline.is_file():
+        try:
+            text = cmdline.read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return True
+        return "selfplay" in text
+    return True
+
+
+class WorkerLock:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.handle: Any = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+", encoding="utf-8")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+        self.handle = handle
+        return True
+
+    def release(self) -> None:
+        if self.handle is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        self.handle.close()
+        self.handle = None
 
 
 def work_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path]:
@@ -164,27 +258,45 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
         candidates.append(Path(env_path).expanduser())
     roots = [Path(repo).expanduser()] if repo else []
     roots.append(Path.cwd())
+    names = ("datagen.exe", "datagen") if os.name == "nt" else ("datagen",)
     for root in roots:
-        candidates.append(root / "build" / "datagen" / "datagen")
+        for name in names:
+            candidates.append(root / "build" / "datagen" / name)
     for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
             return candidate.resolve()
+    bash = shutil.which("bash")
     for root in roots:
         build_script = root / "build.sh"
-        if build_script.is_file():
-            log(f"datagen missing; building it with {build_script}")
-            if os.access(build_script, os.X_OK):
-                build_command = [str(build_script)]
-            else:
-                build_command = ["bash", str(build_script)]
-            command = priority_prefix(nice) + build_command + [
-                "--release", "--native", "datagen",
-            ]
-            subprocess.run(
-                command, cwd=str(build_script.parent), check=False, **priority_kwargs()
+        if not build_script.is_file():
+            continue
+        if not bash:
+            raise SystemExit(
+                "error: datagen is not built and bash is unavailable for ./build.sh. "
+                "On Windows use WSL2/MSYS2 or pass --datagen PATH to a prebuilt datagen.exe."
             )
-            candidate = build_script.parent / "build" / "datagen" / "datagen"
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+        log(f"datagen missing; building it with {build_script}")
+        build_command = [bash, str(build_script)] if not os.access(build_script, os.X_OK) else [str(build_script)]
+        jobs = max(1, (os.cpu_count() or 2) // 2)
+        command = priority_prefix(nice) + build_command + [
+            "--release", "--native", "datagen", f"-j{jobs}",
+        ]
+        try:
+            result = subprocess.run(
+                command, cwd=str(build_script.parent), check=False,
+                stdout=sys.stderr, stderr=sys.stderr, **priority_kwargs()
+            )
+        except OSError as error:
+            raise SystemExit(f"error: cannot run datagen build command: {error}") from error
+        if result.returncode != 0:
+            raise SystemExit(
+                f"error: datagen build failed with exit code {result.returncode}. "
+                "Check that bash, Ninja, a C++23 compiler, and network access are available, "
+                "or pass --datagen PATH."
+            )
+        for name in names:
+            candidate = build_script.parent / "build" / "datagen" / name
+            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
                 return candidate.resolve()
     raise SystemExit(
         "error: datagen not found. Run this from an Arsenic checkout (so "
@@ -196,30 +308,23 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
 def find_openings(
     explicit: str, repo: str, server: str, work_dir: Path
 ) -> Path:
-    candidates: list[Path] = []
-    if explicit:
-        candidates.append(Path(explicit).expanduser())
-    env_path = os.environ.get("ARSENIC_OPENINGS", "")
-    if env_path:
-        candidates.append(Path(env_path).expanduser())
-    roots = [Path(repo).expanduser()] if repo else []
-    roots.append(Path.cwd())
-    for root in roots:
-        candidates.append(root / "tools" / "openings_random.txt")
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.resolve()
+    del repo
+    override = explicit or os.environ.get("ARSENIC_OPENINGS", "")
+    if override:
+        candidate = Path(override).expanduser()
+        if not candidate.is_file():
+            raise SystemExit(f"error: openings file not found: {candidate}")
+        return candidate.resolve()
     cached = work_dir / "openings_random.txt"
-    if not cached.is_file() or time.time() - cached.stat().st_mtime > 86400:
-        log("downloading openings_random.txt from server")
-        try:
-            download_file(server, "/worker/openings_random.txt", cached)
-        except Exception as error:  # noqa: BLE001
-            if not cached.is_file():
-                raise SystemExit(
-                    f"error: cannot get openings_random.txt: {error}"
-                ) from error
-            log(f"using cached openings_random.txt after download error: {error}")
+    try:
+        log("downloading canonical openings_random.txt from server")
+        download_file(server, "/worker/openings_random.txt", cached)
+    except Exception as error:  # noqa: BLE001
+        if not cached.is_file():
+            raise SystemExit(
+                f"error: cannot download openings_random.txt from {server}: {error}"
+            ) from error
+        log(f"using cached openings_random.txt after download error: {error}")
     return cached.resolve()
 
 
@@ -323,11 +428,25 @@ def load_pending(work_dir: Path) -> dict[str, Any] | None:
 
 
 def run_datagen(
-    command: list[str], nice: int, temporary: Path
+    command: list[str], nice: int, temporary: Path, batch_id: int = 0
 ) -> int:
+    del nice
     process = subprocess.Popen(command, **priority_kwargs())
+    started = time.monotonic()
+    last_report = started
     try:
-        return process.wait()
+        while True:
+            try:
+                return process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+                if now - last_report >= 30.0:
+                    size = temporary.stat().st_size if temporary.is_file() else 0
+                    log(
+                        f"batch #{batch_id}: still generating after "
+                        f"{now - started:.0f}s ({size} bytes written)"
+                    )
+                    last_report = now
     except KeyboardInterrupt:
         process.terminate()
         try:
@@ -359,7 +478,7 @@ def generate_batch(
         positions = sum(1 for line in raw.splitlines() if line.strip())
         log(f"batch #{batch_id}: reusing generated {positions} positions")
         return out_path, raw, positions, int(pending.get("duration_ms") or 0)
-    temporary = out_path.with_name(out_path.name + ".tmp")
+    temporary = out_path.with_name(f"{out_path.name}.tmp.{os.getpid()}")
     temporary.unlink(missing_ok=True)
     command = priority_prefix(args.nice) + [
         str(datagen),
@@ -379,7 +498,7 @@ def generate_batch(
         f"{workers} workers, nice {args.nice}"
     )
     started = time.monotonic()
-    returncode = run_datagen(command, args.nice, temporary)
+    returncode = run_datagen(command, args.nice, temporary, batch_id)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     if returncode != 0:
         temporary.unlink(missing_ok=True)
@@ -422,6 +541,7 @@ def submit_batch(
         "worker_name": args.worker_name,
         "worker_threads": workers,
         "cpu_model": cpu_model,
+        "worker_version": VERSION,
     }
     log(
         f"batch #{batch_id}: uploading {positions} positions "
@@ -446,9 +566,12 @@ def submit_batch(
             if error.status in (401, 403):
                 raise
             if error.status in (400, 404, 409, 413):
+                hint = (
+                    " (lower --games-per-batch)" if error.status == 413 else ""
+                )
                 log(
                     f"batch #{batch_id}: server rejected submission "
-                    f"({error.status}): {error.message}; discarding"
+                    f"({error.status}): {error.message}; discarding{hint}"
                 )
                 if not args.keep_temp:
                     out_path.unlink(missing_ok=True)
@@ -469,21 +592,55 @@ def clear_pending(work_dir: Path, output: Path | None = None) -> None:
 
 
 def run_worker(args: argparse.Namespace) -> int:
+    cpu_count = max(1, os.cpu_count() or 2)
     if args.workers < 0:
         print("error: --workers must not be negative", file=sys.stderr)
         return 2
-    workers = args.workers or max(1, (os.cpu_count() or 2) // 2)
+    if args.workers > max(2, cpu_count * 2):
+        print(
+            f"error: --workers must be at most {max(2, cpu_count * 2)} on this machine",
+            file=sys.stderr,
+        )
+        return 2
+    if args.batches < 0:
+        print("error: --batches must not be negative", file=sys.stderr)
+        return 2
+    if args.minutes < 0:
+        print("error: --minutes must not be negative", file=sys.stderr)
+        return 2
+    if args.retry_delay < 0:
+        print("error: --retry-delay must not be negative", file=sys.stderr)
+        return 2
+    if not 0 <= args.nice <= 19:
+        print("error: --nice must be between 0 and 19", file=sys.stderr)
+        return 2
+    workers = args.workers or max(1, cpu_count // 2)
     work_dir, _log_file, _pid_file, _pending_path = work_paths(args)
     work_dir.mkdir(parents=True, exist_ok=True)
     datagen = find_datagen(args.datagen, args.repo, args.nice)
     openings = find_openings(args.openings, args.repo, args.server, work_dir)
     cpu_model = detect_cpu_model()
+    try:
+        status = request_json(
+            args.server, "/api/selfplay/worker-status", args.key, None, timeout=args.timeout
+        )
+        dataset = status.get("dataset") or {}
+        log(
+            f"server check ok for {status.get('username', '?')}: "
+            f"dataset v{dataset.get('version', '?')} has "
+            f"{dataset.get('positions', '?')} positions, "
+            f"active claims {status.get('active_claims', '?')}/"
+            f"{status.get('max_active_claims', '?')}"
+        )
+    except (WorkerError, OSError, ValueError) as error:
+        log(f"server check warning: {error}")
     log(
         f"v{VERSION} server {args.server.rstrip('/')}, datagen {datagen}, "
         f"{workers} workers, nice {args.nice}, openings {openings}"
     )
     deadline = time.monotonic() + args.minutes * 60.0 if args.minutes > 0 else None
     successful = 0
+    consecutive_rejections = 0
     total_positions = 0
     total_added = 0
     total_duplicates = 0
@@ -505,6 +662,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 "worker_name": args.worker_name,
                 "worker_threads": workers,
                 "cpu_model": cpu_model,
+                "worker_version": VERSION,
             }
             if args.games_per_batch > 0:
                 claim_payload["games"] = args.games_per_batch
@@ -514,10 +672,14 @@ def run_worker(args: argparse.Namespace) -> int:
                     claim_payload, timeout=args.timeout,
                 )
             except WorkerError as error:
-                if error.status in (401, 403):
+                if error.status in (401, 403) or (
+                    400 <= error.status < 500 and error.status != 429
+                ):
                     print(f"error: {error.message}", file=sys.stderr)
                     return 1
-                delay = min(args.retry_delay, 300.0)
+                delay = min(
+                    args.retry_delay * (1.5 if error.status == 429 else 1.0), 300.0
+                )
                 log(f"claim failed ({error.status}): {error.message}; retry in {delay:g}s")
                 time.sleep(delay)
                 continue
@@ -526,6 +688,11 @@ def run_worker(args: argparse.Namespace) -> int:
                 log(f"claim network error: {error}; retry in {delay:g}s")
                 time.sleep(delay)
                 continue
+            if batch.get("games_clamped"):
+                log(
+                    f"server clamped requested {batch.get('requested_games')} games "
+                    f"to {batch.get('games')} (server maximum)"
+                )
             pending = {
                 "batch": {
                     "batch_id": int(batch["batch_id"]),
@@ -564,7 +731,16 @@ def run_worker(args: argparse.Namespace) -> int:
         if result is None:
             clear_pending(work_dir, None if args.keep_temp else out_path)
             pending = None
+            consecutive_rejections += 1
+            if consecutive_rejections >= 3:
+                print(
+                    "error: three consecutive submissions were rejected; "
+                    "check the server and worker versions before continuing",
+                    file=sys.stderr,
+                )
+                return 1
             continue
+        consecutive_rejections = 0
         summary = result.get("batch") or {}
         dataset = result.get("dataset") or {}
         successful += 1
@@ -590,6 +766,35 @@ def run_worker(args: argparse.Namespace) -> int:
     return 0
 
 
+def tail_log(path: Path, lines: int = 12, max_bytes: int = 16384) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            data = handle.read()
+        return data.decode("utf-8", "replace").splitlines()[-lines:]
+    except OSError:
+        return []
+
+
+def preflight_server(server: str, key: str, timeout: float) -> dict[str, Any]:
+    status = request_json(
+        server, "/api/selfplay/worker-status", key, None, timeout=timeout
+    )
+    dataset = status.get("dataset") or {}
+    log(
+        f"server check ok for {status.get('username', '?')}: "
+        f"dataset v{dataset.get('version', '?')} has "
+        f"{dataset.get('positions', '?')} positions, "
+        f"active claims {status.get('active_claims', '?')}/"
+        f"{status.get('max_active_claims', '?')}"
+    )
+    return status
+
+
 def start_background(argv: list[str]) -> int:
     args = parse_args(argv)
     if not args.key:
@@ -605,31 +810,76 @@ def start_background(argv: list[str]) -> int:
             existing = int(pid_file.read_text().strip() or "0")
         except ValueError:
             existing = 0
-        if pid_alive(existing):
+        if pid_is_worker(existing):
             print(f"[selfplay] already running with pid {existing}; log {log_file}")
             return 0
         pid_file.unlink(missing_ok=True)
+    try:
+        preflight_server(args.server, args.key, args.timeout)
+    except (WorkerError, OSError, ValueError) as error:
+        print(f"error: worker preflight failed: {error}", file=sys.stderr)
+        return 1
     child_argv = [sys.executable, str(Path(__file__).resolve())]
-    child_argv.extend(arg for arg in argv if arg != "--background")
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--background" or arg.startswith("--key="):
+            continue
+        if arg == "--key":
+            skip_next = True
+            continue
+        child_argv.append(arg)
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    with log_file.open("a", encoding="utf-8") as handle:
-        kwargs: dict[str, Any] = {
-            "stdin": subprocess.DEVNULL,
-            "stdout": handle,
-            "stderr": subprocess.STDOUT,
-            "close_fds": True,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000008 | 0x00000200
-        else:
-            kwargs["start_new_session"] = True
-        process = subprocess.Popen(child_argv, **kwargs)
-    pid_file.write_text(f"{process.pid}\n", encoding="utf-8")
+    env = os.environ.copy()
+    env["TTEST_WORKER_KEY"] = args.key
+    env["TTEST_SELFPLAY_LOG_FILE"] = str(log_file)
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": env,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    process = subprocess.Popen(child_argv, **kwargs)
+    deadline = time.monotonic() + 5.0
+    ready = False
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            break
+        if pid_file.is_file():
+            try:
+                if int(pid_file.read_text().strip() or "0") == process.pid:
+                    ready = True
+                    break
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.1)
+    if process.poll() is not None and process.returncode != 0:
+        tail = "\n".join(tail_log(log_file, 12))
+        print(
+            f"error: background worker exited with code {process.returncode}\n{tail}",
+            file=sys.stderr,
+        )
+        return 1
+    if not ready and process.poll() is not None:
+        print(
+            "error: background worker exited during startup; check the log file",
+            file=sys.stderr,
+        )
+        return 1
     print(
         f"[selfplay] started background worker pid {process.pid}\n"
         f"  log: {log_file}\n"
         f"  status: python3 {Path(__file__).resolve()} --status --work-dir {work_dir}\n"
-        f"  stop: python3 {Path(__file__).resolve()} --stop --work-dir {work_dir}"
+        f"  stop: python3 {Path(__file__).resolve()} --stop --work-dir {work_dir}\n"
+        f"  reboot persistence: install a systemd --user service or run the worker "
+        f"from your OS service manager"
     )
     return 0
 
@@ -643,20 +893,46 @@ def show_status(argv: list[str]) -> int:
             pid = int(pid_file.read_text().strip() or "0")
         except ValueError:
             pid = 0
-    running = pid > 0 and pid_alive(pid)
+    running = pid > 0 and pid_is_worker(pid)
     print(f"[selfplay] running: {'yes pid ' + str(pid) if running else 'no'}")
     pending = read_json(pending_path)
     if pending:
         batch = pending.get("batch") or {}
+        status = pending.get("status", "?")
+        claimed_at = float(pending.get("claimed_at") or 0)
+        detail = ""
+        if claimed_at:
+            detail = f" (claimed {time.time() - claimed_at:.0f}s ago)"
         print(
             f"[selfplay] pending batch #{batch.get('batch_id', '?')} "
-            f"seed {batch.get('seed', '?')} status {pending.get('status', '?')}"
+            f"seed {batch.get('seed', '?')} status {status}{detail}"
         )
+        output_name = str(pending.get("output") or "")
+        if output_name:
+            output_file = work_dir / output_name
+            temp_size = 0
+            for candidate in work_dir.glob(output_name + ".tmp.*"):
+                try:
+                    temp_size = max(temp_size, candidate.stat().st_size)
+                except OSError:
+                    pass
+            if output_file.is_file():
+                print(f"[selfplay] generated output: {output_file} ({output_file.stat().st_size} bytes)")
+            elif temp_size:
+                print(f"[selfplay] generating: {temp_size} bytes written so far")
     print(f"[selfplay] log: {log_file}")
     if log_file.is_file():
-        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-        for line in lines[-8:]:
+        try:
+            print(f"[selfplay] log modified: {time.time() - log_file.stat().st_mtime:.0f}s ago")
+        except OSError:
+            pass
+        for line in tail_log(log_file, 12):
             print(line)
+    if not running:
+        print(
+            "[selfplay] not running; --background survives terminal close but not "
+            "reboot, so install a systemd --user service or comparable OS service"
+        )
     return 0 if running or pending else 1
 
 
@@ -670,20 +946,33 @@ def stop_background(argv: list[str]) -> int:
         pid = int(pid_file.read_text().strip() or "0")
     except ValueError:
         pid = 0
-    if pid <= 0 or not pid_alive(pid):
+    if pid <= 0 or not pid_is_worker(pid):
         print("[selfplay] not running")
         pid_file.unlink(missing_ok=True)
         return 0
     try:
-        os.kill(pid, signal.SIGTERM)
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        else:
+            try:
+                same_group = os.getpgid(pid) == pid
+            except OSError:
+                same_group = False
+            if same_group:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
     except OSError as error:
         print(f"[selfplay] could not signal pid {pid}: {error}", file=sys.stderr)
         return 1
     deadline = time.monotonic() + 15.0
-    while time.monotonic() < deadline and pid_alive(pid):
+    while time.monotonic() < deadline and pid_is_worker(pid):
         time.sleep(0.2)
-    if pid_alive(pid):
-        print(f"[selfplay] pid {pid} still running; sent SIGTERM")
+    if pid_is_worker(pid):
+        print(f"[selfplay] pid {pid} still running; sent termination signal")
         return 1
     pid_file.unlink(missing_ok=True)
     print(f"[selfplay] stopped pid {pid}")
@@ -691,6 +980,9 @@ def stop_background(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    log_env = os.environ.get("TTEST_SELFPLAY_LOG_FILE", "")
+    if log_env:
+        configure_log_file(Path(log_env).expanduser())
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] in ("-h", "--help"):
         parse_args(raw_argv)
@@ -710,17 +1002,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     work_dir, _log_file, pid_file, _pending_path = work_paths(args)
     work_dir.mkdir(parents=True, exist_ok=True)
-    if pid_file.is_file():
-        try:
-            existing = int(pid_file.read_text().strip() or "0")
-        except ValueError:
-            existing = 0
-        if existing and existing != os.getpid() and pid_alive(existing):
-            print(
-                f"error: another selfplay worker is already running with pid {existing}",
-                file=sys.stderr,
-            )
-            return 2
+    lock = WorkerLock(work_dir / "selfplay.lock")
+    if not lock.acquire():
+        existing = ""
+        if pid_file.is_file():
+            try:
+                existing = pid_file.read_text().strip()
+            except OSError:
+                pass
+        print(
+            f"error: another selfplay worker holds the lock for {work_dir}"
+            + (f" (pid {existing})" if existing else ""),
+            file=sys.stderr,
+        )
+        return 2
+    pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
     def handle_signal(_signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -740,6 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
                     pid_file.unlink(missing_ok=True)
             except OSError:
                 pass
+        lock.release()
 
 
 if __name__ == "__main__":
