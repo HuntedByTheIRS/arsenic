@@ -211,3 +211,38 @@ CREATE TABLE IF NOT EXISTS bisects (
 
 CREATE INDEX IF NOT EXISTS idx_bisects_status ON bisects(status);
 CREATE INDEX IF NOT EXISTS idx_bisects_test ON bisects(current_test_id);
+
+CREATE TABLE IF NOT EXISTS nnue_tournaments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  base_ref TEXT NOT NULL DEFAULT 'main',
+  base_sha TEXT NOT NULL,
+  config_json TEXT NOT NULL,
+  network_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'running',
+  current_match_id INTEGER,
+  created_at REAL NOT NULL,
+  started_at REAL,
+  finished_at REAL,
+  last_activity REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nnue_tournament_matches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tournament_id INTEGER NOT NULL REFERENCES nnue_tournaments(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  network_a INTEGER NOT NULL,
+  network_b INTEGER NOT NULL,
+  test_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result_json TEXT NOT NULL DEFAULT '{}',
+  created_at REAL NOT NULL,
+  finished_at REAL,
+  UNIQUE(tournament_id, idx)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_tournament
+  ON nnue_tournament_matches(tournament_id, status);
+CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_test
+  ON nnue_tournament_matches(test_id);

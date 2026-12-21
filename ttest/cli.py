@@ -362,6 +362,80 @@ def cmd_builds(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tournament_create(client: Client, args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "name": args.name,
+        "base_ref": args.base or "main",
+        "network_ids": args.networks,
+    }
+    for key in ("time_control", "max_games", "chunk_games", "elo0", "elo1",
+                "alpha", "beta"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    result = client.request(
+        "POST", "/api/admin/nnue/tournaments", payload, admin=True
+    )
+    tournament = result["tournament"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"tournament #{tournament['id']} {tournament['status']} "
+            f"{tournament['match_count']} matches"
+        )
+    return 0
+
+
+def cmd_tournaments(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/nnue/tournaments", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    for item in result.get("tournaments", []):
+        print(
+            f"#{item['id']} {item['status']} {item['name']} "
+            f"networks {item['network_ids']} "
+            f"matches {item['completed_matches']}/{item['match_count']}"
+        )
+    return 0
+
+
+def cmd_tournament_show(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "GET", f"/api/admin/nnue/tournaments/{args.id}", admin=True
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    tournament = result["tournament"]
+    print(
+        f"tournament #{tournament['id']} {tournament['status']} "
+        f"{tournament['name']} ({tournament['completed_matches']}/"
+        f"{tournament['match_count']} matches)"
+    )
+    for row in tournament.get("standings", []):
+        print(
+            f"  net {row['network_id']}: games {row['games']} "
+            f"W/D/L {row['wins']}/{row['draws']}/{row['losses']} "
+            f"score {row['score_pct']:.1f}%"
+        )
+    return 0
+
+
+def cmd_tournament_cancel(client: Client, args: argparse.Namespace) -> int:
+    result = client.request(
+        "POST", f"/api/admin/nnue/tournaments/{args.id}/cancel",
+        {"reason": args.reason}, admin=True,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        tournament = result["tournament"]
+        print(f"tournament #{tournament['id']} is now {tournament['status']}")
+    return 0
+
+
 def cmd_bisect_create(client: Client, args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {
         "good_ref": args.good,
@@ -594,6 +668,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("workers", parents=[common], help="list workers")
     p.set_defaults(func=cmd_workers)
+
+    p = sub.add_parser("nnue-tournament", parents=[common], help="start an automatic NNUE tournament")
+    p.add_argument("--name", default="")
+    p.add_argument("--base", default="main")
+    p.add_argument("--networks", required=True, help="comma-separated network ids or official")
+    p.add_argument("--time-control", default="")
+    p.add_argument("--max-games", type=int, default=None)
+    p.add_argument("--chunk-games", type=int, default=None)
+    p.add_argument("--elo0", type=float, default=None)
+    p.add_argument("--elo1", type=float, default=None)
+    p.add_argument("--alpha", type=float, default=None)
+    p.add_argument("--beta", type=float, default=None)
+    p.set_defaults(func=cmd_tournament_create)
+
+    p = sub.add_parser("nnue-tournaments", parents=[common], help="list NNUE tournaments")
+    p.set_defaults(func=cmd_tournaments)
+
+    p = sub.add_parser("nnue-tournament-show", parents=[common], help="show a tournament")
+    p.add_argument("id", type=int)
+    p.set_defaults(func=cmd_tournament_show)
+
+    p = sub.add_parser("nnue-tournament-cancel", parents=[common], help="cancel a tournament")
+    p.add_argument("id", type=int)
+    p.add_argument("--reason", default="cancelled by admin")
+    p.set_defaults(func=cmd_tournament_cancel)
 
     p = sub.add_parser("bisect", parents=[common], help="start automatic regression bisection")
     p.add_argument("--good", required=True, help="known good ref or commit")

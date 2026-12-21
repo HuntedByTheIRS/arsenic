@@ -26,12 +26,14 @@ from .github import GitHubClient, GitHubError
 from .repo import GitError, GitRepo
 from .stats import (
     elo_chart,
+    elo_from_score,
     elo_progression,
     hardware_normalized_metrics,
     llr_chart,
     llr_history,
     normalize_pair_counts,
     pentanomial_state,
+    score_fraction,
     sprt_state,
 )
 from .utils import now_ts, safe_http_url, sha256_hex
@@ -275,7 +277,10 @@ class TTestService:
                 "size": build["size"],
                 "download_path": f"/api/worker/builds/{build['id']}",
             }
-        return {
+        claimed_test = self.db.get_test(int(test["id"]))
+        if claimed_test is None:
+            raise ServiceError(404, "test not found")
+        response: dict[str, Any] = {
             "chunk": {
                 "id": chunk["id"],
                 "index": chunk["idx"],
@@ -296,6 +301,16 @@ class TTestService:
             "lease_seconds": self.config.lease_seconds,
             "worker_status": worker["status"],
         }
+        tournament_match = self.db.nnue_tournament_match_by_test_id(int(test["id"]))
+        if tournament_match is not None:
+            candidate_net = self.nnue_network_descriptor(int(tournament_match["network_a"]))
+            baseline_net = self.nnue_network_descriptor(int(tournament_match["network_b"]))
+            if candidate_net is not None and baseline_net is not None:
+                response["networks"] = {
+                    "candidate": candidate_net,
+                    "baseline": baseline_net,
+                }
+        return response
 
     def submit_result(
         self, worker: dict[str, Any], chunk_id: int, payload: dict[str, Any]
@@ -369,6 +384,7 @@ class TTestService:
         if result.get("ok") and result.get("finished") and result.get("accepted"):
             self.notify_test_finished(result.get("test"))
             self.advance_bisect_for_test(result.get("test"))
+            self.advance_nnue_tournament_for_test(result.get("test"))
         return result
 
     # ------------------------------------------------------------------
@@ -376,7 +392,7 @@ class TTestService:
     # ------------------------------------------------------------------
     def create_test(
         self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
-        actor: str = "admin", ip: str = "",
+        actor: str = "admin", ip: str = "", allow_same_commit: bool = False,
     ) -> dict[str, Any]:
         try:
             config = normalize_test_config(params, self.config)
@@ -394,7 +410,7 @@ class TTestService:
             candidate_sha = self.repo.resolve_ref(candidate_ref)
         except GitError as error:
             raise ServiceError(502, str(error)) from error
-        if candidate_sha == base_sha:
+        if candidate_sha == base_sha and not allow_same_commit:
             raise ServiceError(400, "base and candidate resolve to the same commit")
         pull_request = params.get("pull_request")
         if pull_request is not None and pull_request != "":
@@ -1474,6 +1490,346 @@ class TTestService:
             "candidates": candidates,
             "match_results": match_results,
         }
+
+    def nnue_network_descriptor(self, network_id: int) -> dict[str, Any] | None:
+        if int(network_id) == 0:
+            path = self.nnue_local_nnue_path()
+            if path is None:
+                state = self.db.get_nnue_state()
+                if state.get("nnue_path"):
+                    candidate = self.config.data_dir / state["nnue_path"]
+                    path = candidate if candidate.is_file() else None
+            if path is None:
+                return None
+            digest = self.official_nnue_sha256() or nnue.sha256_file(path)
+            return {
+                "id": 0,
+                "filename": "arsenic.nnue",
+                "sha256": digest,
+                "size": path.stat().st_size,
+                "download_path": "/api/worker/nnue/0",
+                "official": True,
+            }
+        row = self.db.nnue_candidate_by_id(int(network_id))
+        if row is None or row["status"] not in ("accepted", "promoted"):
+            return None
+        path = self.config.data_dir / row["path"]
+        if not path.is_file():
+            return None
+        digest = str(row.get("sha256") or nnue.sha256_file(path))
+        return {
+            "id": int(row["id"]),
+            "filename": f"arsenic-net-{int(row['id'])}.nnue",
+            "sha256": digest,
+            "size": path.stat().st_size,
+            "download_path": f"/api/worker/nnue/{int(row['id'])}",
+            "official": False,
+            "filename_original": row["filename"],
+            "hidden": int(row["hidden"]),
+        }
+
+    def nnue_network_path(self, network_id: int) -> Path | None:
+        if int(network_id) == 0:
+            path = self.nnue_local_nnue_path()
+            if path is not None:
+                return path
+            state = self.db.get_nnue_state()
+            if state.get("nnue_path"):
+                candidate = self.config.data_dir / state["nnue_path"]
+                if candidate.is_file():
+                    return candidate
+            return None
+        row = self.db.nnue_candidate_by_id(int(network_id))
+        if row is None or row["status"] not in ("accepted", "promoted"):
+            return None
+        path = self.config.data_dir / row["path"]
+        return path if path.is_file() else None
+
+    def serialize_nnue_tournament(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            entry["config"] = json.loads(entry.pop("config_json", "{}") or "{}")
+        except ValueError:
+            entry["config"] = {}
+        try:
+            network_ids = json.loads(entry.pop("network_ids_json", "[]") or "[]")
+        except ValueError:
+            network_ids = []
+        if not isinstance(network_ids, list):
+            network_ids = []
+        entry["network_ids"] = [int(item) for item in network_ids]
+        matches = self.db.nnue_tournament_matches(int(row["id"]))
+        parsed_matches = []
+        standings: dict[int, dict[str, Any]] = {
+            int(network_id): {
+                "network_id": int(network_id),
+                "games": 0, "wins": 0, "draws": 0, "losses": 0, "score": 0.0,
+            }
+            for network_id in network_ids
+        }
+        for match in matches:
+            item = dict(match)
+            try:
+                result = json.loads(item.pop("result_json", "{}") or "{}")
+            except ValueError:
+                result = {}
+            item["result"] = result if isinstance(result, dict) else {}
+            parsed_matches.append(item)
+            if item["status"] != "done" or not item["result"]:
+                continue
+            games = int(item["result"].get("games") or 0)
+            wins = int(item["result"].get("wins") or 0)
+            draws = int(item["result"].get("draws") or 0)
+            losses = int(item["result"].get("losses") or 0)
+            for network, game_wins, game_losses in (
+                (int(item["network_a"]), wins, losses),
+                (int(item["network_b"]), losses, wins),
+            ):
+                stats = standings.setdefault(
+                    network,
+                    {
+                        "network_id": network, "games": 0, "wins": 0,
+                        "draws": 0, "losses": 0, "score": 0.0,
+                    },
+                )
+                stats["games"] += games
+                stats["wins"] += game_wins
+                stats["draws"] += draws
+                stats["losses"] += game_losses
+                stats["score"] += game_wins + 0.5 * draws
+        table = []
+        for stats in standings.values():
+            score = stats["score"] / stats["games"] if stats["games"] else 0.0
+            table.append(
+                {
+                    **stats,
+                    "score_fraction": score,
+                    "score_pct": score * 100.0,
+                    "elo": elo_from_score(score),
+                }
+            )
+        table.sort(key=lambda item: (-item["score"], -item["wins"], item["network_id"]))
+        entry["matches"] = parsed_matches
+        entry["standings"] = table
+        entry["match_count"] = len(parsed_matches)
+        entry["completed_matches"] = sum(
+            1 for item in parsed_matches if item["status"] == "done"
+        )
+        return entry
+
+    def create_nnue_tournament(
+        self, params: dict[str, Any], actor_user: dict[str, Any] | None = None,
+        actor: str = "admin", ip: str = "",
+    ) -> dict[str, Any]:
+        try:
+            base_ref = validate_ref(str(params.get("base_ref", "main")))
+            config = normalize_test_config(params, self.config)
+        except ValidationError as error:
+            raise ServiceError(400, str(error)) from error
+        raw_ids = params.get("network_ids")
+        if isinstance(raw_ids, str):
+            raw_ids = [item.strip() for item in raw_ids.split(",") if item.strip()]
+        if not isinstance(raw_ids, list) or not 2 <= len(raw_ids) <= 16:
+            raise ServiceError(400, "network_ids must list between 2 and 16 networks")
+        network_ids: list[int] = []
+        for item in raw_ids:
+            if item == "official":
+                item = 0
+            try:
+                network_ids.append(int(item))
+            except (TypeError, ValueError) as error:
+                raise ServiceError(400, "network ids must be integers or 'official'") from error
+        if len(set(network_ids)) != len(network_ids):
+            raise ServiceError(400, "network_ids must be unique")
+        for network_id in network_ids:
+            if self.nnue_network_descriptor(network_id) is None:
+                raise ServiceError(400, f"network {network_id} is not available for testing")
+        try:
+            base_sha = self.repo.resolve_ref(base_ref)
+        except GitError as error:
+            raise ServiceError(502, str(error)) from error
+        name = " ".join(str(params.get("name", "")).split())[:200]
+        if not name:
+            name = f"NNUE tournament {base_sha[:8]}"
+        matches: list[tuple[int, int]] = []
+        for left in range(len(network_ids)):
+            for right in range(left + 1, len(network_ids)):
+                matches.append((network_ids[left], network_ids[right]))
+        now = now_ts()
+        tournament_id = self.db.create_nnue_tournament(
+            {
+                "name": name,
+                "user_id": int(actor_user["id"]) if actor_user else None,
+                "base_ref": base_ref,
+                "base_sha": base_sha,
+                "config": config,
+                "network_ids": network_ids,
+            },
+            matches,
+            now,
+        )
+        self.audit(
+            actor_user["username"] if actor_user else actor,
+            "nnue.tournament.create",
+            f"tournament #{tournament_id} {name} networks {network_ids}",
+            ip, int(actor_user["id"]) if actor_user else None, now,
+        )
+        self._schedule_nnue_tournament_match(tournament_id, actor)
+        row = self.db.get_nnue_tournament(tournament_id)
+        assert row is not None
+        return self.serialize_nnue_tournament(row)
+
+    def _schedule_nnue_tournament_match(
+        self, tournament_id: int, actor: str = "tournament"
+    ) -> None:
+        row = self.db.get_nnue_tournament(tournament_id)
+        if row is None or row["status"] != "running":
+            return
+        match = self.db.next_pending_nnue_tournament_match(tournament_id)
+        now = now_ts()
+        if match is None:
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "completed", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            return
+        owner = None
+        if row.get("user_id"):
+            owner = self.db.user_by_id(int(row["user_id"]))
+        config = json.loads(row["config_json"])
+        try:
+            test = self.create_test(
+                {
+                    "name": (
+                        f"NNUE tournament #{tournament_id} match {int(match['idx']) + 1}: "
+                        f"net {match['network_a']} vs net {match['network_b']}"
+                    ),
+                    "base_ref": row["base_sha"],
+                    "candidate_ref": row["base_sha"],
+                    "owner_username": owner["username"] if owner else "",
+                    **config,
+                },
+                actor=actor,
+                allow_same_commit=True,
+            )
+        except ServiceError as error:
+            self.db.update_nnue_tournament_match(
+                int(match["id"]),
+                {
+                    "status": "error",
+                    "result_json": json.dumps({"error": error.message}),
+                    "finished_at": now,
+                },
+            )
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "error", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            return
+        self.db.update_nnue_tournament_match(
+            int(match["id"]), {"test_id": int(test["id"]), "status": "running"}
+        )
+        self.db.update_nnue_tournament(
+            tournament_id, {"current_match_id": int(match["id"])}, now
+        )
+
+    def advance_nnue_tournament_for_test(
+        self, test: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if test is None:
+            return None
+        match = self.db.nnue_tournament_match_by_test_id(int(test["id"]))
+        if match is None:
+            return None
+        if match["status"] in ("done", "cancelled", "error"):
+            return None
+        now = now_ts()
+        result = {
+            "test_id": int(test["id"]),
+            "status": str(test.get("status", "")),
+            "games": int(test.get("games") or 0),
+            "wins": int(test.get("wins") or 0),
+            "draws": int(test.get("draws") or 0),
+            "losses": int(test.get("losses") or 0),
+            "llr": float(test.get("llr") or 0.0),
+            "finish_reason": str(test.get("finish_reason", "")),
+        }
+        self.db.update_nnue_tournament_match(
+            int(match["id"]),
+            {
+                "status": "done",
+                "result_json": json.dumps(result),
+                "finished_at": now,
+            },
+        )
+        tournament_id = int(match["tournament_id"])
+        self.db.update_nnue_tournament(
+            tournament_id, {"current_match_id": None}, now
+        )
+        self._schedule_nnue_tournament_match(tournament_id)
+        updated = self.db.get_nnue_tournament(tournament_id)
+        return self.serialize_nnue_tournament(updated) if updated else None
+
+    def list_nnue_tournaments(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            self.serialize_nnue_tournament(row)
+            for row in self.db.list_nnue_tournaments(limit)
+        ]
+
+    def get_nnue_tournament(self, tournament_id: int) -> dict[str, Any] | None:
+        row = self.db.get_nnue_tournament(tournament_id)
+        return self.serialize_nnue_tournament(row) if row else None
+
+    def cancel_nnue_tournament(
+        self, tournament_id: int, reason: str = "cancelled", actor: str = "admin",
+        ip: str = "",
+    ) -> dict[str, Any]:
+        row = self.db.get_nnue_tournament(tournament_id)
+        if row is None:
+            raise ServiceError(404, "tournament not found")
+        now = now_ts()
+        if row["status"] == "running":
+            for match in self.db.nnue_tournament_matches(tournament_id):
+                if match["status"] == "pending":
+                    self.db.update_nnue_tournament_match(
+                        int(match["id"]),
+                        {
+                            "status": "cancelled",
+                            "result_json": json.dumps({"error": reason}),
+                            "finished_at": now,
+                        },
+                    )
+                elif match["status"] == "running" and match.get("test_id"):
+                    try:
+                        self.cancel_test(
+                            int(match["test_id"]), f"tournament cancelled: {reason}",
+                            actor=actor, ip=ip,
+                        )
+                    except ServiceError:
+                        pass
+            self.db.update_nnue_tournament(
+                tournament_id,
+                {
+                    "status": "cancelled", "current_match_id": None,
+                    "finished_at": now,
+                },
+                now,
+            )
+            self.audit(
+                actor, "nnue.tournament.cancel",
+                f"tournament #{tournament_id}: {reason[:200]}", ip,
+            )
+        updated = self.get_nnue_tournament(tournament_id)
+        assert updated is not None
+        return updated
 
     def serialize_bisect(self, row: dict[str, Any]) -> dict[str, Any]:
         entry = dict(row)

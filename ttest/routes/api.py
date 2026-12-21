@@ -266,6 +266,49 @@ def admin_cancel_bisect(bisect_id: int) -> Any:
     return jsonify({"bisect": bisect})
 
 
+@api_bp.post("/nnue/tournaments")
+def admin_create_nnue_tournament() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        result = svc.create_nnue_tournament(
+            payload, actor="admin-api", ip=client_ip()
+        )
+    except (ValidationError, ServiceError) as error:
+        message = getattr(error, "message", str(error))
+        status = getattr(error, "status", 400)
+        return jsonify({"error": message}), status
+    return jsonify({"tournament": result}), 201
+
+
+@api_bp.get("/nnue/tournaments")
+def admin_list_nnue_tournaments() -> Any:
+    svc = service()
+    return jsonify({"tournaments": svc.list_nnue_tournaments(100)})
+
+
+@api_bp.get("/nnue/tournaments/<int:tournament_id>")
+def admin_get_nnue_tournament(tournament_id: int) -> Any:
+    tournament = service().get_nnue_tournament(tournament_id)
+    if tournament is None:
+        return jsonify({"error": "tournament not found"}), 404
+    return jsonify({"tournament": tournament})
+
+
+@api_bp.post("/nnue/tournaments/<int:tournament_id>/cancel")
+def admin_cancel_nnue_tournament(tournament_id: int) -> Any:
+    svc = service()
+    payload = json_body(required=False)
+    reason = " ".join(str(payload.get("reason", "cancelled by admin")).split())[:200]
+    try:
+        tournament = svc.cancel_nnue_tournament(
+            tournament_id, reason, actor="admin-api", ip=client_ip()
+        )
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"tournament": tournament})
+
+
 # ----------------------------------------------------------------------
 # Worker API
 # ----------------------------------------------------------------------
@@ -381,6 +424,28 @@ def worker_build_download(build_id: int) -> Any:
         max_age=0,
     )
     response.headers["X-Checksum-Sha256"] = build["sha256"]
+    return response
+
+
+@worker_bp.get("/nnue/<int:network_id>")
+def worker_network_download(network_id: int) -> Any:
+    svc = service()
+    worker = _worker()
+    rate_limit("download", svc.config.rate_limit_per_minute)
+    if worker["owner_status"] != "active" or worker["status"] != "approved":
+        return jsonify({"error": "worker is not approved"}), 403
+    descriptor = svc.nnue_network_descriptor(network_id)
+    source = svc.nnue_network_path(network_id)
+    if descriptor is None or source is None or not source.is_file():
+        return jsonify({"error": "network not found"}), 404
+    response = send_file(
+        source,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=descriptor["filename"],
+        max_age=0,
+    )
+    response.headers["X-Checksum-Sha256"] = descriptor["sha256"]
     return response
 
 

@@ -1296,6 +1296,132 @@ class Database:
                 f"UPDATE bisects SET {', '.join(updates)} WHERE id = ?", args
             )
 
+    def create_nnue_tournament(
+        self, fields: dict[str, Any], matches: list[tuple[int, int]], now: float
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO nnue_tournaments(name, user_id, base_ref, base_sha, "
+                "config_json, network_ids_json, status, created_at, started_at, "
+                "last_activity) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)",
+                (
+                    fields.get("name", ""),
+                    fields.get("user_id"),
+                    fields.get("base_ref", "main"),
+                    fields["base_sha"],
+                    json.dumps(fields["config"], sort_keys=True),
+                    json.dumps(fields["network_ids"]),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            tournament_id = int(cursor.lastrowid)
+            for index, (network_a, network_b) in enumerate(matches):
+                self.conn.execute(
+                    "INSERT INTO nnue_tournament_matches(tournament_id, idx, "
+                    "network_a, network_b, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (tournament_id, index, network_a, network_b, now),
+                )
+            return tournament_id
+
+    def get_nnue_tournament(self, tournament_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournaments WHERE id = ?", (tournament_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_nnue_tournaments(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_tournaments ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_nnue_tournament(
+        self, tournament_id: int, fields: dict[str, Any], now: float
+    ) -> None:
+        allowed = {
+            "status", "current_match_id", "finished_at",
+        }
+        updates = ["last_activity = ?"]
+        args: list[Any] = [now]
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue tournament field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        args.append(tournament_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE nnue_tournaments SET {', '.join(updates)} WHERE id = ?",
+                args,
+            )
+
+    def nnue_tournament_matches(self, tournament_id: int) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE tournament_id = ? "
+                "ORDER BY idx",
+                (tournament_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def nnue_tournament_match_by_id(self, match_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE id = ?", (match_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def nnue_tournament_match_by_test_id(self, test_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT m.*, t.config_json AS tournament_config_json, "
+                "t.status AS tournament_status, t.name AS tournament_name, "
+                "t.network_ids_json AS tournament_network_ids_json, "
+                "t.base_sha AS tournament_base_sha "
+                "FROM nnue_tournament_matches m "
+                "JOIN nnue_tournaments t ON t.id = m.tournament_id "
+                "WHERE m.test_id = ?",
+                (test_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def next_pending_nnue_tournament_match(
+        self, tournament_id: int
+    ) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM nnue_tournament_matches WHERE tournament_id = ? "
+                "AND status = 'pending' ORDER BY idx LIMIT 1",
+                (tournament_id,),
+            ).fetchone()
+            return self._dict(row)
+
+    def update_nnue_tournament_match(
+        self, match_id: int, fields: dict[str, Any]
+    ) -> None:
+        allowed = {"test_id", "status", "result_json", "finished_at"}
+        updates = []
+        args: list[Any] = []
+        for key, value in fields.items():
+            if key not in allowed:
+                raise ValueError(f"invalid nnue tournament match field: {key}")
+            updates.append(f"{key} = ?")
+            args.append(value)
+        if not updates:
+            return
+        args.append(match_id)
+        with self.lock, self.conn:
+            self.conn.execute(
+                f"UPDATE nnue_tournament_matches SET {', '.join(updates)} WHERE id = ?",
+                args,
+            )
+
     def counts(self) -> dict[str, int]:
         with self.lock:
             tests = self.conn.execute("SELECT COUNT(*) AS n FROM tests").fetchone()["n"]

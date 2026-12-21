@@ -879,6 +879,142 @@ class TTestCase(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
 
+    def test_automatic_nnue_tournament(self) -> None:
+        from ttest.worker import Worker
+        import base64
+
+        admin = self.make_admin_client()
+        user = self.make_user("netplayer")
+        from ttest.auth import token_hash
+
+        raw_key = "ttw_tournament_key"
+        self.db.create_worker_token(user["id"], "tournament", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        blobs: list[bytes] = []
+        ids: list[int] = []
+        for seed in (21, 22):
+            blob, _ = nnue.serialize_nnue(nnue.init_weights(8, seed))
+            blobs.append(blob)
+            response = self.client.post(
+                "/api/nnue/submit",
+                json={
+                    "filename": f"net-{seed}.nnue",
+                    "nnue_b64": base64.b64encode(blob).decode(),
+                    "metadata": {"positions": 10},
+                },
+                headers=headers,
+            )
+            self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+            candidate_id = response.get_json()["id"]
+            ids.append(candidate_id)
+            self.post_form(admin, f"/admin/nnue/candidates/{candidate_id}/accept", {})
+        worker, worker_headers, _ = self.make_worker_ready("tourney")
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "name": "round robin",
+                "base_ref": "main",
+                "network_ids": ids,
+                "time_control": "depth:1",
+                "max_games": 2,
+                "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        tournament = response.get_json()["tournament"]
+        tournament_id = tournament["id"]
+        self.assertEqual(tournament["status"], "running")
+        self.assertEqual(tournament["match_count"], 1)
+        self.assertEqual(tournament["matches"][0]["network_a"], ids[0])
+        self.assertEqual(tournament["matches"][0]["network_b"], ids[1])
+        test_id = tournament["matches"][0]["test_id"]
+        test = self.db.get_test(test_id)
+        self.assertEqual(test["base_sha"], BASE_SHA)
+        self.assertEqual(test["candidate_sha"], BASE_SHA)
+        self.upload_build(BASE_SHA, host_target(), b"tournament-build")
+        claim = self.client.post("/api/worker/claim", headers=worker_headers).get_json()
+        self.assertEqual(claim["test"]["id"], test_id)
+        networks = claim["networks"]
+        self.assertEqual(networks["candidate"]["id"], ids[0])
+        self.assertEqual(networks["baseline"]["id"], ids[1])
+        download = self.client.get(
+            networks["candidate"]["download_path"], headers=worker_headers
+        )
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, blobs[0])
+        self.assertEqual(
+            download.headers["X-Checksum-Sha256"], networks["candidate"]["sha256"]
+        )
+        self.assertEqual(
+            self.client.get(networks["candidate"]["download_path"]).status_code, 401
+        )
+        dummy = Worker.__new__(Worker)
+        dummy.match_script = ROOT / "tools" / "match.py"
+        command = dummy.build_match_command(
+            {"control": {"depth": 1}, "options": {}, "a_options": {}, "b_options": {}},
+            {"games": 2, "seed": 1}, Path("/tmp/a"), Path("/tmp/b"),
+            Path("/tmp/out.pgn"),
+            networks={"candidate": Path("/tmp/net1.nnue"), "baseline": Path("/tmp/net2.nnue")},
+        )
+        self.assertIn("EvalFile=/tmp/net1.nnue", command)
+        self.assertIn("EvalFile=/tmp/net2.nnue", command)
+        response = self.client.post(
+            f"/api/worker/chunk/{claim['chunk']['id']}/result",
+            headers=worker_headers,
+            json={"games": 2, "wins": 2, "draws": 0, "losses": 0},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        final = self.client.get(
+            f"/api/admin/nnue/tournaments/{tournament_id}",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["tournament"]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["completed_matches"], 1)
+        standings = {row["network_id"]: row for row in final["standings"]}
+        self.assertEqual(standings[ids[0]]["games"], 2)
+        self.assertEqual(standings[ids[0]]["wins"], 2)
+        self.assertAlmostEqual(standings[ids[0]]["score_pct"], 100.0)
+        self.assertEqual(standings[ids[1]]["losses"], 2)
+        self.assertEqual(standings[ids[0]]["network_id"], final["standings"][0]["network_id"])
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "base_ref": "main", "network_ids": [ids[0], 9999],
+                "time_control": "depth:1", "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 400)
+        listed = self.client.get(
+            "/api/admin/nnue/tournaments",
+            headers={"Authorization": "Bearer admin-token"},
+        ).get_json()["tournaments"]
+        self.assertEqual(len(listed), 1)
+        response = self.client.post(
+            "/api/admin/nnue/tournaments",
+            json={
+                "base_ref": "main", "network_ids": ids, "time_control": "depth:1",
+                "max_games": 2, "chunk_games": 2,
+            },
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        second = response.get_json()["tournament"]
+        response = self.client.post(
+            f"/api/admin/nnue/tournaments/{second['id']}/cancel",
+            json={"reason": "no longer needed"},
+            headers={"Authorization": "Bearer admin-token"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["tournament"]["status"], "cancelled")
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/nnue/tournaments/999",
+                headers={"Authorization": "Bearer admin-token"},
+            ).status_code,
+            404,
+        )
+
     def test_hardware_normalized_worker_metrics(self) -> None:
         from ttest.stats import hardware_normalized_metrics
 
