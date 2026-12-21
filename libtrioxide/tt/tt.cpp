@@ -23,14 +23,38 @@ constexpr std::size_t kDefaultSizeMb = 4;
 constexpr std::size_t kBucketSize = 4;
 
 struct Entry {
-  Key key = 0;
-  std::int16_t score = 0;
-  std::int16_t eval = 0;
-  std::int16_t depth = 0;
-  std::uint32_t move_info = 0;
+  // Low 48 bits of the key alongside the packed score. A 48-bit signature
+  // keeps the whole entry at 16 bytes so a four-entry bucket fits one cache
+  // line, matching the replacement capacity of the former 24-byte layout.
+  std::uint64_t key_score = 0;
+  // Bits 0..15 eval, 16..31 depth, 32..63 packed move/bound/pv/age/eval flag.
+  std::uint64_t eval_depth_move = 0;
 };
 
-static_assert(sizeof(Entry) == 24);
+static_assert(sizeof(Entry) == 16);
+
+constexpr std::uint64_t kKeyMask = (std::uint64_t{1} << 48) - 1;
+constexpr std::size_t kEntriesPerMegabyteDivisor = 24;
+
+std::uint32_t entry_move_info(const Entry& entry) noexcept {
+  return static_cast<std::uint32_t>(entry.eval_depth_move >> 32);
+}
+
+std::int16_t entry_score(const Entry& entry) noexcept {
+  return static_cast<std::int16_t>(entry.key_score >> 48);
+}
+
+std::int16_t entry_eval(const Entry& entry) noexcept {
+  return static_cast<std::int16_t>(entry.eval_depth_move & 0xFFFFu);
+}
+
+std::int16_t entry_depth(const Entry& entry) noexcept {
+  return static_cast<std::int16_t>((entry.eval_depth_move >> 16) & 0xFFFFu);
+}
+
+std::uint64_t entry_signature(const Entry& entry) noexcept {
+  return entry.key_score & kKeyMask;
+}
 
 constexpr std::uint32_t kMoveBits = 19;
 constexpr std::uint32_t kMoveMask = (1u << kMoveBits) - 1u;
@@ -104,15 +128,21 @@ Entry make_entry(Key key, std::int16_t depth, Score score, Bound bound,
                  move::Move best_move, Score static_eval, bool is_pv,
                  bool has_eval, std::uint32_t age) noexcept {
   Entry entry;
-  entry.key = key;
-  entry.score = static_cast<std::int16_t>(
+  const auto stored_score = static_cast<std::uint16_t>(static_cast<std::int16_t>(
       std::clamp<Score>(score, static_cast<Score>(-32768),
-                        static_cast<Score>(32767)));
-  entry.eval = static_cast<std::int16_t>(
+                        static_cast<Score>(32767))));
+  const auto stored_eval = static_cast<std::uint16_t>(static_cast<std::int16_t>(
       std::clamp<Score>(static_eval, static_cast<Score>(-32768),
-                        static_cast<Score>(32767)));
-  entry.depth = depth;
-  entry.move_info = pack_move_info(best_move, bound, is_pv, age, has_eval);
+                        static_cast<Score>(32767))));
+  const std::uint32_t move_info =
+      pack_move_info(best_move, bound, is_pv, age, has_eval);
+  entry.key_score =
+      (static_cast<std::uint64_t>(key) & kKeyMask) |
+      (static_cast<std::uint64_t>(stored_score) << 48);
+  entry.eval_depth_move =
+      static_cast<std::uint64_t>(stored_eval) |
+      (static_cast<std::uint64_t>(static_cast<std::uint16_t>(depth)) << 16) |
+      (static_cast<std::uint64_t>(move_info) << 32);
   return entry;
 }
 
@@ -151,7 +181,7 @@ Table& table() {
 
 std::size_t entries_for_megabytes(std::size_t megabytes) noexcept {
   const std::size_t bytes = megabytes * 1024ULL * 1024ULL;
-  const std::size_t count = bytes / sizeof(Entry);
+  const std::size_t count = bytes / kEntriesPerMegabyteDivisor;
   return count - (count % kBucketSize);
 }
 
@@ -197,14 +227,16 @@ void ensure_allocated(Table& t) noexcept {
 }
 
 int entry_value(const Entry& entry, std::uint32_t current_age) noexcept {
-  const Bound bound = unpack_bound(entry.move_info);
+  const std::uint32_t move_info = entry_move_info(entry);
+  const Bound bound = unpack_bound(move_info);
   const int exact = bound == Bound::Exact ? 2 : 0;
-  const int has_move = (entry.move_info & kMoveMask) == 0 ? 0 : 1;
-  const int pv = unpack_pv(entry.move_info) ? 1 : 0;
+  const int has_move = (move_info & kMoveMask) == 0 ? 0 : 1;
+  const int pv = unpack_pv(move_info) ? 1 : 0;
   const std::uint32_t age_distance =
-      (current_age + kAgeMask + 1u - unpack_age(entry.move_info)) &
+      (current_age + kAgeMask + 1u - unpack_age(move_info)) &
       kAgeMask;
-  const int base = static_cast<int>(entry.depth) * 4 + exact + has_move;
+  const int base =
+      static_cast<int>(entry_depth(entry)) * 4 + exact + has_move;
   return base * 16 + pv * 8 -
          static_cast<int>(std::min<std::uint32_t>(age_distance, 15u));
 }
@@ -263,18 +295,20 @@ Probe probe(Key key) noexcept {
   const std::size_t bucket = bucket_of(t, key);
   const std::size_t base = bucket * kBucketSize;
   BucketGuard guard(t.locks[bucket]);
+  const Key signature = key & static_cast<Key>(kKeyMask);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     const Entry& entry = t.entries[base + i];
-    const Bound bound = unpack_bound(entry.move_info);
-    if (bound != Bound::None && entry.key == key) {
+    const std::uint32_t move_info = entry_move_info(entry);
+    const Bound bound = unpack_bound(move_info);
+    if (bound != Bound::None && entry_signature(entry) == signature) {
       result.found = true;
-      result.score = entry.score;
-      result.eval = entry.eval;
-      result.has_eval = unpack_has_eval(entry.move_info);
-      result.is_pv = unpack_pv(entry.move_info);
-      result.depth = static_cast<Depth>(entry.depth);
+      result.score = entry_score(entry);
+      result.eval = entry_eval(entry);
+      result.has_eval = unpack_has_eval(move_info);
+      result.is_pv = unpack_pv(move_info);
+      result.depth = static_cast<Depth>(entry_depth(entry));
       result.bound = bound;
-      result.best_move = unpack_move(entry.move_info);
+      result.best_move = unpack_move(move_info);
       return result;
     }
   }
@@ -302,14 +336,15 @@ void store(Key key, Depth depth, Score score, Bound bound,
 
   std::size_t victim = base;
   int victim_value = entry_value(t.entries[base], current_age);
+  const Key candidate_signature = entry_signature(candidate);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
     Entry& entry = t.entries[base + i];
-    if (unpack_bound(entry.move_info) == Bound::None) {
+    if (unpack_bound(entry_move_info(entry)) == Bound::None) {
       entry = candidate;
       t.occupied.fetch_add(1, std::memory_order_relaxed);
       return;
     }
-    if (entry.key == key) {
+    if (entry_signature(entry) == candidate_signature) {
       if (entry_value(candidate, current_age) >=
           entry_value(entry, current_age)) {
         entry = candidate;
