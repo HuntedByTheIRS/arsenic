@@ -33,6 +33,27 @@ struct Entry {
 
 static_assert(sizeof(Entry) == 16);
 
+std::uint64_t load_entry_word(const std::uint64_t& word) noexcept {
+  return std::atomic_ref<std::uint64_t>(
+             const_cast<std::uint64_t&>(word))
+      .load(std::memory_order_relaxed);
+}
+
+void store_entry_word(std::uint64_t& word, std::uint64_t value) noexcept {
+  std::atomic_ref<std::uint64_t>(word).store(value,
+                                             std::memory_order_relaxed);
+}
+
+Entry load_entry(const Entry& entry) noexcept {
+  return Entry{load_entry_word(entry.key_score),
+               load_entry_word(entry.eval_depth_move)};
+}
+
+void store_entry(Entry& target, const Entry& value) noexcept {
+  store_entry_word(target.key_score, value.key_score);
+  store_entry_word(target.eval_depth_move, value.eval_depth_move);
+}
+
 constexpr std::uint64_t kKeyMask = (std::uint64_t{1} << 48) - 1;
 constexpr std::size_t kEntriesPerMegabyteDivisor = 24;
 
@@ -294,10 +315,9 @@ Probe probe(Key key) noexcept {
   }
   const std::size_t bucket = bucket_of(t, key);
   const std::size_t base = bucket * kBucketSize;
-  BucketGuard guard(t.locks[bucket]);
   const Key signature = key & static_cast<Key>(kKeyMask);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
-    const Entry& entry = t.entries[base + i];
+    const Entry entry = load_entry(t.entries[base + i]);
     const std::uint32_t move_info = entry_move_info(entry);
     const Bound bound = unpack_bound(move_info);
     if (bound != Bound::None && entry_signature(entry) == signature) {
@@ -335,19 +355,19 @@ void store(Key key, Depth depth, Score score, Bound bound,
       t.age.load(std::memory_order_relaxed) & kAgeMask;
 
   std::size_t victim = base;
-  int victim_value = entry_value(t.entries[base], current_age);
+  int victim_value = entry_value(load_entry(t.entries[base]), current_age);
   const Key candidate_signature = entry_signature(candidate);
   for (std::size_t i = 0; i < kBucketSize; ++i) {
-    Entry& entry = t.entries[base + i];
+    const Entry entry = load_entry(t.entries[base + i]);
     if (unpack_bound(entry_move_info(entry)) == Bound::None) {
-      entry = candidate;
+      store_entry(t.entries[base + i], candidate);
       t.occupied.fetch_add(1, std::memory_order_relaxed);
       return;
     }
     if (entry_signature(entry) == candidate_signature) {
       if (entry_value(candidate, current_age) >=
           entry_value(entry, current_age)) {
-        entry = candidate;
+        store_entry(t.entries[base + i], candidate);
       }
       return;
     }
@@ -359,7 +379,7 @@ void store(Key key, Depth depth, Score score, Bound bound,
   }
 
   if (entry_value(candidate, current_age) >= victim_value) {
-    t.entries[victim] = candidate;
+    store_entry(t.entries[victim], candidate);
   }
 }
 
