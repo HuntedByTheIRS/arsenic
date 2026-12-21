@@ -1209,22 +1209,50 @@ class Searcher {
                                   [static_cast<unsigned>(previous.to())];
               }
             }
-            for (const move::Move& move : legal) {
-              if (move == state.tt_move || move == killer1 ||
-                  move == killer2 || move == counter) {
-                continue;
+            const bool extras_possible =
+                tuning_.plan_order_bonus != 0 ||
+                (ply == 0 &&
+                 (root_ordering_bonus_ != 0 ||
+                  (tuning_.root_previous_ordering != 0 &&
+                   !root_previous_scores_.empty())));
+            const bool simple_history =
+                variant_ == 0 && !extras_possible &&
+                tuning_.pawn_history_weight == 0 &&
+                tuning_.continuation_history_weight == 0;
+            if (simple_history) {
+              const int color = color_index(position.side_to_move());
+              for (const move::Move& move : legal) {
+                if (move == state.tt_move || move == killer1 ||
+                    move == killer2 || move == counter) {
+                  continue;
+                }
+                if (move.is_capture() || move.is_promotion()) {
+                  continue;
+                }
+                const int history =
+                    history_[color][static_cast<unsigned>(move.from())]
+                            [static_cast<unsigned>(move.to())];
+                quiets.push_back(
+                    {move, std::min(history, kHistoryLimit)});
               }
-              if (move.is_capture() || move.is_promotion()) {
-                continue;
+            } else {
+              for (const move::Move& move : legal) {
+                if (move == state.tt_move || move == killer1 ||
+                    move == killer2 || move == counter) {
+                  continue;
+                }
+                if (move.is_capture() || move.is_promotion()) {
+                  continue;
+                }
+                ScoredMove item = quiet_move_score(position, move, ply);
+                if (variant_ != 0 && item.score < kCounterMoveScore) {
+                  const std::uint32_t mixed =
+                      static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
+                      static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
+                  item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
+                }
+                quiets.push_back(item);
               }
-              ScoredMove item = quiet_move_score(position, move, ply);
-              if (variant_ != 0 && item.score < kCounterMoveScore) {
-                const std::uint32_t mixed =
-                    static_cast<std::uint32_t>(move.raw()) * 0x9E3779B1u +
-                    static_cast<std::uint32_t>(variant_) * 0x85EBCA6Bu;
-                item.score += static_cast<int>((mixed >> 24) & 0x0Fu);
-              }
-              quiets.push_back(item);
             }
             state.quiets_ready = true;
             state.index = 0;
