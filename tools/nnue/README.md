@@ -167,6 +167,19 @@ Other settings, measured on the 99,547-position pool unless noted:
 - Shuffle: shuffling improved early loss on the older sorted 1M pool (0.00398 against 0.00483 at 5 epochs, 0.00333 against 0.00368 at 20 epochs) and made little difference after convergence. Keep it as the standard step.
 - Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss.
 
+## Training on the public self-play dataset
+
+Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. Download the current combined dataset as plain text lines with:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+  --server https://ttest.spectoria.dev \
+  --out build/nnue/public-selfplay.txt \
+  --manifest build/nnue/public-selfplay.manifest.json
+```
+
+The command fetches `/selfplay/manifest.json`, streams `/selfplay/arsenic-selfplay.txt.gz`, decompresses all shards, and checks that the line count matches the manifest. Feed the resulting file to `bullet_data.py` and `arsenic-bullet convert` like a local self-play file; the recipe is handcrafted evaluation with depth 4 play, depth 6 labels, and 32 positions per game. The dataset updates as contributors upload new batches, so re-download before a fresh training run and record the manifest version and shard hashes with the trained network.
+
 ## Larger runs in the background
 
 `tools/nnue/train_big.sh` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.

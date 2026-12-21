@@ -1824,6 +1824,192 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"https://files.example/arsenic-nnue/arsenic.nnue", page.data)
 
+    def test_selfplay_dataset_distribution_and_offline_download(self) -> None:
+        import base64
+        import gzip
+
+        from ttest.auth import token_hash
+
+        admin = self.make_admin_client()
+        user = self.make_user("contributor")
+        raw_key = "ttw_selfplay_key"
+        self.db.create_worker_token(user["id"], "selfplay", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+
+        page = self.client.get("/selfplay")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Public position dataset", page.data)
+        self.assertIn(b"Download worker script", page.data)
+        script = self.client.get("/worker/selfplay_worker.py")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn(b"distributed self-play worker", script.data)
+        openings = self.client.get("/worker/openings_random.txt")
+        self.assertEqual(openings.status_code, 200)
+        self.assertTrue(openings.data.strip())
+        manifest = self.client.get("/selfplay/manifest.json").get_json()
+        self.assertEqual(manifest["format"], "ARSELFPLAY")
+        self.assertEqual(manifest["positions"], 0)
+        self.assertEqual(manifest["shards_count"], 0)
+        self.assertEqual(manifest["recipe"]["label_depth"], 6)
+        empty = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(gzip.decompress(empty.data), b"")
+
+        response = self.client.post("/api/selfplay/claim", json={})
+        self.assertEqual(response.status_code, 401)
+        pending = self.make_user("pending_sp", status="pending")
+        self.db.create_worker_token(pending["id"], "p", token_hash("pending-sp-key"), 1.0)
+        response = self.client.post(
+            "/api/selfplay/claim", json={},
+            headers={"Authorization": "Bearer pending-sp-key"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.post(
+            "/api/selfplay/claim",
+            json={"games": 5, "worker_name": "box", "worker_threads": 4},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        claim = response.get_json()
+        self.assertEqual(claim["seed"], 1)
+        self.assertEqual(claim["games"], 5)
+        self.assertEqual(claim["recipe"]["depth"], 4)
+        self.assertEqual(claim["recipe"]["positions_per_game"], 32)
+        self.assertIn("/api/selfplay/submit", claim["submit_url"])
+        batch_id = claim["batch_id"]
+
+        response = self.client.post(
+            "/api/selfplay/claim", json={"games": 50000}, headers=headers
+        )
+        self.assertEqual(response.status_code, 201)
+        capped = response.get_json()
+        self.assertEqual(capped["games"], self.config.selfplay_max_batch_games)
+        bad_batch = capped["batch_id"]
+        bad_payload = {
+            "batch_id": bad_batch,
+            "seed": capped["seed"],
+            "games": 1,
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress(b"not a position line\n", mtime=0)
+            ).decode("ascii"),
+        }
+        response = self.client.post(
+            "/api/selfplay/submit", json=bad_payload, headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
+        bad_row = self.db.selfplay_batch_by_id(bad_batch)
+        assert bad_row is not None
+        self.assertEqual(bad_row["status"], "failed")
+        self.assertIn("line 1", bad_row["error"])
+
+        lines = [
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0",
+            "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3 | -12 | 1/2-1/2",
+        ]
+        payload = {
+            "batch_id": batch_id,
+            "seed": claim["seed"],
+            "games": 5,
+            "positions": 2,
+            "duration_ms": 1234,
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress(("\n".join(lines) + "\n").encode(), mtime=0)
+            ).decode("ascii"),
+        }
+        response = self.client.post(
+            "/api/selfplay/submit", json=payload, headers=headers
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        accepted = response.get_json()
+        self.assertFalse(accepted["replayed"])
+        self.assertEqual(accepted["batch"]["positions"], 2)
+        self.assertEqual(accepted["batch"]["added"], 2)
+        self.assertEqual(accepted["batch"]["duplicates"], 0)
+        self.assertEqual(accepted["dataset"]["positions"], 2)
+        self.assertEqual(accepted["dataset"]["shards"], 1)
+        self.assertEqual(accepted["dataset"]["version"], 1)
+
+        response = self.client.post(
+            "/api/selfplay/submit", json=payload, headers=headers
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["replayed"])
+        self.assertEqual(self.db.get_selfplay_state()["positions"], 2)
+
+        other = self.make_user("other_sp")
+        self.db.create_worker_token(other["id"], "o", token_hash("other-sp-key"), 1.0)
+        response = self.client.post(
+            "/api/selfplay/claim", json={"games": 2}, headers=headers
+        )
+        third = response.get_json()
+        foreign = {
+            "batch_id": third["batch_id"],
+            "seed": third["seed"],
+            "games": 2,
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress((lines[0] + "\n").encode(), mtime=0)
+            ).decode("ascii"),
+        }
+        response = self.client.post(
+            "/api/selfplay/submit", json=foreign,
+            headers={"Authorization": "Bearer other-sp-key"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        third_line = "8/p5p1/3k4/2n1r3/3KB3/2P5/P7/4R3 w - - 5 45 | 0 | 0-1"
+        payload = {
+            "batch_id": third["batch_id"],
+            "seed": third["seed"],
+            "games": 2,
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress((("\n".join(lines + [third_line])) + "\n").encode(), mtime=0)
+            ).decode("ascii"),
+        }
+        response = self.client.post(
+            "/api/selfplay/submit", json=payload, headers=headers
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        second = response.get_json()
+        self.assertEqual(second["batch"]["positions"], 3)
+        self.assertEqual(second["batch"]["added"], 1)
+        self.assertEqual(second["batch"]["duplicates"], 2)
+        self.assertEqual(second["dataset"]["positions"], 3)
+        self.assertEqual(second["dataset"]["shards"], 2)
+        self.assertEqual(second["dataset"]["version"], 2)
+
+        manifest = self.client.get("/selfplay/manifest.json").get_json()
+        self.assertEqual(manifest["positions"], 3)
+        self.assertEqual(manifest["shards_count"], 2)
+        self.assertEqual(len(manifest["shards"]), 2)
+        self.assertEqual(len(manifest["dataset_sha256"]), 64)
+        combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
+        self.assertEqual(combined.status_code, 200)
+        self.assertEqual(combined.headers["X-Dataset-Version"], "2")
+        downloaded = gzip.decompress(combined.data).decode().splitlines()
+        self.assertEqual(len(downloaded), 3)
+        self.assertEqual(downloaded[0], lines[0])
+        self.assertEqual(downloaded[1], lines[1])
+        self.assertEqual(downloaded[2], third_line)
+        shard = self.client.get(f"/selfplay/shards/{batch_id}.txt.gz")
+        self.assertEqual(shard.status_code, 200)
+        self.assertEqual(
+            gzip.decompress(shard.data).decode().splitlines(), lines
+        )
+        self.assertEqual(self.client.get("/selfplay/shards/9999.txt.gz").status_code, 404)
+
+        admin_page = admin.get("/admin/selfplay")
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertIn(b"Self-play dataset", admin_page.data)
+        self.assertIn(b"contributor", admin_page.data)
+
+        account_client = self.app.test_client()
+        self.login(account_client, "contributor")
+        account_page = account_client.get("/account")
+        self.assertEqual(account_page.status_code, 200)
+        self.assertIn(b"My self-play contributions", account_page.data)
+        self.assertIn(b"contributor", account_page.data)
+
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):

@@ -289,7 +289,7 @@ Each game derives its own seed from `--seed` and its game index, so results do n
 
 ## NNUE tooling
 
-`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It converts text data, shuffles BulletFormat data, and trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.sh` runs chunked self-play generation, conversion, shuffling, training, export, and inspection in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, inspection, and submission; its only dependency is NumPy.
+`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It converts text data, shuffles BulletFormat data, and trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.sh` runs chunked self-play generation, conversion, shuffling, training, export, and inspection in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, public dataset downloads, inspection, and submission; its only dependency is NumPy.
 
 ```bash
 (cd tools/nnue/bullet && cargo build --release)

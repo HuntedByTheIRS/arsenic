@@ -18,6 +18,8 @@ ttest/
   routes/                 public, auth, account, admin, admin API, worker API, webhook blueprints
   templates/, static/     Jinja templates and CSS/JS assets
   worker.py               cross-platform standard-library worker
+  selfplay_worker.py      standard-library distributed self-play contributor script
+  selfplay.py             self-play position validation and gzip shard helpers
   cli.py                  admin and status CLI
   tests/test_ttest.py     Flask test client suite
   requirements.txt        Flask and Waitress
@@ -80,6 +82,7 @@ Configuration comes from environment variables and CLI flags. The important vari
 - `TTEST_BUILD_IMAGE`: Docker image used for isolated commit builds. The image runs with no network and only the worktree mounted.
 - `TTEST_AUTO_TARGETS`: comma-separated default build targets. The default is the server host target.
 - `TTEST_SECURE_COOKIES`: force Secure cookies on or off. Defaults to on for HTTPS public URLs.
+- `TTEST_SELFPLAY_UPLOAD_LIMIT`, `TTEST_SELFPLAY_TEXT_LIMIT`, `TTEST_SELFPLAY_BATCH_GAMES`, `TTEST_SELFPLAY_MAX_BATCH_GAMES`: distributed self-play upload limits and batch sizing.
 
 ## Worker setup
 
@@ -146,6 +149,24 @@ The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It acce
 
 The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and accepted networks wait under `potential/`. Builds read the expected network SHA-256 from `manifest.json`, so promotion does not require editing `buildstd/nnue.sh`.
 
+## Distributed self-play dataset
+
+Trioxide Test hosts a continuously growing public position dataset at `/selfplay` and `/selfplay/manifest.json`. Contributors download `selfplay_worker.py` from `/worker/selfplay_worker.py`, run it on their own hardware, and upload the resulting `FEN | score | result` lines. The worker claims a unique deterministic seed through `POST /api/selfplay/claim` using an account worker key, downloads `openings_random.txt` from `/worker/openings_random.txt`, runs `datagen` with the server recipe (handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game), compresses the output, and submits it to `POST /api/selfplay/submit`.
+
+The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in an immutable gzip shard under `data/selfplay/shards/`, and increments the live dataset version. The combined download at `/selfplay/arsenic-selfplay.txt.gz` streams all shards as one gzip file, with `X-Dataset-Version` set to the current version. The manifest lists position counts, byte size, duplicate counts, the recipe, contributor totals, and per-shard `sha256` hashes. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
+
+Offline NNUE training can consume the public dataset directly with the helper:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+  --server https://ttest.spectoria.dev \
+  --out build/nnue/public-selfplay.txt
+~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
+  build/nnue/public-selfplay.txt build/nnue/public-selfplay.bullet.txt
+```
+
+The helper downloads `manifest.json` and the combined gzip dataset, writes plain text lines, and checks that the downloaded position count matches the manifest. Configuration variables are `TTEST_SELFPLAY_UPLOAD_LIMIT` (compressed upload bytes, default 32 MiB), `TTEST_SELFPLAY_TEXT_LIMIT` (decompressed bytes, default 256 MiB), `TTEST_SELFPLAY_BATCH_GAMES` (default 2000), and `TTEST_SELFPLAY_MAX_BATCH_GAMES` (default 10000).
+
 ## Test statistics and testing tools
 
 Chunk results may include `pair_results`, a five-entry list counting completed game pairs by candidate score in the order 0, 0.5, 1, 1.5, 2. A pair covers two games, so the pair count times two must equal the chunk game count. `tools/match.py` now schedules two games per opening with reversed colors and prints a `Pair results:` summary line, and the worker forwards those counts automatically. Tests display pentanomial score and Elo with the logistic error bar, and store the aggregate counts in `tests.pentanomial_json`. The test API exposes `pentanomial` and `sprt_state.pentanomial` when complete pair data exists.
@@ -194,12 +215,12 @@ The CLI talks to `/api/admin/*` with `TTEST_ADMIN_TOKEN` and uses public `/api/s
 /path/to/venv/bin/python -m unittest discover -s ttest/tests -v
 ```
 
-The suite covers registration and admin approval, login and logout, CSRF checks, admin access control and user management, worker registration and approval, chunk lease and result lifecycle, PGN storage, test creation validation, owner cancellation, webhook deduplication and cancellation, auto-promotion and merge failure handling, build upload and retry, page rendering, SPRT parity with `tools/match.py`, worker summary and parsing helpers, pentanomial pair statistics and Elo progression, NNUE lineage metadata, telemetry import and comparison, STC and LTC stage transitions, bisection scheduling, hardware normalization, and automatic NNUE tournaments.
+The suite covers registration and admin approval, login and logout, CSRF checks, admin access control and user management, worker registration and approval, chunk lease and result lifecycle, PGN storage, test creation validation, owner cancellation, webhook deduplication and cancellation, auto-promotion and merge failure handling, build upload and retry, page rendering, SPRT parity with `tools/match.py`, worker summary and parsing helpers, pentanomial pair statistics and Elo progression, NNUE lineage metadata, distributed self-play claims, deduplicated shard merging, dataset downloads and contributor pages, telemetry import and comparison, STC and LTC stage transitions, bisection scheduling, hardware normalization, and automatic NNUE tournaments.
 
 ## Deployment
 
 The thinkpad server runs the package from `/opt/ttest/app` with a virtualenv at `/opt/ttest/venv` and data in `/opt/ttest/data`. The systemd unit is `ttest.service`. The public hostname is `https://ttest.spectoria.dev`, routed through Cloudflare Tunnel and Caddy to `100.96.107.18:8180`.
 
-Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`. The public helper downloads resolve `tools/nnue/arsenic_nnue.py` and `tools/nnue/requirements.txt` relative to the `ttest` package parent, so missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. The NNUE page shows the Bullet training workflow; contributors build the Rust trainer from the checkout.
+Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`, and copy `tools/openings_random.txt` to `/opt/ttest/app/tools/openings_random.txt` so `/worker/openings_random.txt` serves the self-play openings. The public helper downloads resolve `tools/nnue/arsenic_nnue.py` and `tools/nnue/requirements.txt` relative to the `ttest` package parent, so missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. The NNUE page shows the Bullet training workflow; contributors build the Rust trainer from the checkout.
 
 The GitHub webhook points at `/github/webhook`, verifies `X-Hub-Signature-256`, ignores other repositories, starts tests for PRs carrying the configured label, cancels stale tests when a PR updates or closes, and reports commit statuses and comments when a GitHub token is configured.

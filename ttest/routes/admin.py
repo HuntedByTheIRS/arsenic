@@ -203,6 +203,15 @@ def audit():
     return render_template("admin/audit.html", entries=svc.db.list_audit(300))
 
 
+@bp.get("/selfplay")
+@admin_required
+def selfplay_page():
+    svc = service()
+    view = svc.selfplay_state_view()
+    view["all_batches"] = svc.db.list_selfplay_batches(limit=100)
+    return render_template("admin/selfplay.html", view=view)
+
+
 @bp.get("/nnue")
 @admin_required
 def nnue_page():

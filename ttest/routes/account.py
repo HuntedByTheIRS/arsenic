@@ -29,11 +29,15 @@ def account():
     candidates = svc.list_nnue_candidates(
         limit=50, user_id=int(g.user["id"])
     )
+    selfplay_batches = svc.db.list_selfplay_batches(
+        limit=20, user_id=int(g.user["id"])
+    )
     return render_template(
         "account.html",
         tokens=tokens,
         workers=workers,
         candidates=candidates,
+        selfplay_batches=selfplay_batches,
         tests=tests,
         new_token=new_token,
         new_token_label=new_token_label,

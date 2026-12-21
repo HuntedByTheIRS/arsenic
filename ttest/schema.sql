@@ -246,3 +246,49 @@ CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_tournament
   ON nnue_tournament_matches(tournament_id, status);
 CREATE INDEX IF NOT EXISTS idx_nnue_tournament_matches_test
   ON nnue_tournament_matches(test_id);
+
+CREATE TABLE IF NOT EXISTS selfplay_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL DEFAULT 0,
+  positions INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  shards INTEGER NOT NULL DEFAULT 0,
+  batches INTEGER NOT NULL DEFAULT 0,
+  games INTEGER NOT NULL DEFAULT 0,
+  duplicates INTEGER NOT NULL DEFAULT 0,
+  next_seed INTEGER NOT NULL DEFAULT 1,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS selfplay_batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  seed INTEGER NOT NULL,
+  games INTEGER NOT NULL DEFAULT 0,
+  positions INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  duplicates INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  shard_path TEXT NOT NULL DEFAULT '',
+  shard_sha256 TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'claimed',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  worker_name TEXT NOT NULL DEFAULT '',
+  worker_threads INTEGER NOT NULL DEFAULT 0,
+  cpu_model TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  completed_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS selfplay_keys (
+  key TEXT PRIMARY KEY,
+  batch_id INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_selfplay_batches_status
+  ON selfplay_batches(status, id);
+CREATE INDEX IF NOT EXISTS idx_selfplay_batches_user
+  ON selfplay_batches(user_id, id);

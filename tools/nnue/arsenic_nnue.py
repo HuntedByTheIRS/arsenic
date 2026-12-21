@@ -4,7 +4,8 @@
 The ``selfplay`` command runs Arsenic against itself and writes one FEN per
 line with a result token. The ``inspect`` command validates TROXNNUE v1, v2,
 v4, and v5 files and prints their metadata. The ``submit`` command uploads a
-finished network to Trioxide Test.
+finished network to Trioxide Test. The ``dataset`` command downloads the
+public distributed self-play dataset from Trioxide Test as plain text lines.
 
 Training lives in the Bullet crate under ``tools/nnue/bullet``; see
 ``tools/nnue/README.md`` for the full data preparation, training, export, and
@@ -17,6 +18,7 @@ import argparse
 import base64
 import concurrent.futures
 import copy
+import gzip
 import hashlib
 import json
 import math
@@ -892,6 +894,79 @@ def inspect_network(args: argparse.Namespace) -> int:
     return 0
 
 
+def build_dataset_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="arsenic_nnue.py dataset",
+        description="Download the public distributed self-play dataset from Trioxide Test.",
+    )
+    parser.add_argument("--server", default="https://ttest.spectoria.dev")
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--timeout", type=float, default=300.0)
+    return parser
+
+
+def download_public_dataset(args: argparse.Namespace) -> int:
+    server = args.server.rstrip("/")
+    manifest_url = server + "/selfplay/manifest.json"
+    request = urllib.request.Request(
+        manifest_url, headers={"User-Agent": "ArsenicNNUEDataset/1.0"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=min(args.timeout, 60.0)) as response:
+            manifest = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, ValueError, OSError) as error:
+        print(f"cannot fetch dataset manifest: {error}", file=sys.stderr)
+        return 1
+    if not isinstance(manifest, dict):
+        print("dataset manifest is not a JSON object", file=sys.stderr)
+        return 1
+    download_url = str(manifest.get("download_url") or "")
+    if not download_url.startswith(("http://", "https://")):
+        download_url = server + "/selfplay/arsenic-selfplay.txt.gz"
+    expected_positions = int(manifest.get("positions") or 0)
+    version = manifest.get("version", "?")
+    out_path: Path = args.out
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    request = urllib.request.Request(
+        download_url, headers={"User-Agent": "ArsenicNNUEDataset/1.0"}
+    )
+    written = 0
+    try:
+        with urllib.request.urlopen(request, timeout=args.timeout) as response:
+            with gzip.GzipFile(fileobj=response, mode="rb") as archive, \
+                    temporary.open("wb") as target:
+                while True:
+                    block = archive.read(1024 * 1024)
+                    if not block:
+                        break
+                    written += block.count(b"\n")
+                    target.write(block)
+        if written != expected_positions:
+            raise ValueError(
+                f"downloaded {written} positions, manifest says {expected_positions}"
+            )
+        os.replace(temporary, out_path)
+    except (urllib.error.URLError, ValueError, gzip.BadGzipFile, OSError, EOFError) as error:
+        temporary.unlink(missing_ok=True)
+        print(f"dataset download failed: {error}", file=sys.stderr)
+        return 1
+    if args.manifest is not None:
+        args.manifest.parent.mkdir(parents=True, exist_ok=True)
+        temporary_manifest = args.manifest.with_name(
+            args.manifest.name + f".tmp.{os.getpid()}"
+        )
+        temporary_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary_manifest, args.manifest)
+    print(
+        f"wrote {written} positions from dataset v{version} to {out_path} "
+        f"(shards={manifest.get('shards_count', 0)}, "
+        f"updated={manifest.get('updated_at')})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arsenic_nnue.py",
@@ -899,6 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("selfplay", help="generate self-play training positions")
+    sub.add_parser("dataset", help="download the public self-play dataset")
     sub.add_parser("submit", help="submit a trained network to Trioxide Test")
     sub.add_parser("inspect", help="inspect a TROXNNUE network file")
     return parser
@@ -912,6 +988,8 @@ def main(argv: list[str] | None = None) -> int:
     command, rest = argv[0], argv[1:]
     if command == "selfplay":
         return selfplay_command(build_selfplay_parser().parse_args(rest))
+    if command == "dataset":
+        return download_public_dataset(build_dataset_parser().parse_args(rest))
     if command == "submit":
         return submit_network(build_submit_parser().parse_args(rest))
     if command == "inspect":

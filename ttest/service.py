@@ -12,12 +12,13 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import nnue, telemetry
+from . import nnue, selfplay, telemetry
 from .auth import hash_password, token_hash
 from .builds import BuildManager
 from .config import Config, host_target
@@ -36,7 +37,7 @@ from .stats import (
     score_fraction,
     sprt_state,
 )
-from .utils import now_ts, safe_http_url, sha256_hex
+from .utils import now_ts, safe_http_url, sha256_file, sha256_hex
 from .validation import (
     ValidationError,
     normalize_test_config,
@@ -70,6 +71,7 @@ class TTestService:
         self.github = github or GitHubClient(config.github_token, config.github_repo)
         self.builds = builds or BuildManager(config, self.db, self.repo)
         self.auto_targets = config.effective_auto_targets()
+        self._selfplay_lock = threading.Lock()
         if config.start_background:
             self.builds.start()
 
@@ -2179,4 +2181,336 @@ class TTestService:
         if not state.get("manifest_path"):
             return None
         path = self.config.data_dir / state["manifest_path"]
+        return path if path.is_file() else None
+
+    # ------------------------------------------------------------------
+    # Distributed self-play positions
+    # ------------------------------------------------------------------
+    def selfplay_recipe(self) -> dict[str, Any]:
+        return {
+            "engine": "arsenic",
+            "eval": "handcrafted",
+            "depth": 4,
+            "label_depth": 6,
+            "label_interval": 1,
+            "positions_per_game": 32,
+            "openings": "openings_random.txt",
+            "wdl": 0.0,
+            "eval_scale": 400.0,
+        }
+
+    def selfplay_contributor_for_key(self, key: str) -> dict[str, Any]:
+        if not key:
+            raise ServiceError(
+                401, "provide an account worker key in Authorization: Bearer"
+            )
+        token = self.db.worker_token_by_hash(token_hash(key.strip()))
+        if token is None:
+            raise ServiceError(401, "worker key is invalid")
+        if token["revoked_at"] is not None:
+            raise ServiceError(401, "worker key has been revoked")
+        owner = self.db.user_by_id(int(token["user_id"]))
+        if owner is None:
+            raise ServiceError(401, "worker key owner was not found")
+        if owner["status"] == "pending":
+            raise ServiceError(
+                403,
+                "account is pending administrator approval before self-play "
+                "contributions are allowed",
+            )
+        if owner["status"] != "active":
+            raise ServiceError(
+                403,
+                f"account is {owner['status']}; self-play contributions are not allowed",
+            )
+        self.db.touch_worker_token(int(token["id"]), now_ts())
+        return owner
+
+    def _selfplay_root(self) -> Path:
+        return self.config.data_dir / "selfplay"
+
+    def selfplay_manifest(self) -> dict[str, Any]:
+        state = self.db.get_selfplay_state()
+        shards = self.db.selfplay_shards()
+        contributors = self.db.selfplay_contributors(limit=50)
+        public_url = self.config.public_url.rstrip("/")
+        shard_entries = [
+            {
+                "id": int(row["id"]),
+                "url": f"{public_url}/selfplay/shards/{int(row['id'])}.txt.gz",
+                "positions": int(row["positions"]),
+                "bytes": int(row["bytes"]),
+                "sha256": row["shard_sha256"],
+                "contributor": row["username"],
+                "created_at": row["completed_at"] or row["created_at"],
+            }
+            for row in shards
+        ]
+        return {
+            "format": "ARSELFPLAY",
+            "format_version": 1,
+            "version": int(state["version"]),
+            "positions": int(state["positions"]),
+            "bytes": int(state["bytes"]),
+            "shards_count": int(state["shards"]),
+            "batches": int(state["batches"]),
+            "games": int(state["games"]),
+            "duplicates": int(state["duplicates"]),
+            "created_at": state["created_at"],
+            "updated_at": state["updated_at"],
+            "download_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
+            "manifest_url": f"{public_url}/selfplay/manifest.json",
+            "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
+            "openings_url": f"{public_url}/worker/openings_random.txt",
+            "dataset_sha256": hashlib.sha256(
+                "\n".join(str(entry["sha256"]) for entry in shard_entries).encode("ascii")
+            ).hexdigest() if shard_entries else "",
+            "recipe": self.selfplay_recipe(),
+            "contributors": [
+                {
+                    "username": row["username"],
+                    "batches": int(row["batches"]),
+                    "games": int(row["games"]),
+                    "positions": int(row["positions"]),
+                    "added": int(row["added"]),
+                    "duplicates": int(row["duplicates"]),
+                    "last_at": row["last_at"],
+                }
+                for row in contributors
+            ],
+            "shards": shard_entries,
+        }
+
+    def selfplay_state_view(self) -> dict[str, Any]:
+        state = self.db.get_selfplay_state()
+        return {
+            "state": state,
+            "manifest": self.selfplay_manifest(),
+            "batches": self.db.list_selfplay_batches(limit=100, status="accepted"),
+            "contributors": self.db.selfplay_contributors(limit=20),
+            "worker_available": self.config.selfplay_worker_script.is_file(),
+            "openings_available": self.config.selfplay_openings_path.is_file(),
+            "recipe": self.selfplay_recipe(),
+            "batch_games": int(self.config.selfplay_batch_games),
+            "max_batch_games": int(self.config.selfplay_max_batch_games),
+            "upload_limit": int(self.config.selfplay_upload_limit),
+            "dataset_dir": str(self._selfplay_root()),
+        }
+
+    def claim_selfplay_batch(
+        self, payload: dict[str, Any], owner: dict[str, Any], ip: str = ""
+    ) -> dict[str, Any]:
+        raw_games = payload.get("games", self.config.selfplay_batch_games)
+        if isinstance(raw_games, bool):
+            raise ValidationError("games must be a positive integer")
+        try:
+            games = int(raw_games)
+        except (TypeError, ValueError) as error:
+            raise ValidationError("games must be a positive integer") from error
+        if games < 1:
+            raise ValidationError("games must be a positive integer")
+        max_games = max(1, int(self.config.selfplay_max_batch_games))
+        games = min(games, max_games)
+        worker_name = " ".join(str(payload.get("worker_name") or "").split())[:64]
+        cpu_model = " ".join(str(payload.get("cpu_model") or "").split())[:128]
+        raw_threads = payload.get("worker_threads", payload.get("threads", 0))
+        try:
+            worker_threads = max(0, int(raw_threads or 0))
+        except (TypeError, ValueError):
+            worker_threads = 0
+        now = now_ts()
+        with self._selfplay_lock:
+            batch = self.db.claim_selfplay_batch(
+                int(owner["id"]), str(owner["username"]), games, now,
+                worker_name=worker_name, worker_threads=worker_threads,
+                cpu_model=cpu_model,
+            )
+            state = self.db.get_selfplay_state()
+        public_url = self.config.public_url.rstrip("/")
+        self.audit(
+            str(owner["username"]), "selfplay.claim",
+            f"batch #{int(batch['id'])} seed {int(batch['seed'])} games={games}",
+            ip, int(owner["id"]), now,
+        )
+        return {
+            "batch_id": int(batch["id"]),
+            "seed": int(batch["seed"]),
+            "games": int(batch["games"]),
+            "recipe": self.selfplay_recipe(),
+            "submit_url": f"{public_url}/api/selfplay/submit",
+            "manifest_url": f"{public_url}/selfplay/manifest.json",
+            "dataset_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
+            "openings_url": f"{public_url}/worker/openings_random.txt",
+            "dataset": {
+                "version": int(state["version"]),
+                "positions": int(state["positions"]),
+                "shards": int(state["shards"]),
+            },
+            "server_time": now,
+        }
+
+    def submit_selfplay_batch(
+        self, payload: dict[str, Any], owner: dict[str, Any], ip: str = ""
+    ) -> dict[str, Any]:
+        raw_batch = payload.get("batch_id")
+        if isinstance(raw_batch, bool):
+            raise ValidationError("batch_id must be a positive integer")
+        try:
+            batch_id = int(raw_batch)
+        except (TypeError, ValueError) as error:
+            raise ValidationError("batch_id must be a positive integer") from error
+        if batch_id < 1:
+            raise ValidationError("batch_id must be a positive integer")
+        encoded = payload.get("data_gzip_b64")
+        if not isinstance(encoded, str) or not encoded:
+            raise ValidationError("data_gzip_b64 is required")
+        try:
+            blob = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ValidationError("data_gzip_b64 is not valid base64") from error
+        if len(blob) > int(self.config.selfplay_upload_limit):
+            raise ServiceError(413, "self-play submission exceeds the upload limit")
+        raw_duration = payload.get("duration_ms", 0)
+        try:
+            duration_ms = max(0, int(raw_duration or 0))
+        except (TypeError, ValueError):
+            duration_ms = 0
+        worker_name = " ".join(str(payload.get("worker_name") or "").split())[:64]
+        cpu_model = " ".join(str(payload.get("cpu_model") or "").split())[:128]
+        try:
+            worker_threads = max(0, int(payload.get("worker_threads", payload.get("threads", 0)) or 0))
+        except (TypeError, ValueError):
+            worker_threads = 0
+
+        with self._selfplay_lock:
+            batch = self.db.selfplay_batch_by_id(batch_id)
+            if batch is None:
+                raise ServiceError(404, "self-play batch not found")
+            if int(batch["user_id"]) != int(owner["id"]):
+                raise ServiceError(403, "batch belongs to another account")
+            if batch["status"] == "accepted":
+                state = self.db.get_selfplay_state()
+                return {
+                    "status": "accepted",
+                    "replayed": True,
+                    "batch": self._selfplay_batch_summary(batch),
+                    "dataset": self._selfplay_dataset_summary(state),
+                }
+            if batch["status"] != "claimed":
+                raise ServiceError(409, f"self-play batch is {batch['status']}")
+            now = now_ts()
+            try:
+                raw_seed = payload.get("seed")
+                if raw_seed is not None and int(raw_seed) != int(batch["seed"]):
+                    raise ValidationError("seed does not match the claimed batch")
+                raw_games = payload.get("games", batch["games"])
+                if isinstance(raw_games, bool):
+                    raise ValidationError("games must be a non-negative integer")
+                try:
+                    games = int(raw_games)
+                except (TypeError, ValueError) as error:
+                    raise ValidationError("games must be a non-negative integer") from error
+                if games < 0 or games > int(batch["games"]):
+                    raise ValidationError("games exceeds the claimed batch size")
+                text = selfplay.read_gzip_text(blob, int(self.config.selfplay_text_limit))
+                parsed = selfplay.parse_submission_text(text)
+                if not parsed:
+                    raise ValidationError("submission contains no positions")
+                keys = [item[0] for item in parsed]
+                existing = self.db.selfplay_existing_keys(keys)
+                new_items = [item for item in parsed if item[0] not in existing]
+                positions = len(parsed)
+                added = len(new_items)
+                duplicates = positions - added
+                shard_relative = ""
+                shard_path: Path | None = None
+                raw_bytes = 0
+                shard_sha = ""
+                if new_items:
+                    shard_relative = f"selfplay/shards/shard-{batch_id:06d}.txt.gz"
+                    shard_path = self.config.data_dir / shard_relative
+                    raw_bytes = selfplay.write_shard_gzip(
+                        shard_path, [item[1] for item in new_items]
+                    )
+                    shard_sha = sha256_file(shard_path)
+                try:
+                    state = self.db.accept_selfplay_batch(
+                        batch_id=batch_id,
+                        keys=[item[0] for item in new_items],
+                        positions=positions,
+                        added=added,
+                        duplicates=duplicates,
+                        raw_bytes=raw_bytes,
+                        shard_path=shard_relative,
+                        shard_sha256=shard_sha,
+                        games=games,
+                        duration_ms=duration_ms,
+                        worker_name=worker_name or str(batch.get("worker_name") or ""),
+                        worker_threads=worker_threads or int(batch.get("worker_threads") or 0),
+                        cpu_model=cpu_model or str(batch.get("cpu_model") or ""),
+                        now=now,
+                    )
+                except Exception:
+                    if shard_path is not None:
+                        shard_path.unlink(missing_ok=True)
+                    raise
+            except Exception as error:
+                self.db.fail_selfplay_batch(batch_id, str(error), now)
+                if isinstance(error, (ValidationError, selfplay.PositionFormatError)):
+                    raise ValidationError(str(error)) from error
+                raise
+        self.audit(
+            str(owner["username"]), "selfplay.submit",
+            f"batch #{batch_id} seed {int(batch['seed'] or 0)} positions={positions} "
+            f"added={added} duplicates={duplicates}",
+            ip, int(owner["id"]), now,
+        )
+        updated = self.db.selfplay_batch_by_id(batch_id) or batch
+        return {
+            "status": "accepted",
+            "replayed": False,
+            "batch": self._selfplay_batch_summary(updated),
+            "dataset": self._selfplay_dataset_summary(state),
+        }
+
+    @staticmethod
+    def _selfplay_dataset_summary(state: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "version": int(state["version"]),
+            "positions": int(state["positions"]),
+            "bytes": int(state["bytes"]),
+            "shards": int(state["shards"]),
+            "batches": int(state["batches"]),
+            "games": int(state["games"]),
+            "duplicates": int(state["duplicates"]),
+            "updated_at": state["updated_at"],
+        }
+
+    @staticmethod
+    def _selfplay_batch_summary(batch: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(batch["id"]),
+            "seed": int(batch["seed"]),
+            "games": int(batch["games"]),
+            "positions": int(batch["positions"]),
+            "added": int(batch["added"]),
+            "duplicates": int(batch["duplicates"]),
+            "bytes": int(batch["bytes"]),
+            "shard_sha256": batch["shard_sha256"],
+            "duration_ms": int(batch["duration_ms"]),
+        }
+
+    def selfplay_shard_paths(self) -> list[Path]:
+        paths: list[Path] = []
+        for row in self.db.selfplay_shards():
+            path = self.config.data_dir / row["shard_path"]
+            if path.is_file():
+                paths.append(path)
+        return paths
+
+    def selfplay_shard_path(self, batch_id: int) -> Path | None:
+        batch = self.db.selfplay_batch_by_id(batch_id)
+        if batch is None or batch["status"] != "accepted" or not batch["shard_path"]:
+            return None
+        path = self.config.data_dir / batch["shard_path"]
         return path if path.is_file() else None

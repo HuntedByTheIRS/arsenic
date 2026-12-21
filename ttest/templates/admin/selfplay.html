@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+{% block title %}Admin · Self-play dataset{% endblock %}
+{% block content %}
+{% set manifest = view.manifest %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Administration</p>
+    <h1>Self-play dataset</h1>
+    <p class="muted">Monitor the combined self-play position dataset, accepted shards, contributor totals, and recent batch claims including failed uploads.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="{{ url_for('selfplay.page') }}">Public page</a>
+    <a class="btn" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
+  </div>
+</div>
+{% include "admin/_nav.html" %}
+
+<section class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">Dataset version</div>
+    <div class="stat-value">{{ manifest.version }}</div>
+    <div class="stat-note">updated {{ manifest.updated_at|age }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Unique positions</div>
+    <div class="stat-value">{{ "{:,}".format(manifest.positions) }}</div>
+    <div class="stat-note">{{ "{:,}".format(manifest.bytes) }} bytes · {{ manifest.shards_count }} shards</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Accepted batches</div>
+    <div class="stat-value">{{ manifest.batches }}</div>
+    <div class="stat-note">{{ "{:,}".format(manifest.games) }} games · {{ "{:,}".format(manifest.duplicates) }} duplicates</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Contributors</div>
+    <div class="stat-value">{{ view.contributors|length }}</div>
+    <div class="stat-note">{{ view.batch_games }} default games per batch</div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Dataset files</h2>
+    <span class="muted small">{{ view.dataset_dir }}</span>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Combined dataset .txt.gz</a>
+    <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
+    <a class="btn btn-sm" href="{{ url_for('selfplay.download_worker_script') }}">selfplay_worker.py</a>
+    <a class="btn btn-sm" href="{{ url_for('selfplay.download_openings') }}">openings_random.txt</a>
+  </div>
+  <dl class="config-list" style="margin-top: 0.9rem">
+    <dt>Download URL</dt><dd><a href="{{ manifest.download_url }}" target="_blank" rel="noopener">{{ manifest.download_url }}</a></dd>
+    <dt>Shard hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
+    <dt>Recipe</dt><dd>depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game, {{ manifest.recipe.eval }} eval</dd>
+    <dt>Upload limit</dt><dd>{{ view.upload_limit }} compressed bytes</dd>
+  </dl>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Contributors</h2>
+    <span class="muted small">{{ view.contributors|length }} accounts</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Contributor</th><th>Batches</th><th>Games</th><th>Uploaded</th><th>Added</th><th>Duplicates</th><th>Last contribution</th></tr></thead>
+      <tbody>
+        {% for row in view.contributors %}
+        <tr>
+          <td><a href="{{ url_for('main.user_profile', username=row.username) }}">{{ row.username }}</a></td>
+          <td>{{ row.batches }}</td>
+          <td>{{ row.games }}</td>
+          <td>{{ row.positions }}</td>
+          <td>{{ row.added }}</td>
+          <td>{{ row.duplicates }}</td>
+          <td>{{ row.last_at|age }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty-row">No accepted contributions yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Recent batches</h2>
+    <span class="muted small">{{ view.all_batches|length }} shown</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>#</th><th>Contributor</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Status</th><th>Worker</th><th>When</th></tr></thead>
+      <tbody>
+        {% for batch in view.all_batches %}
+        <tr>
+          <td class="mono">#{{ batch.id }}</td>
+          <td>{{ batch.username }}</td>
+          <td class="mono">{{ batch.seed }}</td>
+          <td>{{ batch.games }}</td>
+          <td>{{ batch.positions }}</td>
+          <td>{{ batch.added }}</td>
+          <td>{{ batch.duplicates }}</td>
+          <td>
+            {{ status_badge(batch.status) }}
+            {% if batch.error %}<div class="muted tiny">{{ batch.error }}</div>{% endif %}
+            {% if batch.shard_sha256 %}<div class="muted tiny mono" title="{{ batch.shard_sha256 }}">shard {{ batch.shard_sha256[:12] }}</div>{% endif %}
+          </td>
+          <td>{{ batch.worker_name or '-' }}{% if batch.worker_threads %} · {{ batch.worker_threads }}t{% endif %}</td>
+          <td>{{ (batch.completed_at or batch.created_at)|dt }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="10" class="empty-row">No batches yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

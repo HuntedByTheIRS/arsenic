@@ -82,6 +82,10 @@ class Database:
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
             )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO selfplay_state(id, created_at, updated_at) "
+                "VALUES (1, 0, 0)"
+            )
             self.conn.commit()
 
     def _ensure_column(self, table: str, column: str, ddl: str) -> None:
@@ -1421,6 +1425,187 @@ class Database:
                 f"UPDATE nnue_tournament_matches SET {', '.join(updates)} WHERE id = ?",
                 args,
             )
+
+    # ------------------------------------------------------------------
+    # Distributed self-play positions
+    # ------------------------------------------------------------------
+    def get_selfplay_state(self) -> dict[str, Any]:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM selfplay_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                with self.conn:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO selfplay_state(id, created_at, updated_at) "
+                        "VALUES (1, 0, 0)"
+                    )
+                row = self.conn.execute(
+                    "SELECT * FROM selfplay_state WHERE id = 1"
+                ).fetchone()
+            return dict(row)
+
+    def claim_selfplay_batch(
+        self,
+        user_id: int,
+        username: str,
+        games: int,
+        now: float,
+        worker_name: str = "",
+        worker_threads: int = 0,
+        cpu_model: str = "",
+    ) -> dict[str, Any]:
+        with self.lock, self.conn:
+            state = self.conn.execute(
+                "SELECT next_seed FROM selfplay_state WHERE id = 1"
+            ).fetchone()
+            seed = int(state["next_seed"] or 1) if state is not None else 1
+            self.conn.execute(
+                "INSERT OR IGNORE INTO selfplay_state(id, created_at, updated_at) "
+                "VALUES (1, 0, 0)"
+            )
+            self.conn.execute(
+                "UPDATE selfplay_state SET next_seed = ? WHERE id = 1", (seed + 1,)
+            )
+            cursor = self.conn.execute(
+                "INSERT INTO selfplay_batches("
+                "user_id, username, seed, games, status, worker_name, "
+                "worker_threads, cpu_model, created_at"
+                ") VALUES (?, ?, ?, ?, 'claimed', ?, ?, ?, ?)",
+                (
+                    user_id, username, seed, games, worker_name[:64],
+                    max(0, int(worker_threads)), cpu_model[:128], now,
+                ),
+            )
+            batch_id = int(cursor.lastrowid)
+        row = self.selfplay_batch_by_id(batch_id)
+        assert row is not None
+        return row
+
+    def selfplay_batch_by_id(self, batch_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM selfplay_batches WHERE id = ?", (batch_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def selfplay_existing_keys(self, keys: list[str]) -> set[str]:
+        existing: set[str] = set()
+        unique = list(dict.fromkeys(keys))
+        with self.lock:
+            for offset in range(0, len(unique), 400):
+                chunk = unique[offset:offset + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self.conn.execute(
+                    f"SELECT key FROM selfplay_keys WHERE key IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                existing.update(str(row["key"]) for row in rows)
+        return existing
+
+    def accept_selfplay_batch(
+        self,
+        batch_id: int,
+        keys: list[str],
+        positions: int,
+        added: int,
+        duplicates: int,
+        raw_bytes: int,
+        shard_path: str,
+        shard_sha256: str,
+        games: int,
+        duration_ms: int,
+        worker_name: str,
+        worker_threads: int,
+        cpu_model: str,
+        now: float,
+    ) -> dict[str, Any]:
+        with self.lock, self.conn:
+            for offset in range(0, len(keys), 400):
+                chunk = keys[offset:offset + 400]
+                self.conn.executemany(
+                    "INSERT OR IGNORE INTO selfplay_keys(key, batch_id) VALUES (?, ?)",
+                    [(key, batch_id) for key in chunk],
+                )
+            self.conn.execute(
+                "UPDATE selfplay_batches SET status = 'accepted', games = ?, "
+                "positions = ?, added = ?, duplicates = ?, bytes = ?, "
+                "shard_path = ?, shard_sha256 = ?, duration_ms = ?, "
+                "worker_name = ?, worker_threads = ?, cpu_model = ?, "
+                "error = '', completed_at = ? WHERE id = ?",
+                (
+                    games, positions, added, duplicates, raw_bytes, shard_path,
+                    shard_sha256, max(0, int(duration_ms)), worker_name[:64],
+                    max(0, int(worker_threads)), cpu_model[:128], now, batch_id,
+                ),
+            )
+            self.conn.execute(
+                "UPDATE selfplay_state SET version = version + 1, "
+                "positions = positions + ?, bytes = bytes + ?, "
+                "shards = shards + ?, batches = batches + 1, games = games + ?, "
+                "duplicates = duplicates + ?, updated_at = ? WHERE id = 1",
+                (
+                    added, raw_bytes if added > 0 else 0,
+                    1 if added > 0 and shard_path else 0, games, duplicates, now,
+                ),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM selfplay_state WHERE id = 1"
+            ).fetchone()
+            assert row is not None
+            return dict(row)
+
+    def fail_selfplay_batch(self, batch_id: int, error: str, now: float) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE selfplay_batches SET status = 'failed', error = ?, "
+                "completed_at = ? WHERE id = ? AND status = 'claimed'",
+                (str(error)[:1000], now, batch_id),
+            )
+
+    def list_selfplay_batches(
+        self, limit: int = 100, status: str | None = None,
+        user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            args.append(status)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            args.append(int(user_id))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        args.append(max(1, min(int(limit), 500)))
+        with self.lock:
+            rows = self.conn.execute(
+                f"SELECT * FROM selfplay_batches{where} ORDER BY id DESC LIMIT ?",
+                args,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def selfplay_contributors(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT username, COUNT(*) AS batches, COALESCE(SUM(games), 0) AS games, "
+                "COALESCE(SUM(positions), 0) AS positions, "
+                "COALESCE(SUM(added), 0) AS added, "
+                "COALESCE(SUM(duplicates), 0) AS duplicates, MAX(completed_at) AS last_at "
+                "FROM selfplay_batches WHERE status = 'accepted' "
+                "GROUP BY username ORDER BY added DESC, last_at DESC LIMIT ?",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def selfplay_shards(self) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, username, added AS positions, bytes, shard_path, "
+                "shard_sha256, created_at, completed_at "
+                "FROM selfplay_batches WHERE status = 'accepted' "
+                "AND shard_path != '' ORDER BY id ASC"
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def counts(self) -> dict[str, int]:
         with self.lock:

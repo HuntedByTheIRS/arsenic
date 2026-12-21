@@ -163,6 +163,34 @@
 </section>
 
 <section class="panel">
+  <div class="panel-head">
+    <h2>My self-play contributions</h2>
+    <span class="muted small">{{ selfplay_batches|length }} recent batches · <a href="{{ url_for('selfplay.page') }}">self-play page</a></span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>#</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Status</th><th>When</th></tr></thead>
+      <tbody>
+        {% for batch in selfplay_batches %}
+        <tr>
+          <td class="mono">#{{ batch.id }}</td>
+          <td class="mono">{{ batch.seed }}</td>
+          <td>{{ batch.games }}</td>
+          <td>{{ batch.positions }}</td>
+          <td>{{ batch.added }}</td>
+          <td>{{ batch.duplicates }}</td>
+          <td>{{ status_badge(batch.status) }}{% if batch.error %}<div class="muted tiny">{{ batch.error }}</div>{% endif %}</td>
+          <td>{{ (batch.completed_at or batch.created_at)|dt }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="empty-row">No self-play batches yet. Download <code>selfplay_worker.py</code> from the self-play page and run it with your key.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
   <div class="panel-head"><h2>Your tests</h2></div>
   {{ test_table(tests, show_owner=false, empty_text='No tests created yet.') }}
 </section>

@@ -85,6 +85,10 @@ class Config:
     nnue_publish_dir: Path = Path("/mnt/storage/files/arsenic-nnue")
     nnue_public_url: str = "https://files.spectoria.dev/arsenic-nnue"
     nnue_keep_versions: int = 10
+    selfplay_upload_limit: int = 32 * 1024 * 1024
+    selfplay_text_limit: int = 256 * 1024 * 1024
+    selfplay_batch_games: int = 2000
+    selfplay_max_batch_games: int = 10000
     rate_limit_per_minute: int = 180
     registration_limit_per_hour: int = 12
     login_limit_per_minute: int = 20
@@ -122,6 +126,17 @@ class Config:
         if candidate.is_file():
             return candidate.resolve()
         return (SOURCE_ROOT / "tools" / "nnue" / "arsenic_nnue.py").resolve()
+
+    @property
+    def selfplay_worker_script(self) -> Path:
+        return (PACKAGE_DIR / "selfplay_worker.py").resolve()
+
+    @property
+    def selfplay_openings_path(self) -> Path:
+        candidate = self.match_script.parent / "openings_random.txt"
+        if candidate.is_file():
+            return candidate.resolve()
+        return (SOURCE_ROOT / "tools" / "openings_random.txt").resolve()
 
 
 def _bool_env(value: str | None, default: bool) -> bool:
@@ -183,6 +198,22 @@ def build_parser() -> argparse.ArgumentParser:
             "TTEST_NNUE_PUBLIC_URL",
             "https://files.spectoria.dev/arsenic-nnue",
         ),
+    )
+    parser.add_argument(
+        "--selfplay-upload-limit", type=int,
+        default=int(env.get("TTEST_SELFPLAY_UPLOAD_LIMIT", str(32 * 1024 * 1024))),
+    )
+    parser.add_argument(
+        "--selfplay-text-limit", type=int,
+        default=int(env.get("TTEST_SELFPLAY_TEXT_LIMIT", str(256 * 1024 * 1024))),
+    )
+    parser.add_argument(
+        "--selfplay-batch-games", type=int,
+        default=int(env.get("TTEST_SELFPLAY_BATCH_GAMES", "2000")),
+    )
+    parser.add_argument(
+        "--selfplay-max-batch-games", type=int,
+        default=int(env.get("TTEST_SELFPLAY_MAX_BATCH_GAMES", "10000")),
     )
     parser.add_argument(
         "--lease-seconds", type=int,
@@ -264,6 +295,10 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         nnue_publish_dir=args.nnue_publish_dir,
         nnue_public_url=args.nnue_public_url.rstrip("/"),
         nnue_keep_versions=int(env.get("TTEST_NNUE_KEEP_VERSIONS", "10")),
+        selfplay_upload_limit=args.selfplay_upload_limit,
+        selfplay_text_limit=args.selfplay_text_limit,
+        selfplay_batch_games=args.selfplay_batch_games,
+        selfplay_max_batch_games=args.selfplay_max_batch_games,
         secure_cookies=(
             not args.no_secure_cookies
             and _bool_env(env.get("TTEST_SECURE_COOKIES"), secure_default)
