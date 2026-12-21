@@ -2,9 +2,12 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -476,19 +479,88 @@ int main(int argc, char** argv) {
   settings.resign_score = config.resign_score;
   settings.resign_plies = config.resign_plies;
 
-  std::atomic<int> next_game{0};
   std::atomic<int> games_done{0};
   std::mutex outcomes_mutex;
   std::uint64_t sampled_positions = 0;
   const int progress_interval =
       config.games >= 10 ? std::max(1, config.games / 10) : config.games;
 
+  struct GameState {
+    std::vector<datagen::Sample> samples;
+    double result = 0.5;
+    int plies = 0;
+    std::atomic<int> pending_labels{0};
+  };
+  struct LabelTask {
+    std::shared_ptr<GameState> state;
+    std::size_t index = 0;
+  };
+
+  const bool labels_enabled =
+      settings.label_max_depth > 0 || settings.label_max_nodes > 0;
+  std::mutex task_mutex;
+  std::condition_variable task_condition;
+  std::deque<LabelTask> label_tasks;
+  int next_game_index = 0;
+  int active_tasks = 0;
+
+  const auto finalize_game = [&](const std::shared_ptr<GameState>& state) {
+    std::lock_guard<std::mutex> lock(outcomes_mutex);
+    for (const datagen::Sample& sample : state->samples) {
+      if (datagen::fen_key(sample.fen).empty()) {
+        continue;
+      }
+      datagen::merge_sample(outcomes, sample.fen, sample.score,
+                            state->result);
+      ++sampled_positions;
+    }
+    const int completed = games_done.fetch_add(1) + 1;
+    if (config.games >= 10 &&
+        (completed % progress_interval == 0 || completed == config.games)) {
+      std::cerr << "datagen " << completed << '/' << config.games
+                << " games, " << outcomes.size() << " unique positions\n";
+    }
+  };
+
   const auto worker = [&]() {
     for (;;) {
-      const int game_index = next_game.fetch_add(1);
-      if (game_index >= config.games) {
-        return;
+      LabelTask label_task;
+      bool have_label = false;
+      int game_index = -1;
+      {
+        std::unique_lock<std::mutex> lock(task_mutex);
+        task_condition.wait(lock, [&] {
+          return !label_tasks.empty() || next_game_index < config.games ||
+                 active_tasks == 0;
+        });
+        if (!label_tasks.empty()) {
+          label_task = std::move(label_tasks.front());
+          label_tasks.pop_front();
+          have_label = true;
+        } else if (next_game_index < config.games) {
+          game_index = next_game_index++;
+        } else {
+          return;
+        }
+        ++active_tasks;
       }
+      if (have_label) {
+        datagen::label_sample(label_task.state->samples[label_task.index],
+                              settings, evaluator);
+        const bool finished =
+            label_task.state->pending_labels.fetch_sub(
+                1, std::memory_order_acq_rel) == 1;
+        {
+          std::lock_guard<std::mutex> lock(task_mutex);
+          --active_tasks;
+        }
+        task_condition.notify_all();
+        if (finished) {
+          finalize_game(label_task.state);
+        }
+        continue;
+      }
+
       datagen::Rng rng(
           datagen::derive_game_seed(config.seed,
                                     static_cast<std::uint64_t>(game_index)));
@@ -498,21 +570,32 @@ int main(int argc, char** argv) {
             rng.below(openings.size()))];
       }
       datagen::GameResult game =
-          datagen::play_game(*opening, settings, rng, evaluator);
-      std::lock_guard<std::mutex> lock(outcomes_mutex);
-      for (const datagen::Sample& sample : game.samples) {
-        if (datagen::fen_key(sample.fen).empty()) {
-          continue;
+          datagen::play_game_unlabeled(*opening, settings, rng, evaluator);
+      auto state = std::make_shared<GameState>();
+      state->samples = std::move(game.samples);
+      state->result = game.result;
+      state->plies = game.plies;
+      const int label_count =
+          labels_enabled ? static_cast<int>(state->samples.size()) : 0;
+      if (label_count > 0) {
+        state->pending_labels.store(label_count,
+                                    std::memory_order_relaxed);
+        {
+          std::lock_guard<std::mutex> lock(task_mutex);
+          for (int index = 0; index < label_count; ++index) {
+            label_tasks.push_back(
+                LabelTask{state, static_cast<std::size_t>(index)});
+          }
+          --active_tasks;
         }
-        datagen::merge_sample(outcomes, sample.fen, sample.score,
-                              game.result);
-        ++sampled_positions;
-      }
-      const int completed = games_done.fetch_add(1) + 1;
-      if (config.games >= 10 &&
-          (completed % progress_interval == 0 || completed == config.games)) {
-        std::cerr << "datagen " << completed << '/' << config.games
-                  << " games, " << outcomes.size() << " unique positions\n";
+        task_condition.notify_all();
+      } else {
+        {
+          std::lock_guard<std::mutex> lock(task_mutex);
+          --active_tasks;
+        }
+        task_condition.notify_all();
+        finalize_game(state);
       }
     }
   };

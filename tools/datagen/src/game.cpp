@@ -80,8 +80,37 @@ Opening make_fen_opening(const Position& position) {
   return opening;
 }
 
-GameResult play_game(const Opening& start, const GameSettings& settings,
-                     Rng& rng, const trioxide::search::Evaluator& evaluator) {
+// Searches the sampled position at the configured label budget and replaces
+// the sample score with the deeper result when a move is found.
+void label_sample(Sample& sample, const GameSettings& settings,
+                  const trioxide::search::Evaluator& evaluator) {
+  const auto parsed = trioxide::fen::parse_fen(sample.fen);
+  if (!parsed.has_value()) {
+    return;
+  }
+  trioxide::search::Limits label_limits;
+  label_limits.max_depth = settings.label_max_depth > 0
+                               ? settings.label_max_depth
+                               : settings.max_depth;
+  label_limits.max_nodes = settings.label_max_nodes > 0
+                               ? settings.label_max_nodes
+                               : settings.max_nodes;
+  label_limits.threads = 1;
+  const trioxide::search::Result label_result =
+      trioxide::search::search(*parsed, label_limits, evaluator);
+  if (!label_result.best_move.is_null()) {
+    const bool white_to_move = parsed->side_to_move() == Color::White;
+    sample.score =
+        white_to_move ? label_result.score : -label_result.score;
+  }
+}
+
+namespace {
+
+GameResult play_game_impl(const Opening& start, const GameSettings& settings,
+                          Rng& rng,
+                          const trioxide::search::Evaluator& evaluator,
+                          bool label_samples) {
   Position position = start.position;
   std::vector<Key> keys = start.keys;
   if (keys.empty() || keys.back() != position.key()) {
@@ -190,28 +219,10 @@ GameResult play_game(const Opening& start, const GameSettings& settings,
     collected = std::move(selected);
   }
 
-  if (settings.label_max_depth > 0 || settings.label_max_nodes > 0) {
+  if (label_samples &&
+      (settings.label_max_depth > 0 || settings.label_max_nodes > 0)) {
     for (Sample& sample : collected) {
-      const auto parsed = trioxide::fen::parse_fen(sample.fen);
-      if (!parsed.has_value()) {
-        continue;
-      }
-      trioxide::search::Limits label_limits;
-      label_limits.max_depth = settings.label_max_depth > 0
-                                   ? settings.label_max_depth
-                                   : settings.max_depth;
-      label_limits.max_nodes = settings.label_max_nodes > 0
-                                   ? settings.label_max_nodes
-                                   : settings.max_nodes;
-      label_limits.threads = 1;
-      const trioxide::search::Result label_result =
-          trioxide::search::search(*parsed, label_limits, evaluator);
-      if (!label_result.best_move.is_null()) {
-        const bool white_to_move =
-            parsed->side_to_move() == Color::White;
-        sample.score =
-            white_to_move ? label_result.score : -label_result.score;
-      }
+      label_sample(sample, settings, evaluator);
     }
   }
 
@@ -220,6 +231,19 @@ GameResult play_game(const Opening& start, const GameSettings& settings,
   output.result = result;
   output.plies = plies_played;
   return output;
+}
+
+}  // namespace
+
+GameResult play_game(const Opening& start, const GameSettings& settings,
+                     Rng& rng, const trioxide::search::Evaluator& evaluator) {
+  return play_game_impl(start, settings, rng, evaluator, true);
+}
+
+GameResult play_game_unlabeled(
+    const Opening& start, const GameSettings& settings, Rng& rng,
+    const trioxide::search::Evaluator& evaluator) {
+  return play_game_impl(start, settings, rng, evaluator, false);
 }
 
 }  // namespace datagen
