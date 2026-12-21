@@ -104,11 +104,11 @@ Training is offline. The Bullet crate in `tools/nnue/bullet` trains a TROXNNUE v
 Contributors work from an Arsenic checkout. The primary training dataset is the monolithic public self-play dataset served by Trioxide Test:
 
 ```bash
-./build.sh --release --native arsenic
+python3 build.py --release --native arsenic
 python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 (cd tools/nnue/bullet && cargo build --release)
-./build.sh net
+python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet shuffle \
   --input build/nnue/public-selfplay.data \
   --output build/nnue/public-selfplay.shuf.data --seed 1
@@ -128,7 +128,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --net build/nnue/my-net.nnue
 ```
 
-`./build.sh net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
+`python3 build.py net` runs `arsenic_nnue.py dataset --incremental --format bullet` and downloads the public dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data`, with `build/nnue/public-selfplay.manifest.json` and a state file beside it. Rerunning it fetches only new shards, and the download needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, or `NET_SERVER` and `NET_OUT` to override the server or output path. The file is already 32-byte BulletFormat data, so shuffle it directly for Bullet without `bullet_data.py` or `convert`.
 
 The Python helper handles export, inspection, and submission and additionally has a `selfplay` and local `datagen` path for extra positions; training uses the Rust `arsenic-bullet` binary and needs Cargo with the CUDA toolkit. The public dataset recipe uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening. The tuned recipe keeps `--wdl 0.0` and `--eval-scale 400` for scored self-play data, shuffles the BulletFormat file, and chooses `superbatches` so total training positions stay around 10M to 20M; with the current dataset one epoch is roughly one superbatch. Two-column static labels without search scores keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale.
 
@@ -145,7 +145,7 @@ Contributors create a worker key in `/account` and submit the network with `arse
 
 The upload endpoint is `POST /api/nnue/submit` with a Bearer worker key. It accepts JSON with `filename`, `nnue_b64`, `metadata`, and optional `notes`; metadata is normalized server-side to a single schema including format version, hidden size, output buckets and eval scale for v4, run configuration, and match evidence. Administrators review submissions at `/admin/nnue`, filter by status, download the file for testing, open the accepted potential copy, mark submissions accepted or rejected with a note, reopen a decision, and promote an accepted network after confirming it was tested in a match. Promotion uses the shared manifest builder, writes `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to both the local data directory and the publish directory, removes the potential copy, and prunes retained versions with `TTEST_NNUE_KEEP_VERSIONS`. Each decision is written to the audit log.
 
-The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and accepted networks wait under `potential/`. Builds read the expected network SHA-256 from `manifest.json`, so promotion does not require editing `buildstd/nnue.sh`.
+The server serves the official network from the `arsenic-nnue` root (`arsenic.nnue` and `manifest.json`). The publish directory and public URL stay configurable with `TTEST_NNUE_PUBLISH_DIR` (default `/mnt/storage/files/arsenic-nnue`) and `TTEST_NNUE_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-nnue`). The root holds only official releases and accepted networks wait under `potential/`. Builds read the expected network SHA-256 from `manifest.json`, so promotion does not require editing `buildstd/nnue.py`.
 
 ## Distributed self-play dataset
 
@@ -156,7 +156,7 @@ The worker is built for unattended background operation: `--background` validate
 Contributor prerequisites and reboot persistence:
 
 ```bash
-# First run: Python 3, git, bash, Ninja, a C++23 compiler, and network access.
+# First run: Python 3, git, Ninja, a C++23 compiler, and network access.
 git clone https://github.com/HuntedByTheIRS/arsenic.git
 cd arsenic
 curl -fsSL https://ttest.spectoria.dev/worker/selfplay_worker.py -o selfplay_worker.py
@@ -185,16 +185,16 @@ Nice=10
 WantedBy=default.target
 ```
 
-Put `TTEST_WORKER_KEY=...` in `~/.config/ttest-selfplay.env` with mode 600, then run `systemctl --user daemon-reload && systemctl --user enable --now ttest-selfplay.service`. On macOS use a launchd plist with `KeepAlive` pointing at the same command; on Windows use Task Scheduler at logon. Plain Windows PowerShell/cmd cannot run `build.sh`: use WSL2 or MSYS2, or pass `--datagen PATH` to a prebuilt `datagen.exe`, and `--stop` uses `taskkill /T` to terminate the datagen child.
+Put `TTEST_WORKER_KEY=...` in `~/.config/ttest-selfplay.env` with mode 600, then run `systemctl --user daemon-reload && systemctl --user enable --now ttest-selfplay.service`. On macOS use a launchd plist with `KeepAlive` pointing at the same command; on Windows use Task Scheduler at logon. Plain Windows PowerShell/cmd cannot run `build.py`: use WSL2 or MSYS2, or pass `--datagen PATH` to a prebuilt `datagen.exe`, and `--stop` uses `taskkill /T` to terminate the datagen child.
 
 The server validates every line, deduplicates positions by their first four FEN fields against all earlier contributions, stores newly added positions in immutable gzip shards under the fileserver publish directory (`/mnt/storage/files/arsenic-dataset` by default, configurable with `TTEST_SELFPLAY_PUBLISH_DIR`), and increments the live dataset version. Each shard has two representations: `shards/shard-NNNNNN.txt.gz` with normalized `FEN | score | result` lines and `shards/shard-NNNNNN.data.gz` containing 32-byte BulletFormat `ChessBoard` records (scores clipped to ±10000 and results mapped to 0, 0.5, or 1, matching `bullet_data.py` then `arsenic-bullet convert`). The server writes the current `manifest.json`, combined text `arsenic-selfplay.txt.gz`, and combined binary `arsenic-selfplay.data.gz` there on startup and after every accepted batch, and the fileserver serves them from `TTEST_SELFPLAY_PUBLIC_URL` (default `https://files.spectoria.dev/arsenic-dataset`). Trioxide Test also serves fallback downloads at `/selfplay/arsenic-selfplay.txt.gz`, `/selfplay/arsenic-selfplay.data.gz`, `/selfplay/manifest.json`, and per-shard routes at `/selfplay/shards/<batch_id>.txt.gz` and `.data.gz`; the combined downloads set `X-Dataset-Version` to the current version.
 
 The manifest lists position counts, byte sizes, duplicate counts, the recipe, contributor totals, combined archive SHA-256 hashes and sizes, per-batch recipe/opening/worker provenance, and per-shard text and binary URLs, SHA-256 hashes, and raw byte counts. `arsenic_nnue.py dataset --incremental` uses the immutable shard list and a local state file to download and append only new shards, with text or compact binary output (`--format bullet`); the combined download still works without `--incremental`. Accepted and failed batches, contributor leaders, and dataset stats are visible on `/selfplay` and `/admin/selfplay`, and a contributor's recent batches appear under "My self-play contributions" on `/account`.
 
-Offline NNUE training should use the monolithic public dataset downloaded from an Arsenic checkout with `./build.sh net`:
+Offline NNUE training should use the monolithic public dataset downloaded from an Arsenic checkout with `python3 build.py net`:
 
 ```bash
-./build.sh net
+python3 build.py net
 ```
 
 The helper verifies each immutable shard's SHA-256 and downloads only shards missing from `build/nnue/public-selfplay.data.state.json`, truncating any unfinished append before retrying. `--format bullet` writes 32-byte BulletFormat records ready for `arsenic-bullet --data`; `NET_FORMAT=text` selects text lines for `bullet_data.py`. The direct helper form is:

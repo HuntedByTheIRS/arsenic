@@ -10,9 +10,9 @@ Both engines use the shared engine pipeline from libtrioxide. Their differences 
 ## Build
 
 ```bash
-./build.sh arsenic     # build only Arsenic
-./build.sh ratsbane    # build only Ratsbane
-./build.sh             # build everything
+python3 build.py arsenic     # build only Arsenic
+python3 build.py ratsbane    # build only Ratsbane
+python3 build.py             # build everything
 ```
 
 Binaries are written to `build/arsenic/arsenic` and `build/ratsbane/ratsbane`.

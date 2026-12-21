@@ -425,7 +425,7 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes);
 bool save(const Network& network, std::string_view path);
 std::optional<Network> load(std::string_view path);
 
-// Bytes of the network compiled into the binary by build.sh.
+// Bytes of the network compiled into the binary by build.py.
 std::span<const std::uint8_t> embedded_bytes() noexcept;
 std::optional<Network> load_embedded();
 

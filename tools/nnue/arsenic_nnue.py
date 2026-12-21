@@ -400,7 +400,7 @@ class SelfPlayEngine:
         engine_path = Path(path)
         if not engine_path.is_file():
             raise SelfPlayError(
-                f"engine binary not found: {path}; build it with ./build.sh or pass --engine"
+                f"engine binary not found: {path}; build it with python3 build.py or pass --engine"
             )
         try:
             self.process = subprocess.Popen(

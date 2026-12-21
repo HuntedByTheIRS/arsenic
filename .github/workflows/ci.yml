@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build g++ curl python3
+        run: sudo apt-get update && sudo apt-get install -y ninja-build g++ python3
 
       - name: Syntax and warning check
         run: python3 build.py --check

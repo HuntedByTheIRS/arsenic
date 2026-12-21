@@ -153,8 +153,8 @@ New ideas should be tried here first, measured against Arsenic with paired openi
 From the repository root:
 
 ```bash
-./build.sh ratsbane
+python3 build.py ratsbane
 ./build/ratsbane/ratsbane
 ```
 
-Use `./build.sh --release --native ratsbane` for strength measurements. `./build.sh test` builds and runs the tests.
+Use `python3 build.py --release --native ratsbane` for strength measurements. `python3 build.py test` builds and runs the tests.

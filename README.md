@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/badge/version-0.4.9-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
-[![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.sh)
+[![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.py)
 [![Milestone](https://img.shields.io/badge/milestone-0.4%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
 [![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
@@ -21,7 +21,7 @@ Arsenic is a post-modern competitive chess engine built around `libtrioxide`, a 
 | **Arsenic**  | Highest-level competitive play | Post-modern search and evaluation with NNUE and stable clock use |
 | **Ratsbane** | Research and experiments      | Arsenic baseline plus runtime experimental scales       |
 
-Both engines speak UCI and run on Linux. The build needs bash, Ninja, and a C++23 compiler, plus python3 to generate the embedded NNUE source. curl or wget is also needed to download the official network unless `NNUE_FILE` points to a local network.
+Both engines speak UCI. The build scripts run on Windows, macOS, and Linux with Python 3, Ninja, and a C++23 compiler. The NNUE network download and embedded source generation use the Python standard library, so no extra download tools are needed.
 
 Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline and layers experimental knobs on top, so an idea can be measured before Arsenic adopts it. Ratsbane does not use the embedded NNUE evaluation. Its defaults are deliberately untuned, and every knob is a UCI spin option for SPSA and A/B runs. See [engines/ratsbane/README.md](engines/ratsbane/README.md).
 
@@ -78,7 +78,7 @@ Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), down
 ## Quick start
 
 ```bash
-./build.sh --release --native
+python3 build.py --release --native
 ./build/arsenic/arsenic
 ```
 
@@ -125,62 +125,64 @@ Supported commands include `uci`, `isready`, `setoption`, `ucinewgame`, `positio
 
 ## Build
 
-`build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts, then runs Ninja. Debug is the default mode. Builds that include Arsenic, datagen, or tests download the official NNUE network into `build/nnue/arsenic.nnue`, read the expected SHA-256 from `manifest.json`, verify the network, generate `build/nnue/embedded_network.cpp`, and link the bytes into the binary. The download uses `curl` or `wget`, and source generation uses `python3`. Set `NNUE_FILE` to use a local network file instead, optionally with `NNUE_SHA256`; set `NNUE_SHA256` to pin a downloaded network, or `NNUE_URL`, `NNUE_MANIFEST_URL`, or `NNUE_BASE_URL` for another location. `./build.sh --check` and Ratsbane-only builds skip the network download.
+`build.py` generates `build/build.ninja` from the component `sub-build.py` scripts, then runs Ninja. Debug is the default mode. Builds that include Arsenic, datagen, or tests download the official NNUE network into `build/nnue/arsenic.nnue`, read the expected SHA-256 from `manifest.json`, verify the network, generate `build/nnue/embedded_network.cpp`, and link the bytes into the binary. The download and hashing use the Python standard library, and source generation runs `buildstd/gen_embedded_nnue.py`. Set `NNUE_FILE` to use a local network file instead, optionally with `NNUE_SHA256`; set `NNUE_SHA256` to pin a downloaded network, or `NNUE_URL`, `NNUE_MANIFEST_URL`, or `NNUE_BASE_URL` for another location. `python3 build.py --check` and Ratsbane-only builds skip the network download.
+
+On Windows, substitute `python` for `python3` in these commands.
 
 ```bash
-./build.sh                # debug build of everything
-./build.sh --release      # release build
-./build.sh --sanitizers   # AddressSanitizer + UndefinedBehaviorSanitizer
-./build.sh --native       # add -march=native
-./build.sh --release --native --pgo  # profile-guided release build
-./build.sh arsenic        # build only arsenic (and libtrioxide)
-./build.sh ratsbane       # build only ratsbane (and libtrioxide)
-./build.sh datagen        # build the native NNUE self-play datagen tool
-./build.sh net            # download the public self-play dataset for NNUE training
-./build.sh --check        # syntax and warning check only, builds nothing
-./build.sh test           # build and run tests
-./build.sh --check test   # check all code, then build and run tests
-./build.sh -j8            # limit parallel jobs (also --jobs=8)
-./build.sh clean          # remove build/
+python3 build.py                # debug build of everything
+python3 build.py --release      # release build
+python3 build.py --sanitizers   # AddressSanitizer + UndefinedBehaviorSanitizer
+python3 build.py --native       # add -march=native
+python3 build.py --release --native --pgo  # profile-guided release build
+python3 build.py arsenic        # build only arsenic (and libtrioxide)
+python3 build.py ratsbane       # build only ratsbane (and libtrioxide)
+python3 build.py datagen        # build the native NNUE self-play datagen tool
+python3 build.py net            # download the public self-play dataset for NNUE training
+python3 build.py --check        # syntax and warning check only, builds nothing
+python3 build.py test           # build and run tests
+python3 build.py --check test   # check all code, then build and run tests
+python3 build.py -j8            # limit parallel jobs (also --jobs=8)
+python3 build.py clean          # remove build/
 ```
 
-Flags combine: `./build.sh --release --native ratsbane`, `./build.sh --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
+Flags combine: `python3 build.py --release --native ratsbane`, `python3 build.py --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
 
-`./build.sh net` downloads the public Trioxide Test self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each shard's SHA-256, appends only new shards on later runs, and needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to fetch the combined archive instead, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
+`python3 build.py net` downloads the public Trioxide Test self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each shard's SHA-256, appends only new shards on later runs, and needs only Python 3 with the standard library. Set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to fetch the combined archive instead, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
 
 ## Match harness
 
 `tools/match.py` runs UCI games between two engines using only the Python standard library. It handles legality, mate, stalemate, threefold repetition, the fifty-move rule, insufficient material, move limits, crashes, timeouts, and illegal moves, and it reports score, Elo, confidence intervals, and optional SPRT decisions. Games can run in parallel, and engines can use fixed depth, movetime, or full UCI clock time controls.
 
-`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/fastchess_ab.py` runs paired matches through fastchess when speed matters, `tools/openings_to_epd.py` converts opening suites to EPD for fastchess, `tools/spsa.py` drives config-based parameter tuning, `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.sh` runs a Stockfish benchmark, `build/datagen/datagen` is the native C++ NNUE self-play datagen tool, and `tools/test_tools.py` exercises the tooling.
+`tools/ab.py` wraps the harness for paired candidate-versus-baseline tests. `tools/fastchess_ab.py` runs paired matches through fastchess when speed matters, `tools/openings_to_epd.py` converts opening suites to EPD for fastchess, `tools/spsa.py` drives config-based parameter tuning, `tools/gen_openings.py` builds deterministic random opening suites, `tools/tactics.py` checks tactical positions, `tools/bench.py` runs a Stockfish benchmark, `build/datagen/datagen` is the native C++ NNUE self-play datagen tool, and `tools/test_tools.py` exercises the tooling.
 
 ```bash
 tools/match.py --a arsenic --b stockfish --games 100 --a-depth 5 --b-depth 2 --parallel 8 --openings tools/openings_random.txt
 tools/fastchess_ab.py --candidate build/arsenic/arsenic --baseline build/ratsbane/ratsbane --rounds 100 --depth 5 --concurrency 8
 tools/openings_to_epd.py --input tools/openings_random.txt --output /tmp/openings.epd
 tools/tactics.py --engine build/arsenic/arsenic
-tools/bench.sh --engine=arsenic --games 10 --movetime 150
+tools/bench.py --engine=arsenic --games 10 --movetime 150
 ```
 
 See [tools/README.md](tools/README.md) for the full option list.
 
 ## Lichess bot
 
-`tools/lichess.sh` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine, sets lichess-bot's clock reserve to 200 ms so bullet games keep their time, enables pondering on the opponent's clock, and enables `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Override the engine options with `LICHESS_HASH` and `LICHESS_THREADS`, set `LICHESS_MOVE_OVERHEAD` and `LICHESS_PONDER` to change the clock reserve or set `LICHESS_PONDER=0` to disable pondering, and set `LICHESS_BOOK` to another path or empty to override or disable the book. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
+`tools/lichess.py` downloads lichess-bot into `tools/lichess-bot`, installs its Python dependencies in a local virtual environment, builds the release binary if it is missing, writes `tools/lichess-config.yml` from `LICHESS_API_KEY`, and starts the bot. Use `--bot=arsenic` or `--bot=ratsbane` to pick the engine. The generated config requests `Hash` 256 MB and `Threads` 8 from the engine, sets lichess-bot's clock reserve to 200 ms so bullet games keep their time, enables pondering on the opponent's clock, and enables `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Override the engine options with `LICHESS_HASH` and `LICHESS_THREADS`, set `LICHESS_MOVE_OVERHEAD` and `LICHESS_PONDER` to change the clock reserve or set `LICHESS_PONDER=0` to disable pondering, and set `LICHESS_BOOK` to another path or empty to override or disable the book. `--setup-bot` checks the token account and upgrades it to a Lichess bot account after a confirmation prompt; the upgrade is irreversible. The generated config and downloaded repository stay out of git.
 
 ```bash
 export LICHESS_API_KEY=...
-tools/lichess.sh                 # Arsenic (default)
-tools/lichess.sh --bot=ratsbane  # experimental engine instead
-tools/lichess.sh --setup         # prepare files and config without connecting
-tools/lichess.sh --setup-bot     # upgrade the account, with confirmation
+tools/lichess.py                 # Arsenic (default)
+tools/lichess.py --bot=ratsbane  # experimental engine instead
+tools/lichess.py --setup         # prepare files and config without connecting
+tools/lichess.py --setup-bot     # upgrade the account, with confirmation
 ```
 
 ## Project layout
 
 ```
-build.sh                 top-level build entry point
-buildstd/                shell plumbing sourced by build.sh
+build.py                 top-level build entry point
+buildstd/                Python build subsystems used by build.py
 libtrioxide/             shared core library
   include/trioxide/      public headers
   attack/ book/          attack tables, Polyglot opening book

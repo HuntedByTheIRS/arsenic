@@ -21,7 +21,7 @@ Current headers:
 - `include/trioxide/movegen.hpp`: `generate_pseudo_legal`, check and pin aware `generate_legal`, and popcount-based `count_legal` for quiet moves, captures, castling, en passant, and promotions (namespace `trioxide::movegen`).
 - `include/trioxide/perft.hpp`: `perft` node counter using count-only legal generation at leaves (namespace `trioxide::perft`).
 - `include/trioxide/evaluation.hpp`: `TaperedValue`, `Parameters` for material, piece-square tables, rook files, outposts, pawn structure, pawn-safe mobility, bishop pair, king shield, king attack weights and attacker-count penalties, passed pawn terms, hanging pieces, overloaded-defender penalties, pawn storm, blockade, pawn island, king front, tapered tempo, evaluation scale, and tempo, plus `make_table_from_view`, `default_parameters`, `evaluate`, `evaluate_skeleton`, `clear_caches`, `parameter_cache_tag`, and `probe_kpk` for the exact king-and-pawn lookup (namespace `trioxide::evaluation`).
-- `include/trioxide/nnue.hpp`: `Network`, `Accumulator`, `IncrementalEvaluator`, `feature_index`, king bucket helpers, `reset_accumulator`, `add_piece`, `remove_piece`, `update_accumulator`, quantized `evaluate`, dual-perspective `evaluate_dual`, `serialize`, `deserialize`, `save`, `load`, `embedded_bytes`, and `load_embedded` for the TROXNNUE v5 format with v4, v2, and v1 compatibility (namespace `trioxide::nnue`). Version 4 uses Bullet-style dual-perspective SCReLU evaluation with material output buckets. Version 5 adds configurable mirrored king buckets indexed per perspective and a Finny accumulator cache for cheap king bucket refreshes. Accumulator and output kernels dispatch at runtime across scalar, SSE4.1, AVX2, and NEON implementations, and `IncrementalEvaluator` keeps both perspective accumulators warm across positions. `build.sh` downloads the official network, verifies its SHA-256, and links its bytes into libtrioxide through a generated source file.
+- `include/trioxide/nnue.hpp`: `Network`, `Accumulator`, `IncrementalEvaluator`, `feature_index`, king bucket helpers, `reset_accumulator`, `add_piece`, `remove_piece`, `update_accumulator`, quantized `evaluate`, dual-perspective `evaluate_dual`, `serialize`, `deserialize`, `save`, `load`, `embedded_bytes`, and `load_embedded` for the TROXNNUE v5 format with v4, v2, and v1 compatibility (namespace `trioxide::nnue`). Version 4 uses Bullet-style dual-perspective SCReLU evaluation with material output buckets. Version 5 adds configurable mirrored king buckets indexed per perspective and a Finny accumulator cache for cheap king bucket refreshes. Accumulator and output kernels dispatch at runtime across scalar, SSE4.1, AVX2, and NEON implementations, and `IncrementalEvaluator` keeps both perspective accumulators warm across positions. `build.py` downloads the official network, verifies its SHA-256, and links its bytes into libtrioxide through a generated source file.
 - `include/trioxide/simd.hpp`: CPU feature detection (`Features`), ISA selection (`Isa`, `detect_features`, `features`, `select_isa`, `active_isa`), and ISA names (namespace `trioxide::simd`). `TRIOXIDE_SIMD_ISA` can force `scalar`, `sse41`, `avx2`, or `neon` when the CPU supports it.
 - `include/trioxide/search.hpp`: `EvalFunction`, `Tuning` policy values for pruning, reductions, ordering, defensive skepticism, correction, continuation correction, and pawn-conditioned history, multi-ply extensions, fractional LMR, plan-conditioned reductions, and the dual-eval gap gate, `Limits` with depth, node, time, thread count, stop flag, ponderhit flag, optional plan and stats pointers, root `search_moves`, game `history_keys`, `Info`, `Result`, hash table controls, `evaluate_exchange`, and iterative deepening search with quiescence, SEE ordering, staged move picking, ProbCut, singular extensions, pruning, draw detection, mate depth completion, and Lazy SMP (namespace `trioxide::search`).
 - `include/trioxide/tt.hpp`: concurrent transposition table `Bound`, `Probe` with static evaluation and PV flag, `set_hash_size`, `clear`, `new_generation`, `hashfull_permille`, `probe`, and `store` (namespace `trioxide::tt`).
@@ -87,10 +87,10 @@ zobrist/       zobrist keys
 Build from the repository root:
 
 ```bash
-./build.sh --check test   # warning check plus tests
-./build.sh test           # build and run tests
-./build.sh                # debug build
-./build.sh --release      # release build
+python3 build.py --check test   # warning check plus tests
+python3 build.py test           # build and run tests
+python3 build.py                # debug build
+python3 build.py --release      # release build
 ```
 
 Style and naming rules are in [STYLEGUIDE.md](../STYLEGUIDE.md).

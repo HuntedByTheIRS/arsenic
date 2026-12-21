@@ -5,18 +5,19 @@
 - `libtrioxide/` is the shared low-level library. It owns board representation, move generation, search, evaluation, tablebases, UCI plumbing, and other core engine code. Engines pass in their own values and get a struct back.
 - `engines/arsenic/` is the depth and long-time-control engine.
 - `engines/ratsbane/` is the blitz and bullet engine.
-- `build.sh` generates `build/build.ninja` from the component `sub-build.sh` scripts and runs Ninja. Do not edit `build/` by hand; it is regenerated on every build.
+- `build.py` generates `build/build.ninja` from the component `sub-build.py` scripts and runs Ninja. Do not edit `build/` by hand; it is regenerated on every build.
 
 ## Build system
 
-- All builds go through `./build.sh`. Do not add CMake or Meson.
-- Project version is the `VERSION` variable at the top of `build.sh`. It reaches C++ as `TRIOXIDE_VERSION` and is shown at the top of `README.md`.
+- All builds go through `python3 build.py` (use `python` on Windows). Do not add CMake or Meson.
+- Project version is the `VERSION` variable at the top of `build.py`. It reaches C++ as `TRIOXIDE_VERSION` and is shown at the top of `README.md`.
 - CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
 - `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
-- `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.sh`.
+- `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.py`.
 - Sub-builders discover `*.cpp` files automatically, so new source files need no registration.
 - Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags instead of editing rules.
-- If a shell builder (`build.sh`, any `sub-build.sh`, or shell plumbing) grows past 300 lines, move the shell plumbing (flag handling, helpers, anything sizeable) into a `buildstd/` subdirectory and keep the top-level script as a thin entry point. Self-contained flag subsystems belong in `buildstd/` from the start.
+- Keep the build scripts cross-platform: use the Python standard library, `pathlib`, and `subprocess`, not POSIX-only shell tools, so they run on Windows, macOS, and Linux. Network downloads and hashing use `urllib` and `hashlib`.
+- If a builder script (`build.py`, any `sub-build.py`, or shared plumbing) grows past 300 lines, move flag handling, helpers, and anything sizeable into a `buildstd/` module and keep the entry point thin. Self-contained flag subsystems belong in `buildstd/` from the start.
 - Keep generated files out of git. `build/` is ignored.
 
 ## Code conventions
@@ -32,8 +33,8 @@
 
 ## Tests and verification
 
-- Tests are `*.cpp` files in `libtrioxide/tests/` or `engines/<name>/tests/`. Each is built and run by `./build.sh test`.
-- Run `./build.sh --check` and `./build.sh test` before claiming a change works. Check with `./build.sh --sanitizers test` when touching bit arithmetic or memory handling.
+- Tests are `*.cpp` files in `libtrioxide/tests/` or `engines/<name>/tests/`. Each is built and run by `python3 build.py test`.
+- Run `python3 build.py --check` and `python3 build.py test` before claiming a change works. Check with `python3 build.py --sanitizers test` when touching bit arithmetic or memory handling.
 - Perft counts are the ground truth for move generation changes. Report the position and node counts you checked.
 - Use debug builds (the default) when debugging, and `--release --native` when measuring speed for Ratsbane.
 

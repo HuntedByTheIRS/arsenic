@@ -273,10 +273,10 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 
 ## Native NNUE datagen
 
-`build/datagen/datagen` is a C++ self-play generator linked directly against libtrioxide. It uses the embedded NNUE network by default, plays seeded games from the start position or an opening file, and writes quiet positions labeled with the white-relative search score and game result. `./build.sh datagen` builds it, and `./build.sh test` runs `tools/datagen/tests/datagen_test.cpp`.
+`build/datagen/datagen` is a C++ self-play generator linked directly against libtrioxide. It uses the embedded NNUE network by default, plays seeded games from the start position or an opening file, and writes quiet positions labeled with the white-relative search score and game result. `python3 build.py datagen` builds it, and `python3 build.py test` runs `tools/datagen/tests/datagen_test.cpp`.
 
 ```bash
-./build.sh --release --native datagen
+python3 build.py --release --native datagen
 build/datagen/datagen --out build/nnue/selfplay.txt --games 500 --depth 6 \
   --positions-per-game 64 --workers 8
 build/datagen/datagen --out build/nnue/selfplay.txt --append \
@@ -289,11 +289,11 @@ Each game derives its own seed from `--seed` and its game index, so results do n
 
 ## NNUE tooling
 
-`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It converts text data, shuffles BulletFormat data, and trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.sh` runs chunked self-play generation, conversion, shuffling, training, export, and inspection in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, public dataset downloads, inspection, and submission; its only dependency is NumPy.
+`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It converts text data, shuffles BulletFormat data, and trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.py` runs chunked self-play generation, conversion, shuffling, training, export, and inspection in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, public dataset downloads, inspection, and submission; its only dependency is NumPy.
 
 ```bash
 (cd tools/nnue/bullet && cargo build --release)
-./build.sh --release --native datagen
+python3 build.py --release --native datagen
 build/datagen/datagen --out build/nnue/selfplay.txt \
   --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
   --workers 16 --eval handcrafted --openings tools/openings_random.txt
@@ -379,15 +379,15 @@ is 0 when all positions pass and 1 otherwise.
 
 ## Benchmark
 
-`tools/bench.sh` builds the selected release binary when it is missing and
+`tools/bench.py` builds the selected release binary when it is missing and
 runs it against Stockfish at depth 2. Defaults are Arsenic, 10 games, and
 150 ms per move.
 
 ```bash
-tools/bench.sh
-tools/bench.sh --engine=ratsbane --games=4 --movetime=100
-tools/bench.sh --tc 5+0.05 --games 2
-tools/bench.sh --pgn /tmp/bench.pgn
+tools/bench.py
+tools/bench.py --engine=ratsbane --games=4 --movetime=100
+tools/bench.py --tc 5+0.05 --games 2
+tools/bench.py --pgn /tmp/bench.pgn
 ```
 
 `--tc SEC+INC` replaces the default movetime and depth with UCI clocks for
@@ -396,7 +396,7 @@ both engines. Extra arguments are passed through to `tools/match.py`, so
 
 ## Lichess bot
 
-`tools/lichess.sh` runs the Lichess bot setup documented in the top-level
+`tools/lichess.py` runs the Lichess bot setup documented in the top-level
 README. The generated config enables the verified opening book at
 `tools/arsenic_book.bin` through `OwnBook` and `BookFile`. Set `LICHESS_BOOK`
 to another path, or to an empty string to disable the book. The config also

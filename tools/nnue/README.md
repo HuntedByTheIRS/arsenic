@@ -30,7 +30,7 @@ Build the Bullet trainer. The crate pins Bullet revision `d8a6bee2654fa47c2ac826
 The native C++ generator `build/datagen/datagen` links against libtrioxide and writes the same `FEN | score | result` lines without UCI subprocesses:
 
 ```bash
-./build.sh --release --native datagen
+python3 build.py --release --native datagen
 build/datagen/datagen --out build/nnue/selfplay.txt \
   --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
   --workers 16 --eval handcrafted --openings tools/openings_random.txt
@@ -45,7 +45,7 @@ Build the generator with `--release --native`. The default debug build is about 
 The Python helper remains available. Build the engine first, then generate positions from self-play:
 
 ```bash
-./build.sh --release --native arsenic
+python3 build.py --release --native arsenic
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic \
   --out build/nnue/selfplay.txt \
@@ -172,10 +172,10 @@ Other settings, measured on the 99,547-position pool unless noted:
 Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. From an Arsenic checkout, download the monolithic compact binary with:
 
 ```bash
-./build.sh net
+python3 build.py net
 ```
 
-`./build.sh net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
+`python3 build.py net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
@@ -202,10 +202,10 @@ The dataset updates as contributors upload new batches, so rerun the helper befo
 
 ## Larger runs in the background
 
-`tools/nnue/train_big.sh` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
+`tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
 
 ```bash
-nohup tools/nnue/train_big.sh > build/nnue/big.log 2>&1 &
+nohup tools/nnue/train_big.py > build/nnue/big.log 2>&1 &
 tail -f build/nnue/big/logs/train.log
 ```
 

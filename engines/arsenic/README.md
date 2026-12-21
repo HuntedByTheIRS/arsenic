@@ -24,8 +24,8 @@ The `EvalFile` string option defaults to `<embedded>`, the official NNUE network
 From the repository root:
 
 ```bash
-./build.sh arsenic
+python3 build.py arsenic
 ./build/arsenic/arsenic
 ```
 
-Use `./build.sh --release --native arsenic` for strength and speed measurements. `./build.sh test` builds and runs the tests.
+Use `python3 build.py --release --native arsenic` for strength and speed measurements. `python3 build.py test` builds and runs the tests.

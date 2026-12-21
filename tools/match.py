@@ -1001,7 +1001,7 @@ def resolve_engine(arg: str) -> EngineSpec:
         if not (os.path.isfile(path) and os.access(path, os.X_OK)):
             raise SystemExit(
                 f"error: {lowered} binary not found at {path}; "
-                "run ./build.sh --release first"
+                "run python3 build.py --release first"
             )
         return EngineSpec(arg, lowered, path, False)
     path = os.path.abspath(os.path.expanduser(arg))
