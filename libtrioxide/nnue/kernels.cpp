@@ -888,26 +888,34 @@ __attribute__((target("avx2"))) void update_dual16_avx2_count(
   for (int row = 0; row < Count; ++row) {
     sign_vectors[row] = _mm256_set1_epi16(static_cast<short>(signs[row]));
   }
-  int index = 0;
-  for (; index + 16 <= hidden; index += 16) {
+  const auto update16 = [&](int offset) noexcept {
     __m256i white_values = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(src_white + index));
+        reinterpret_cast<const __m256i*>(src_white + offset));
     __m256i black_values = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(src_black + index));
+        reinterpret_cast<const __m256i*>(src_black + offset));
     for (int row = 0; row < Count; ++row) {
       const __m256i white_packed = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(white_rows[row] + index));
+          reinterpret_cast<const __m256i*>(white_rows[row] + offset));
       const __m256i black_packed = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(black_rows[row] + index));
+          reinterpret_cast<const __m256i*>(black_rows[row] + offset));
       white_values = _mm256_add_epi16(
           white_values, _mm256_sign_epi16(white_packed, sign_vectors[row]));
       black_values = _mm256_add_epi16(
           black_values, _mm256_sign_epi16(black_packed, sign_vectors[row]));
     }
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_white + index),
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_white + offset),
                         white_values);
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_black + index),
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_black + offset),
                         black_values);
+  };
+  int index = 0;
+  for (; index + 32 <= hidden; index += 32) {
+    update16(index);
+    update16(index + 16);
+  }
+  if (index + 16 <= hidden) {
+    update16(index);
+    index += 16;
   }
   for (; index < hidden; ++index) {
     std::int32_t white_value = src_white[index];
