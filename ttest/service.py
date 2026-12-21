@@ -74,6 +74,10 @@ class TTestService:
         self.builds = builds or BuildManager(config, self.db, self.repo)
         self.auto_targets = config.effective_auto_targets()
         self._selfplay_lock = threading.Lock()
+        try:
+            self._write_selfplay_publish(None)
+        except OSError as error:
+            self.note(f"selfplay publish init skipped: {error}")
         if config.start_background:
             self.builds.start()
 
