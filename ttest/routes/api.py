@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import hashlib
 import os
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ def service():
 
 def client_ip() -> str:
     svc = service()
-    if svc.config.trust_proxy:
+    if svc.config.trust_proxy and request.remote_addr in ("127.0.0.1", "::1"):
         header = request.headers.get("CF-Connecting-IP", "").strip()
         if header and len(header) <= 64:
             return header
@@ -38,9 +39,14 @@ def client_ip() -> str:
     return request.remote_addr or "unknown"
 
 
-def rate_limit(key: str, limit: int, window: float = 60.0) -> None:
+def rate_limit(
+    key: str, limit: int, window: float = 60.0, identity: str = ""
+) -> None:
     limiter = current_app.extensions["ttest_rate"]
-    if not limiter.allow(f"{key}:{client_ip()}", limit, window):
+    bucket = f"{key}:{client_ip()}"
+    if identity:
+        bucket += ":" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    if not limiter.allow(bucket, limit, window):
         abort(429, description="rate limit exceeded")
 
 

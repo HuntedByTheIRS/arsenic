@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import json
 from typing import Any
 
 from flask import (
@@ -11,6 +12,7 @@ from flask import (
 )
 
 from ..service import ServiceError
+from ..utils import now_ts
 from ..validation import ValidationError
 from .api import bearer_token, client_ip, rate_limit
 
@@ -29,8 +31,14 @@ def page():
 
 
 def _manifest_response(payload: dict[str, Any]) -> Any:
-    response = jsonify(payload)
-    response.headers["Cache-Control"] = "no-store"
+    import hashlib
+
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    etag = hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+    headers = {"Cache-Control": "no-cache", "ETag": f'"{etag}"'}
+    if request.if_none_match and etag in request.if_none_match:
+        return Response(status=304, headers=headers)
+    response = Response(body, mimetype="application/json", headers=headers)
     return response
 
 
@@ -42,8 +50,9 @@ def download_manifest():
 @bp.get("/selfplay/arsenic-selfplay.txt.gz")
 def download_dataset():
     svc = service()
+    state = svc.db.get_selfplay_state()
+    version = int(state["version"])
     paths = svc.selfplay_shard_paths()
-    version = int(svc.db.get_selfplay_state()["version"])
     combined = svc.selfplay_combined_path()
     if combined.is_file():
         response = send_file(
@@ -56,20 +65,19 @@ def download_dataset():
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Dataset-Version"] = str(version)
         return response
+    if len(paths) != int(state["shards"]):
+        abort(503, description="dataset shards are temporarily unavailable")
     def generate():
         if not paths:
             yield gzip.compress(b"", mtime=0)
             return
         for path in paths:
-            try:
-                with path.open("rb") as handle:
-                    while True:
-                        block = handle.read(1024 * 1024)
-                        if not block:
-                            break
-                        yield block
-            except OSError:
-                continue
+            with path.open("rb") as handle:
+                while True:
+                    block = handle.read(1024 * 1024)
+                    if not block:
+                        break
+                    yield block
     response = Response(stream_with_context(generate()), mimetype="application/gzip")
     response.headers["Content-Disposition"] = (
         'attachment; filename="arsenic-selfplay.txt.gz"'
@@ -96,8 +104,9 @@ def download_shard(batch_id: int):
 @bp.get("/selfplay/arsenic-selfplay.data.gz")
 def download_binary_dataset():
     svc = service()
+    state = svc.db.get_selfplay_state()
+    version = int(state["version"])
     paths = svc.selfplay_binary_shard_paths()
-    version = int(svc.db.get_selfplay_state()["version"])
     combined = svc.selfplay_binary_combined_path()
     if combined.is_file():
         response = send_file(
@@ -110,20 +119,19 @@ def download_binary_dataset():
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Dataset-Version"] = str(version)
         return response
+    if len(paths) != int(state["shards"]):
+        abort(503, description="dataset binary shards are temporarily unavailable")
     def generate():
         if not paths:
             yield gzip.compress(b"", mtime=0)
             return
         for path in paths:
-            try:
-                with path.open("rb") as handle:
-                    while True:
-                        block = handle.read(1024 * 1024)
-                        if not block:
-                            break
-                        yield block
-            except OSError:
-                continue
+            with path.open("rb") as handle:
+                while True:
+                    block = handle.read(1024 * 1024)
+                    if not block:
+                        break
+                    yield block
     response = Response(stream_with_context(generate()), mimetype="application/gzip")
     response.headers["Content-Disposition"] = (
         'attachment; filename="arsenic-selfplay.data.gz"'
@@ -155,7 +163,7 @@ def download_worker_script():
     return send_file(
         source,
         mimetype="text/x-python; charset=utf-8",
-        as_attachment=False,
+        as_attachment=True,
         download_name="selfplay_worker.py",
         max_age=0,
     )
@@ -199,14 +207,45 @@ def api_status() -> Any:
     )
 
 
+@selfplay_api_bp.get("/worker-status")
+def api_worker_status() -> Any:
+    svc = service()
+    token = bearer_token()
+    limit = svc.config.rate_limit_per_minute
+    rate_limit("selfplay_status_ip", limit, 60.0)
+    if token:
+        rate_limit("selfplay_status_key", limit, 60.0, identity=token)
+    try:
+        owner = svc.selfplay_contributor_for_key(token)
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    state = svc.db.get_selfplay_state()
+    return jsonify({
+        "username": str(owner["username"]),
+        "server_time": now_ts(),
+        "active_claims": svc.db.active_selfplay_claims(int(owner["id"])),
+        "max_active_claims": int(svc.config.selfplay_max_active_claims),
+        "recipe": svc.selfplay_recipe(),
+        "dataset": {
+            "version": int(state["version"]),
+            "positions": int(state["positions"]),
+            "shards": int(state["shards"]),
+        },
+    })
+
+
 @selfplay_api_bp.post("/claim")
 def api_claim() -> Any:
     svc = service()
+    token = bearer_token()
+    limit = svc.config.rate_limit_per_minute
+    rate_limit("selfplay_claim_ip", limit, 60.0)
+    if token:
+        rate_limit("selfplay_claim_key", limit, 60.0, identity=token)
     try:
-        owner = svc.selfplay_contributor_for_key(bearer_token())
+        owner = svc.selfplay_contributor_for_key(token)
     except ServiceError as error:
         return jsonify({"error": error.message}), error.status
-    rate_limit("selfplay_claim", svc.config.rate_limit_per_minute, 60.0)
     payload = request.get_json(silent=True)
     if payload is None:
         payload = {}
@@ -224,11 +263,15 @@ def api_claim() -> Any:
 @selfplay_api_bp.post("/submit")
 def api_submit() -> Any:
     svc = service()
+    token = bearer_token()
+    limit = svc.config.rate_limit_per_minute
+    rate_limit("selfplay_submit_ip", limit, 60.0)
+    if token:
+        rate_limit("selfplay_submit_key", limit, 60.0, identity=token)
     try:
-        owner = svc.selfplay_contributor_for_key(bearer_token())
+        owner = svc.selfplay_contributor_for_key(token)
     except ServiceError as error:
         return jsonify({"error": error.message}), error.status
-    rate_limit("selfplay_submit", svc.config.rate_limit_per_minute, 60.0)
     payload = request.get_json(silent=True)
     if payload is None:
         return jsonify({"error": "JSON object body is required"}), 400

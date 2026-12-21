@@ -44,11 +44,20 @@ class RateLimiter:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.hits: dict[str, list[float]] = {}
+        self.calls = 0
 
     def allow(self, key: str, limit: int, window_seconds: float = 60.0) -> bool:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self.lock:
+            self.calls += 1
+            if self.calls % 256 == 0 or len(self.hits) > 4096:
+                stale = [
+                    bucket for bucket, stamps in self.hits.items()
+                    if not stamps or stamps[-1] <= now - 3600.0
+                ]
+                for bucket in stale:
+                    del self.hits[bucket]
             entries = [stamp for stamp in self.hits.get(key, []) if stamp > cutoff]
             if len(entries) >= limit:
                 self.hits[key] = entries

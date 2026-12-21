@@ -90,6 +90,18 @@ class Database:
                 "selfplay_batches", "binary_bytes",
                 "ALTER TABLE selfplay_batches ADD COLUMN binary_bytes INTEGER NOT NULL DEFAULT 0",
             )
+            self._ensure_column(
+                "selfplay_batches", "recipe_json",
+                "ALTER TABLE selfplay_batches ADD COLUMN recipe_json TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "selfplay_batches", "openings_sha256",
+                "ALTER TABLE selfplay_batches ADD COLUMN openings_sha256 TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "selfplay_batches", "worker_version",
+                "ALTER TABLE selfplay_batches ADD COLUMN worker_version TEXT NOT NULL DEFAULT ''",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -1457,6 +1469,38 @@ class Database:
                 ).fetchone()
             return dict(row)
 
+    def expire_selfplay_claims(self, cutoff: float, now: float) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "UPDATE selfplay_batches SET status = 'expired', "
+                "error = 'claim expired', completed_at = ? "
+                "WHERE status = 'claimed' AND created_at < ?",
+                (now, cutoff),
+            )
+            return int(cursor.rowcount)
+
+    def active_selfplay_claims(self, user_id: int) -> int:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM selfplay_batches "
+                "WHERE user_id = ? AND status = 'claimed'",
+                (int(user_id),),
+            ).fetchone()
+            return int(row["n"]) if row is not None else 0
+
+    def requeue_selfplay_batch(self, batch_id: int) -> bool:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "UPDATE selfplay_batches SET status = 'claimed', error = '', "
+                "positions = 0, added = 0, duplicates = 0, bytes = 0, "
+                "shard_path = '', shard_sha256 = '', binary_path = '', "
+                "binary_sha256 = '', binary_bytes = 0, recipe_json = '', "
+                "openings_sha256 = '', worker_version = '', duration_ms = 0, "
+                "completed_at = NULL WHERE id = ? AND status IN ('failed', 'expired')",
+                (int(batch_id),),
+            )
+            return int(cursor.rowcount) > 0
+
     def claim_selfplay_batch(
         self,
         user_id: int,
@@ -1534,6 +1578,9 @@ class Database:
         binary_path: str = "",
         binary_sha256: str = "",
         binary_bytes: int = 0,
+        recipe_json: str = "",
+        openings_sha256: str = "",
+        worker_version: str = "",
     ) -> dict[str, Any]:
         with self.lock, self.conn:
             for offset in range(0, len(keys), 400):
@@ -1547,12 +1594,15 @@ class Database:
                 "positions = ?, added = ?, duplicates = ?, bytes = ?, "
                 "shard_path = ?, shard_sha256 = ?, "
                 "binary_path = ?, binary_sha256 = ?, binary_bytes = ?, "
+                "recipe_json = ?, openings_sha256 = ?, worker_version = ?, "
                 "duration_ms = ?, worker_name = ?, worker_threads = ?, "
                 "cpu_model = ?, error = '', completed_at = ? WHERE id = ?",
                 (
                     games, positions, added, duplicates, raw_bytes, shard_path,
                     shard_sha256, binary_path, binary_sha256,
-                    max(0, int(binary_bytes)), max(0, int(duration_ms)),
+                    max(0, int(binary_bytes)), recipe_json[:4096],
+                    openings_sha256[:64], worker_version[:64],
+                    max(0, int(duration_ms)),
                     worker_name[:64], max(0, int(worker_threads)),
                     cpu_model[:128], now, batch_id,
                 ),
@@ -1615,6 +1665,41 @@ class Database:
                 args,
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def selfplay_snapshot(self, contributor_limit: int = 50) -> dict[str, Any]:
+        """Read state, shard rows, and contributor data under one lock hold."""
+        with self.lock:
+            state_row = self.conn.execute(
+                "SELECT * FROM selfplay_state WHERE id = 1"
+            ).fetchone()
+            assert state_row is not None
+            shard_rows = self.conn.execute(
+                "SELECT id, username, added AS positions, bytes, shard_path, "
+                "shard_sha256, binary_path, binary_sha256, binary_bytes, "
+                "recipe_json, openings_sha256, worker_version, "
+                "created_at, completed_at "
+                "FROM selfplay_batches WHERE status = 'accepted' "
+                "AND shard_path != '' ORDER BY id ASC"
+            ).fetchall()
+            contributor_rows = self.conn.execute(
+                "SELECT username, COUNT(*) AS batches, COALESCE(SUM(games), 0) AS games, "
+                "COALESCE(SUM(positions), 0) AS positions, "
+                "COALESCE(SUM(added), 0) AS added, "
+                "COALESCE(SUM(duplicates), 0) AS duplicates, MAX(completed_at) AS last_at "
+                "FROM selfplay_batches WHERE status = 'accepted' "
+                "GROUP BY username ORDER BY added DESC, last_at DESC LIMIT ?",
+                (max(1, min(int(contributor_limit), 100)),),
+            ).fetchall()
+            total = self.conn.execute(
+                "SELECT COUNT(DISTINCT username) AS n FROM selfplay_batches "
+                "WHERE status = 'accepted'"
+            ).fetchone()
+            return {
+                "state": dict(state_row),
+                "shards": [dict(row) for row in shard_rows],
+                "contributors": [dict(row) for row in contributor_rows],
+                "contributor_count": int(total["n"]) if total is not None else 0,
+            }
 
     def selfplay_contributors(self, limit: int = 20) -> list[dict[str, Any]]:
         with self.lock:

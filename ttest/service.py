@@ -76,7 +76,7 @@ class TTestService:
         self._selfplay_lock = threading.Lock()
         try:
             self._backfill_selfplay_binary()
-            self._write_selfplay_publish(None)
+            self._write_selfplay_publish()
         except OSError as error:
             self.note(f"selfplay publish init skipped: {error}")
         if config.start_background:
@@ -2236,14 +2236,45 @@ class TTestService:
     def _selfplay_root(self) -> Path:
         return self.config.selfplay_publish_dir
 
+    def _ensure_selfplay_publish_space(self, extra_bytes: int) -> None:
+        root = self.config.selfplay_publish_dir
+        if root == Path("/mnt/storage") or Path("/mnt/storage") in root.parents:
+            if not os.path.ismount("/mnt/storage"):
+                raise OSError("/mnt/storage is not mounted; refusing to write self-play data")
+        probe = root
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        free = shutil.disk_usage(probe).free
+        required = max(0, int(extra_bytes)) + max(0, int(self.config.selfplay_min_free_bytes))
+        if free < required:
+            raise OSError(
+                f"insufficient free space under {probe}: {free} bytes free, "
+                f"{required} bytes required"
+            )
+
     def selfplay_manifest(self) -> dict[str, Any]:
-        state = self.db.get_selfplay_state()
-        shards = self.db.selfplay_shards()
-        contributors = self.db.selfplay_contributors(limit=50)
+        manifest_path = self._selfplay_root() / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                published = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                published = None
+            if isinstance(published, dict):
+                return published
+        return self._manifest_from_snapshot(self.db.selfplay_snapshot(), {})
+
+    def _manifest_from_snapshot(
+        self, snapshot: dict[str, Any], combined: dict[str, Any]
+    ) -> dict[str, Any]:
+        state = snapshot["state"]
+        shards = snapshot["shards"]
+        contributors = snapshot["contributors"]
         public_url = self.config.public_url.rstrip("/")
         publish_url = self.config.selfplay_public_url.rstrip("/")
-        shard_entries = [
-            {
+        shard_entries = []
+        for row in shards:
+            recipe_json = str(row.get("recipe_json") or "")
+            shard_entries.append({
                 "id": int(row["id"]),
                 "url": f"{publish_url}/{str(row['shard_path']).lstrip('/')}",
                 "positions": int(row["positions"]),
@@ -2255,11 +2286,15 @@ class TTestService:
                 ),
                 "binary_sha256": row.get("binary_sha256") or "",
                 "binary_bytes": int(row.get("binary_bytes") or 0),
+                "recipe_sha256": (
+                    hashlib.sha256(recipe_json.encode("utf-8")).hexdigest()
+                    if recipe_json else ""
+                ),
+                "openings_sha256": row.get("openings_sha256") or "",
+                "worker_version": row.get("worker_version") or "",
                 "contributor": row["username"],
                 "created_at": row["completed_at"] or row["created_at"],
-            }
-            for row in shards
-        ]
+            })
         binary_entries = [entry for entry in shard_entries if entry["binary_url"]]
         return {
             "format": "ARSELFPLAY",
@@ -2274,10 +2309,14 @@ class TTestService:
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
             "download_url": f"{publish_url}/arsenic-selfplay.txt.gz",
+            "combined_size": int(combined.get("combined_size") or 0),
+            "combined_sha256": str(combined.get("combined_sha256") or ""),
             "binary_format": selfplay.BULLET_FORMAT,
             "binary_record_bytes": selfplay.BULLET_RECORD_BYTES,
             "binary_download_url": f"{publish_url}/arsenic-selfplay.data.gz",
             "binary_bytes": sum(entry["binary_bytes"] for entry in binary_entries),
+            "binary_combined_size": int(combined.get("binary_combined_size") or 0),
+            "binary_combined_sha256": str(combined.get("binary_combined_sha256") or ""),
             "binary_shards_count": len(binary_entries),
             "binary_dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["binary_sha256"]) for entry in binary_entries).encode("ascii")
@@ -2285,11 +2324,11 @@ class TTestService:
             "manifest_url": f"{publish_url}/manifest.json",
             "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
             "openings_url": f"{public_url}/worker/openings_random.txt",
-            "publish_dir": str(self.config.selfplay_publish_dir),
             "dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["sha256"]) for entry in shard_entries).encode("ascii")
             ).hexdigest() if shard_entries else "",
             "recipe": self.selfplay_recipe(),
+            "contributors_total": int(snapshot.get("contributor_count") or 0),
             "contributors": [
                 {
                     "username": row["username"],
@@ -2306,12 +2345,13 @@ class TTestService:
         }
 
     def selfplay_state_view(self) -> dict[str, Any]:
-        state = self.db.get_selfplay_state()
+        snapshot = self.db.selfplay_snapshot(contributor_limit=20)
+        state = snapshot["state"]
         return {
             "state": state,
             "manifest": self.selfplay_manifest(),
             "batches": self.db.list_selfplay_batches(limit=100, status="accepted"),
-            "contributors": self.db.selfplay_contributors(limit=20),
+            "contributors": snapshot["contributors"],
             "worker_available": self.config.selfplay_worker_script.is_file(),
             "openings_available": self.config.selfplay_openings_path.is_file(),
             "recipe": self.selfplay_recipe(),
@@ -2335,6 +2375,7 @@ class TTestService:
         if games < 1:
             raise ValidationError("games must be a positive integer")
         max_games = max(1, int(self.config.selfplay_max_batch_games))
+        requested_games = games
         games = min(games, max_games)
         worker_name = " ".join(str(payload.get("worker_name") or "").split())[:64]
         cpu_model = " ".join(str(payload.get("cpu_model") or "").split())[:128]
@@ -2345,6 +2386,16 @@ class TTestService:
             worker_threads = 0
         now = now_ts()
         with self._selfplay_lock:
+            self.db.expire_selfplay_claims(
+                now - max(60, int(self.config.selfplay_claim_ttl)), now
+            )
+            active_claims = self.db.active_selfplay_claims(int(owner["id"]))
+            if active_claims >= max(1, int(self.config.selfplay_max_active_claims)):
+                raise ServiceError(
+                    429,
+                    "too many active self-play claims; submit unfinished batches "
+                    "or wait for them to expire",
+                )
             batch = self.db.claim_selfplay_batch(
                 int(owner["id"]), str(owner["username"]), games, now,
                 worker_name=worker_name, worker_threads=worker_threads,
@@ -2361,10 +2412,17 @@ class TTestService:
             "batch_id": int(batch["id"]),
             "seed": int(batch["seed"]),
             "games": int(batch["games"]),
+            "requested_games": requested_games,
+            "games_clamped": int(batch["games"]) < requested_games,
             "recipe": self.selfplay_recipe(),
+            "openings_sha256": (
+                sha256_file(self.config.selfplay_openings_path)
+                if self.config.selfplay_openings_path.is_file() else ""
+            ),
             "submit_url": f"{public_url}/api/selfplay/submit",
             "manifest_url": f"{public_url}/selfplay/manifest.json",
             "dataset_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
+            "binary_dataset_url": f"{public_url}/selfplay/arsenic-selfplay.data.gz",
             "openings_url": f"{public_url}/worker/openings_random.txt",
             "dataset": {
                 "version": int(state["version"]),
@@ -2373,6 +2431,16 @@ class TTestService:
             },
             "server_time": now,
         }
+
+    def requeue_selfplay_batch(self, batch_id: int, actor: str, ip: str = "") -> None:
+        batch = self.db.selfplay_batch_by_id(batch_id)
+        if batch is None:
+            raise ServiceError(404, "self-play batch not found")
+        with self._selfplay_lock:
+            if not self.db.requeue_selfplay_batch(batch_id):
+                raise ServiceError(409, "only failed or expired batches can be requeued")
+        self.audit(actor, "selfplay.requeue", f"batch #{batch_id}", ip)
+        return None
 
     def submit_selfplay_batch(
         self, payload: dict[str, Any], owner: dict[str, Any], ip: str = ""
@@ -2402,6 +2470,7 @@ class TTestService:
             duration_ms = 0
         worker_name = " ".join(str(payload.get("worker_name") or "").split())[:64]
         cpu_model = " ".join(str(payload.get("cpu_model") or "").split())[:128]
+        worker_version = " ".join(str(payload.get("worker_version") or "").split())[:64]
         try:
             worker_threads = max(0, int(payload.get("worker_threads", payload.get("threads", 0)) or 0))
         except (TypeError, ValueError):
@@ -2426,8 +2495,15 @@ class TTestService:
             now = now_ts()
             try:
                 raw_seed = payload.get("seed")
-                if raw_seed is not None and int(raw_seed) != int(batch["seed"]):
-                    raise ValidationError("seed does not match the claimed batch")
+                if raw_seed is not None:
+                    if isinstance(raw_seed, bool):
+                        raise ValidationError("seed does not match the claimed batch")
+                    try:
+                        seed = int(raw_seed)
+                    except (TypeError, ValueError) as error:
+                        raise ValidationError("seed does not match the claimed batch") from error
+                    if seed != int(batch["seed"]):
+                        raise ValidationError("seed does not match the claimed batch")
                 raw_games = payload.get("games", batch["games"])
                 if isinstance(raw_games, bool):
                     raise ValidationError("games must be a non-negative integer")
@@ -2437,8 +2513,15 @@ class TTestService:
                     raise ValidationError("games must be a non-negative integer") from error
                 if games < 0 or games > int(batch["games"]):
                     raise ValidationError("games exceeds the claimed batch size")
+                recipe = self.selfplay_recipe()
                 text = selfplay.read_gzip_text(blob, int(self.config.selfplay_text_limit))
-                parsed = selfplay.parse_submission_text(text)
+                max_positions = max(
+                    1024, int(batch["games"]) * max(1, int(self.config.selfplay_max_positions_per_game))
+                )
+                global_cap = int(self.config.selfplay_max_positions)
+                if global_cap > 0:
+                    max_positions = min(global_cap, max_positions)
+                parsed = selfplay.parse_submission_text(text, max_positions=max_positions)
                 if not parsed:
                     raise ValidationError("submission contains no positions")
                 keys = [item[0] for item in parsed]
@@ -2455,8 +2538,16 @@ class TTestService:
                 binary_path: Path | None = None
                 binary_bytes = 0
                 binary_sha = ""
+                recipe_json = json.dumps(recipe, sort_keys=True, separators=(",", ":"))
+                openings_path = self.config.selfplay_openings_path
+                openings_sha = sha256_file(openings_path) if openings_path.is_file() else ""
                 if new_items:
                     normalized_lines = [item[1] for item in new_items]
+                    estimated_bytes = (
+                        sum(len(line.encode("utf-8")) + 1 for line in normalized_lines)
+                        + len(normalized_lines) * selfplay.BULLET_RECORD_BYTES
+                    )
+                    self._ensure_selfplay_publish_space(estimated_bytes)
                     shard_relative = f"shards/shard-{batch_id:06d}.txt.gz"
                     shard_path = self.config.selfplay_publish_dir / shard_relative
                     raw_bytes = selfplay.write_shard_gzip(
@@ -2486,6 +2577,9 @@ class TTestService:
                         binary_path=binary_relative,
                         binary_sha256=binary_sha,
                         binary_bytes=binary_bytes,
+                        recipe_json=recipe_json,
+                        openings_sha256=openings_sha,
+                        worker_version=worker_version or str(batch.get("worker_version") or ""),
                         games=games,
                         duration_ms=duration_ms,
                         worker_name=worker_name or str(batch.get("worker_name") or ""),
@@ -2500,16 +2594,13 @@ class TTestService:
                         binary_path.unlink(missing_ok=True)
                     raise
                 try:
-                    self._write_selfplay_publish(
-                        shard_path if new_items else None,
-                        binary_path if new_items else None,
-                    )
-                except OSError as error:
+                    self._write_selfplay_publish()
+                except Exception as error:  # noqa: BLE001
                     self.note(f"selfplay publish warning: {error}")
-            except Exception as error:
+            except (ValidationError, selfplay.PositionFormatError) as error:
                 self.db.fail_selfplay_batch(batch_id, str(error), now)
-                if isinstance(error, (ValidationError, selfplay.PositionFormatError)):
-                    raise ValidationError(str(error)) from error
+                raise ValidationError(str(error)) from error
+            except Exception:
                 raise
         self.audit(
             str(owner["username"]), "selfplay.submit",
@@ -2562,62 +2653,73 @@ class TTestService:
         self,
         combined: Path,
         paths: list[Path],
-        new_path: Path | None,
-    ) -> None:
-        total = sum(path.stat().st_size for path in paths)
-        if not paths:
-            temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
-            temporary.write_bytes(gzip.compress(b"", mtime=0))
-            os.replace(temporary, combined)
-            return
-        if combined.is_file() and combined.stat().st_size == total:
-            return
-        if (
-            new_path is not None
-            and new_path.is_file()
-            and combined.is_file()
-            and combined.stat().st_size == total - new_path.stat().st_size
-        ):
-            with new_path.open("rb") as source, combined.open("ab") as target:
-                shutil.copyfileobj(source, target)
-            return
+    ) -> tuple[int, str]:
         temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
-        with temporary.open("wb") as target:
-            for path in paths:
-                with path.open("rb") as source:
-                    shutil.copyfileobj(source, target)
-        os.replace(temporary, combined)
+        hasher = hashlib.sha256()
+        try:
+            with temporary.open("wb") as target:
+                if not paths:
+                    blob = gzip.compress(b"", mtime=0)
+                    hasher.update(blob)
+                    target.write(blob)
+                else:
+                    for path in paths:
+                        with path.open("rb") as source:
+                            while True:
+                                block = source.read(1024 * 1024)
+                                if not block:
+                                    break
+                                hasher.update(block)
+                                target.write(block)
+            size = temporary.stat().st_size
+            os.replace(temporary, combined)
+            return size, hasher.hexdigest()
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
 
-    def _write_selfplay_publish(
-        self,
-        new_shard_path: Path | None,
-        new_binary_path: Path | None = None,
-    ) -> None:
+    def _write_selfplay_publish(self) -> None:
         root = self.config.selfplay_publish_dir
         root.mkdir(parents=True, exist_ok=True)
-        manifest = self.selfplay_manifest()
+        snapshot = self.db.selfplay_snapshot()
+        text_paths: list[Path] = []
+        binary_paths: list[Path] = []
+        missing: list[str] = []
+        for row in snapshot["shards"]:
+            text_path = root / row["shard_path"]
+            if text_path.is_file():
+                text_paths.append(text_path)
+            else:
+                missing.append(str(row["shard_path"]))
+            binary_relative = str(row.get("binary_path") or "")
+            binary_file = root / binary_relative if binary_relative else None
+            if binary_file is not None and binary_file.is_file():
+                binary_paths.append(binary_file)
+            else:
+                missing.append(binary_relative or f"binary shard {row['id']}")
+        if missing:
+            raise OSError(
+                "refusing to publish manifest while shard files are missing: "
+                + ", ".join(missing[:5])
+            )
+        text_size, text_sha = self._write_combined_gzip(
+            self.selfplay_combined_path(), text_paths
+        )
+        binary_size, binary_sha = self._write_combined_gzip(
+            self.selfplay_binary_combined_path(), binary_paths
+        )
+        combined = {
+            "combined_size": text_size,
+            "combined_sha256": text_sha,
+            "binary_combined_size": binary_size,
+            "binary_combined_sha256": binary_sha,
+        }
+        manifest = self._manifest_from_snapshot(snapshot, combined)
         manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
         manifest_tmp.write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         os.replace(manifest_tmp, root / "manifest.json")
-        paths: list[Path] = []
-        binary_paths: list[Path] = []
-        for row in self.db.selfplay_shards():
-            path = root / row["shard_path"]
-            if path.is_file():
-                paths.append(path)
-            binary_path = str(row.get("binary_path") or "")
-            if binary_path:
-                binary_file = root / binary_path
-                if binary_file.is_file():
-                    binary_paths.append(binary_file)
-        self._write_combined_gzip(
-            self.selfplay_combined_path(), paths, new_shard_path
-        )
-        self._write_combined_gzip(
-            self.selfplay_binary_combined_path(), binary_paths, new_binary_path
-        )
 
     def _backfill_selfplay_binary(self) -> None:
         """Generate compact binary shards for older text-only shard rows."""

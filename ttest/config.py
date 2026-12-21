@@ -91,6 +91,11 @@ class Config:
     selfplay_text_limit: int = 256 * 1024 * 1024
     selfplay_batch_games: int = 2000
     selfplay_max_batch_games: int = 10000
+    selfplay_claim_ttl: int = 6 * 60 * 60
+    selfplay_max_active_claims: int = 4
+    selfplay_max_positions: int = 500_000
+    selfplay_max_positions_per_game: int = 64
+    selfplay_min_free_bytes: int = 256 * 1024 * 1024
     rate_limit_per_minute: int = 180
     registration_limit_per_hour: int = 12
     login_limit_per_minute: int = 20
@@ -232,6 +237,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=int(env.get("TTEST_SELFPLAY_MAX_BATCH_GAMES", "10000")),
     )
     parser.add_argument(
+        "--selfplay-claim-ttl", type=int,
+        default=int(env.get("TTEST_SELFPLAY_CLAIM_TTL", str(6 * 60 * 60))),
+    )
+    parser.add_argument(
+        "--selfplay-max-active-claims", type=int,
+        default=int(env.get("TTEST_SELFPLAY_MAX_ACTIVE_CLAIMS", "4")),
+    )
+    parser.add_argument(
+        "--selfplay-max-positions", type=int,
+        default=int(env.get("TTEST_SELFPLAY_MAX_POSITIONS", "500000")),
+    )
+    parser.add_argument(
+        "--selfplay-max-positions-per-game", type=int,
+        default=int(env.get("TTEST_SELFPLAY_MAX_POSITIONS_PER_GAME", "64")),
+    )
+    parser.add_argument(
+        "--selfplay-min-free-bytes", type=int,
+        default=int(env.get("TTEST_SELFPLAY_MIN_FREE_BYTES", str(256 * 1024 * 1024))),
+    )
+    parser.add_argument(
         "--lease-seconds", type=int,
         default=int(env.get("TTEST_LEASE_SECONDS", "3600")),
     )
@@ -317,6 +342,11 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         selfplay_text_limit=args.selfplay_text_limit,
         selfplay_batch_games=args.selfplay_batch_games,
         selfplay_max_batch_games=args.selfplay_max_batch_games,
+        selfplay_claim_ttl=args.selfplay_claim_ttl,
+        selfplay_max_active_claims=args.selfplay_max_active_claims,
+        selfplay_max_positions=args.selfplay_max_positions,
+        selfplay_max_positions_per_game=args.selfplay_max_positions_per_game,
+        selfplay_min_free_bytes=args.selfplay_min_free_bytes,
         secure_cookies=(
             not args.no_secure_cookies
             and _bool_env(env.get("TTEST_SECURE_COOKIES"), secure_default)

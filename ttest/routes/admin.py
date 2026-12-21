@@ -212,6 +212,18 @@ def selfplay_page():
     return render_template("admin/selfplay.html", view=view)
 
 
+@bp.post("/selfplay/<int:batch_id>/requeue")
+@admin_required
+def selfplay_requeue(batch_id: int):
+    svc = service()
+    try:
+        svc.requeue_selfplay_batch(batch_id, f"admin:{g.user['username']}", client_ip())
+        flash(f"Batch #{batch_id} requeued.", "success")
+    except ServiceError as error:
+        flash(error.message, "error")
+    return redirect(url_for("admin.selfplay_page"))
+
+
 @bp.get("/nnue")
 @admin_required
 def nnue_page():
