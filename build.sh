@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 set -euo pipefail
 
-VERSION="0.4.1"
+VERSION="0.4.2"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
