@@ -64,6 +64,6 @@ Build on the 0.2 milestone with more search depth, a sharper evaluation, and too
 
 Arsenic targets measurable strength against top engines at long time controls. Every promotion needs match evidence and a passing regression gate.
 
-- 0.5.0 Network strength and data: scale native datagen and self-play to hundreds of millions of quiet positions, train TROXNNUE v5 king-bucket networks with staged WDL and eval scale 400, benchmark 1024-hidden networks against 512 and 768 in matches, and embed the strongest validated network through the offline submission workflow.
+- 0.5.0 Network strength and data: scale native datagen and self-play to hundreds of millions of quiet positions, train TROXNNUE v5 king-bucket networks with staged WDL and eval scale 400, extend the 0.4.5 512/768/1024 width benchmark with larger and deeper datasets before widening layers, and embed the strongest validated network through the offline submission workflow.
 - 0.5.1 Measured search promotion: use `benchstats` telemetry, SPSA, and SPRT or Ratsbane matches to screen the default-off correction, history, extension, fractional LMR, plan-conditioned, and low-risk reduction options; promote only measured winners to Arsenic.
 - 0.5.2 Testing and release gates: add Trioxide Test validation and lineage support for v5 submissions, then run pentanomial, STC and LTC, bisection, hardware-normalized, telemetry-comparison, and NNUE tournament gates before each release.
