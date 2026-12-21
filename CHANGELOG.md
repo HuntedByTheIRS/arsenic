@@ -37,6 +37,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 - Search passes optional evaluator push/pop hooks so Arsenic keeps one NNUE accumulator state per ply, and the incremental update kernels fuse both perspectives into one source-to-destination SIMD pass. On `bench 8`, node count stays 23756098 while median time drops from 4323 ms to 3460 ms, with the AVX2 packed output kernel using `madd_epi16` for 16 hidden values per iteration (`e518000`).
 - TROXNNUE v4 supports hidden sizes up to 1024 and selects the Lizard SCReLU AVX2 output kernel when output weights fit signed int8. The Bullet trainer keeps eval scale 271.5856 and a constant WDL blend of 0.0 by default, with `--wdl-end` available for a linear taper when scored game outcomes are present. Self-play filters checks and tactical moves by default and can write `FEN | score | result` lines, and the exporter warns when output weights leave the int8 range (`7c114e0`, `a59a9bf`, `21cbeeb`).
 - `bullet_data.py` accepts result tokens such as `1-0`, `0-1`, and `1/2-1/2` in three-column input and normalizes them for Bullet (`7c114e0`).
+- Optional structural correction history in shared search, exposed as `Correction History` on Ratsbane (0 disables, 64 applies full strength), with tuning tests and an SPSA config entry (`348bcbf`).
 
 ### Removed
 
