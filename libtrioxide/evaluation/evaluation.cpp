@@ -1206,11 +1206,21 @@ Score pawn_terms_for_color(const position::Position& position, Color color,
                            const BlendedTerms& blended) noexcept {
   Score total = 0;
   total += pawn_structure_score(position, color, blended);
-  total += pawn_island_score(position, color, blended);
-  total += backward_pawn_score(position, color, blended);
-  total += central_pawn_score(position, color, blended);
-  total += pawn_storm_score(position, color, blended);
-  total += connected_pawn_score(position, color, blended);
+  if (blended.pawn_island_penalty != 0) {
+    total += pawn_island_score(position, color, blended);
+  }
+  if (blended.backward_pawn_penalty != 0) {
+    total += backward_pawn_score(position, color, blended);
+  }
+  if (blended.central_pawn_bonus != 0) {
+    total += central_pawn_score(position, color, blended);
+  }
+  if (blended.pawn_storm_bonus != 0) {
+    total += pawn_storm_score(position, color, blended);
+  }
+  if (blended.connected_pawn_bonus != 0) {
+    total += connected_pawn_score(position, color, blended);
+  }
   return total;
 }
 
@@ -1262,19 +1272,28 @@ Score score_for_color(const position::Position& position, Color color,
     }
   }
 
-  if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2) {
+  if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2 &&
+      blended.bishop_pair_bonus != 0) {
     total += blended.bishop_pair_bonus;
   }
   total += pawn_terms;
   total += mobility_score(position, color, parameters, blended, context);
   total += king_safety_score(position, color, parameters, blended, context);
   total += rook_placement_score(position, color, blended);
-  total += knight_outpost_score(position, color, blended);
-  total += bishop_outpost_score(position, color, blended);
+  if (blended.knight_outpost_bonus != 0) {
+    total += knight_outpost_score(position, color, blended);
+  }
+  if (blended.bishop_outpost_bonus != 0) {
+    total += bishop_outpost_score(position, color, blended);
+  }
   total += pawn_threat_score(position, color, blended, context);
   total += hanging_piece_score(position, color, blended, context);
-  total += overloaded_defender_score(position, color, blended, context);
-  total += rook_behind_passed_pawn_score(position, color, blended);
+  if (blended.overloaded_defender_penalty != 0) {
+    total += overloaded_defender_score(position, color, blended, context);
+  }
+  if (blended.rook_behind_passed_pawn_bonus != 0) {
+    total += rook_behind_passed_pawn_score(position, color, blended);
+  }
   return total;
 }
 
