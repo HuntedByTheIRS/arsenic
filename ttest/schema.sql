@@ -165,3 +165,18 @@ CREATE TABLE IF NOT EXISTS nnue_candidates (
 );
 
 CREATE INDEX IF NOT EXISTS idx_nnue_candidates_status ON nnue_candidates(status, id);
+
+CREATE TABLE IF NOT EXISTS telemetry_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  label TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  target TEXT NOT NULL DEFAULT '',
+  depth INTEGER NOT NULL DEFAULT 0,
+  positions INTEGER NOT NULL DEFAULT 0,
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  positions_json TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_created ON telemetry_runs(created_at);

@@ -1065,6 +1065,38 @@ class Database:
                 (status, reviewer, review_note, now, candidate_id),
             )
 
+    def create_telemetry_run(
+        self, label: str, commit_sha: str, target: str, depth: int,
+        positions: int, summary_json: str, positions_json: str,
+        created_by: str, now: float,
+    ) -> int:
+        with self.lock, self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO telemetry_runs(label, commit_sha, target, depth, "
+                "positions, summary_json, positions_json, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    label[:128], commit_sha, target, depth, positions,
+                    summary_json, positions_json, created_by[:64], now,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            return int(cursor.lastrowid)
+
+    def telemetry_run_by_id(self, run_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT * FROM telemetry_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            return self._dict(row)
+
+    def list_telemetry_runs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM telemetry_runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def counts(self) -> dict[str, int]:
         with self.lock:
             tests = self.conn.execute("SELECT COUNT(*) AS n FROM tests").fetchone()["n"]

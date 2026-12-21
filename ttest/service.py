@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import nnue
+from . import nnue, telemetry
 from .auth import hash_password, token_hash
 from .builds import BuildManager
 from .config import Config, host_target
@@ -1414,6 +1414,113 @@ class TTestService:
             "candidates": candidates,
             "match_results": match_results,
         }
+
+    def serialize_telemetry_run(self, row: dict[str, Any]) -> dict[str, Any]:
+        entry = dict(row)
+        try:
+            summary = json.loads(entry.pop("summary_json", "{}") or "{}")
+        except ValueError:
+            summary = {}
+        try:
+            positions = json.loads(entry.pop("positions_json", "[]") or "[]")
+        except ValueError:
+            positions = []
+        entry["summary"] = summary
+        entry["rates"] = telemetry.telemetry_rates(summary)
+        entry["positions_detail"] = positions
+        return entry
+
+    def store_telemetry_run(
+        self, payload: dict[str, Any], actor_username: str = "admin", ip: str = ""
+    ) -> dict[str, Any]:
+        from .validation import validate_commit_sha
+
+        commit_raw = str(payload.get("commit_sha") or "").strip()
+        commit = ""
+        if commit_raw:
+            try:
+                commit = validate_commit_sha(commit_raw)
+            except ValidationError as error:
+                raise ServiceError(400, str(error)) from error
+        target_raw = str(payload.get("target") or "").strip()
+        target = ""
+        if target_raw:
+            try:
+                target = validate_target(target_raw)
+            except ValidationError as error:
+                raise ServiceError(400, str(error)) from error
+        text = payload.get("output")
+        if text is None:
+            text = payload.get("benchstats")
+        positions: list[dict[str, Any]] = []
+        depth = 0
+        if isinstance(text, str) and text.strip():
+            try:
+                parsed = telemetry.parse_benchstats(text)
+            except ValueError as error:
+                raise ServiceError(400, str(error)) from error
+            summary = parsed["summary"]
+            counters = telemetry.normalize_summary(summary["counters"])
+            positions = parsed["positions"]
+            depth = int(summary["depth"])
+            position_count = int(summary["positions"])
+        else:
+            try:
+                counters = telemetry.normalize_summary(
+                    payload.get("summary", payload.get("counters"))
+                )
+            except ValueError as error:
+                raise ServiceError(400, str(error)) from error
+            try:
+                depth = int(payload.get("depth", 0))
+            except (TypeError, ValueError) as error:
+                raise ServiceError(400, "depth must be an integer") from error
+            position_count = int(payload.get("positions", 0) or 0)
+        if not 0 <= depth <= 64:
+            raise ServiceError(400, "depth must be between 0 and 64")
+        label = " ".join(str(payload.get("label") or "").split())[:128]
+        now = now_ts()
+        run_id = self.db.create_telemetry_run(
+            label, commit, target, depth, position_count,
+            json.dumps(counters, sort_keys=True), json.dumps(positions),
+            actor_username, now,
+        )
+        self.audit(
+            actor_username, "telemetry.import",
+            f"run #{run_id} {label or commit[:12] or 'benchstats'} depth {depth}",
+            ip,
+        )
+        row = self.db.telemetry_run_by_id(run_id)
+        assert row is not None
+        return self.serialize_telemetry_run(row)
+
+    def list_telemetry_runs(self, limit: int = 100) -> list[dict[str, Any]]:
+        return [
+            self.serialize_telemetry_run(row)
+            for row in self.db.list_telemetry_runs(limit)
+        ]
+
+    def telemetry_comparison(
+        self, baseline_id: int, candidate_id: int
+    ) -> dict[str, Any]:
+        base_row = self.db.telemetry_run_by_id(baseline_id)
+        cand_row = self.db.telemetry_run_by_id(candidate_id)
+        if base_row is None or cand_row is None:
+            raise ServiceError(404, "telemetry run not found")
+        base = self.serialize_telemetry_run(base_row)
+        cand = self.serialize_telemetry_run(cand_row)
+        result = telemetry.compare_telemetry(base["summary"], cand["summary"])
+        result["baseline_run"] = {
+            "id": base["id"], "label": base["label"],
+            "commit_sha": base["commit_sha"], "target": base["target"],
+            "depth": base["depth"], "positions": base["positions"],
+        }
+        result["candidate_run"] = {
+            "id": cand["id"], "label": cand["label"],
+            "commit_sha": cand["commit_sha"], "target": cand["target"],
+            "depth": cand["depth"], "positions": cand["positions"],
+        }
+        return result
 
     def nnue_local_manifest_path(self) -> Path | None:
         state = self.db.get_nnue_state()

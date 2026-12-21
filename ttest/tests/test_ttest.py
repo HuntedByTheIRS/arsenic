@@ -858,6 +858,82 @@ class TTestCase(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
 
+    def test_search_telemetry_import_and_comparison(self) -> None:
+        from ttest.telemetry import parse_benchstats
+
+        baseline_text = (
+            "info string benchstats 1/2 depth 2 nodes 1000 quiescence_nodes 200 "
+            "tt_probes 500 tt_hits 100 tt_cutoffs 5 cutoffs 50 first_move_cutoffs 30 "
+            "null_move_attempts 20 null_move_successes 5 probcut_attempts 10 "
+            "probcut_successes 2 lmr_reductions 40 lmr_researches 4\n"
+            "info string benchstats 2/2 depth 2 nodes 2000 quiescence_nodes 400 "
+            "tt_probes 900 tt_hits 180 tt_cutoffs 8 cutoffs 70 first_move_cutoffs 45 "
+            "null_move_attempts 30 null_move_successes 9 probcut_attempts 12 "
+            "probcut_successes 3 lmr_reductions 50 lmr_researches 5\n"
+            "info string benchstats summary positions 2 depth 2 nodes 3000 "
+            "quiescence_nodes 600 tt_probes 1400 tt_hits 280 tt_cutoffs 13 "
+            "cutoffs 120 first_move_cutoffs 75 null_move_attempts 50 "
+            "null_move_successes 14 probcut_attempts 22 probcut_successes 5 "
+            "lmr_reductions 90 lmr_researches 9\n"
+        )
+        parsed = parse_benchstats(baseline_text)
+        self.assertEqual(parsed["depth"], 2)
+        self.assertEqual(parsed["positions_count"], 2)
+        self.assertEqual(parsed["summary"]["counters"]["nodes"], 3000)
+        with self.assertRaises(ValueError):
+            parse_benchstats("not benchstats")
+        headers = {"Authorization": "Bearer admin-token"}
+        response = self.client.post(
+            "/api/admin/telemetry",
+            json={"label": "base", "commit_sha": BASE_SHA, "output": baseline_text},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        base_run = response.get_json()["run"]
+        self.assertEqual(base_run["summary"]["nodes"], 3000)
+        self.assertAlmostEqual(base_run["rates"]["tt_hit_rate"], 0.2)
+        candidate_text = baseline_text.replace(
+            "cutoffs 120 first_move_cutoffs 75", "cutoffs 150 first_move_cutoffs 90"
+        ).replace("nodes 3000", "nodes 2700")
+        response = self.client.post(
+            "/api/admin/telemetry",
+            json={
+                "label": "candidate", "commit_sha": CANDIDATE_SHA,
+                "summary": {"nodes": 2700, "cutoffs": 150, "first_move_cutoffs": 90,
+                            "tt_probes": 1400, "tt_hits": 300},
+            },
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        cand_run = response.get_json()["run"]
+        response = self.client.get(
+            f"/api/admin/telemetry/compare?baseline={base_run['id']}&candidate={cand_run['id']}",
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        comparison = response.get_json()
+        self.assertEqual(comparison["counters"]["nodes"]["delta"], -300)
+        self.assertAlmostEqual(comparison["counters"]["nodes"]["pct"], -10.0)
+        self.assertEqual(comparison["counters"]["cutoffs"]["delta"], 30)
+        self.assertGreater(comparison["rates"]["tt_hit_rate"]["delta"], 0.0)
+        listed = self.client.get("/api/admin/telemetry", headers=headers).get_json()
+        self.assertEqual(len(listed["runs"]), 2)
+        self.assertEqual(
+            self.client.get(
+                "/api/admin/telemetry/compare?baseline=99&candidate=1", headers=headers
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post("/api/admin/telemetry", json={"summary": {}}, headers=headers).status_code,
+            400,
+        )
+        unauthorized = self.client.get(
+            "/api/admin/telemetry", headers={"Authorization": "Bearer wrong"}
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertIn("admin authentication", unauthorized.get_data(as_text=True))
+
     def test_password_change(self) -> None:
         self.make_user("changer", "oldpassword1")
         client = self.app.test_client()

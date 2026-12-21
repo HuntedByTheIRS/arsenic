@@ -343,6 +343,77 @@ def cmd_builds(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_telemetry_import(client: Client, args: argparse.Namespace) -> int:
+    if args.file:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            raise CliError(f"file not found: {path}")
+        output = path.read_text(encoding="utf-8", errors="replace")
+    else:
+        output = sys.stdin.read()
+    payload: dict[str, Any] = {
+        "label": args.label,
+        "commit_sha": args.commit or "",
+        "target": args.target or "",
+        "depth": args.depth,
+        "output": output,
+    }
+    result = client.request("POST", "/api/admin/telemetry", payload, admin=True)
+    run = result["run"]
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(
+            f"telemetry run #{run['id']} {run['label'] or run['commit_sha'][:12]} "
+            f"depth {run['depth']} positions {run['positions']} "
+            f"nodes {run['summary'].get('nodes', 0)}"
+        )
+    return 0
+
+
+def cmd_telemetry_runs(client: Client, args: argparse.Namespace) -> int:
+    result = client.request("GET", "/api/admin/telemetry", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    runs = result.get("runs", [])
+    if not runs:
+        print("No telemetry runs.")
+        return 0
+    for run in runs:
+        summary = run.get("summary", {})
+        print(
+            f"#{run['id']} {run['label'] or run['commit_sha'][:12]} "
+            f"depth {run['depth']} positions {run['positions']} "
+            f"nodes {summary.get('nodes', 0)} "
+            f"tt_hit_rate {run['rates'].get('tt_hit_rate')}"
+        )
+    return 0
+
+
+def cmd_telemetry_compare(client: Client, args: argparse.Namespace) -> int:
+    query = urllib.parse.urlencode(
+        {"baseline": str(args.baseline), "candidate": str(args.candidate)}
+    )
+    result = client.request("GET", f"/api/admin/telemetry/compare?{query}", admin=True)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    print(
+        f"baseline #{args.baseline} vs candidate #{args.candidate}"
+    )
+    for key, item in result.get("counters", {}).items():
+        delta = item.get("delta")
+        pct = item.get("pct")
+        delta_text = "-" if delta is None else f"{delta:+d}"
+        pct_text = "-" if pct is None else f"{pct:+.1f}%"
+        print(
+            f"{key}: {item.get('baseline')} -> {item.get('candidate')} "
+            f"({delta_text}, {pct_text})"
+        )
+    return 0
+
+
 def cmd_workers(client: Client, args: argparse.Namespace) -> int:
     result = client.request("GET", "/api/workers")
     if args.json:
@@ -431,6 +502,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("workers", parents=[common], help="list workers")
     p.set_defaults(func=cmd_workers)
+
+    p = sub.add_parser("telemetry-import", parents=[common], help="import benchstats output")
+    p.add_argument("--file", default="", help="benchstats output file (default stdin)")
+    p.add_argument("--label", default="")
+    p.add_argument("--commit", default="")
+    p.add_argument("--target", default="")
+    p.add_argument("--depth", type=int, default=0)
+    p.set_defaults(func=cmd_telemetry_import)
+
+    p = sub.add_parser("telemetry-runs", parents=[common], help="list telemetry runs")
+    p.set_defaults(func=cmd_telemetry_runs)
+
+    p = sub.add_parser(
+        "telemetry-compare", parents=[common], help="compare two telemetry runs"
+    )
+    p.add_argument("baseline", type=int)
+    p.add_argument("candidate", type=int)
+    p.set_defaults(func=cmd_telemetry_compare)
 
     return parser
 

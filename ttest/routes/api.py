@@ -191,6 +191,40 @@ def admin_upload_build(commit: str, target: str) -> Any:
     return jsonify(result)
 
 
+@api_bp.post("/telemetry")
+def admin_import_telemetry() -> Any:
+    svc = service()
+    try:
+        payload = json_body()
+        run = svc.store_telemetry_run(payload, "admin-api", client_ip())
+    except ValidationError as error:
+        return jsonify({"error": str(error)}), 400
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify({"run": run}), 201
+
+
+@api_bp.get("/telemetry")
+def admin_list_telemetry() -> Any:
+    svc = service()
+    return jsonify({"runs": svc.list_telemetry_runs(100)})
+
+
+@api_bp.get("/telemetry/compare")
+def admin_compare_telemetry() -> Any:
+    svc = service()
+    try:
+        baseline_id = int(request.args.get("baseline", "0"))
+        candidate_id = int(request.args.get("candidate", "0"))
+    except ValueError:
+        return jsonify({"error": "baseline and candidate run ids must be integers"}), 400
+    try:
+        comparison = svc.telemetry_comparison(baseline_id, candidate_id)
+    except ServiceError as error:
+        return jsonify({"error": error.message}), error.status
+    return jsonify(comparison)
+
+
 # ----------------------------------------------------------------------
 # Worker API
 # ----------------------------------------------------------------------
