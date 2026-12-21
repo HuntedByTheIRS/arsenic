@@ -25,7 +25,10 @@ from ttest.builds import BuildManager  # noqa: E402
 from ttest.config import Config, host_target  # noqa: E402
 from ttest.repo import GitError  # noqa: E402
 from ttest.service import TTestService  # noqa: E402
-from ttest.stats import sprt_state  # noqa: E402
+from ttest.stats import (  # noqa: E402
+    elo_chart, elo_progression, normalize_pair_counts, pentanomial_state,
+    sprt_state,
+)
 from ttest.validation import (  # noqa: E402
     ValidationError, normalize_control, parse_option_lines, validate_target,
 )
@@ -775,11 +778,85 @@ class TTestCase(unittest.TestCase):
             for _ in range(90):
                 reference.add_score(0.0)
             self.assertAlmostEqual(state["llr"], reference.llr, places=9)
-        from ttest.worker import Worker, parse_summary
+            counts = module.pair_score_counts([
+                {"game": 1, "winner": "A"}, {"game": 2, "winner": "A"},
+                {"game": 3, "winner": "A"}, {"game": 4, "winner": "B"},
+            ])
+            self.assertEqual(counts, [0, 0, 0, 1, 1])
+        from ttest.worker import Worker, parse_pair_results, parse_summary
 
         self.assertEqual(parse_summary("Games: 4\nfoo wins: 1, draws: 2, bar wins: 1\n"), (1, 2, 1))
         with self.assertRaises(Exception):
             parse_summary("nothing useful")
+        self.assertEqual(
+            parse_pair_results(
+                "Pair results: 0-2: 1, 0.5-1.5: 2, 1-1: 0, 1.5-0.5: 0, 2-0: 3\n"
+            ),
+            [1, 2, 0, 0, 3],
+        )
+        self.assertIsNone(parse_pair_results("no pairs"))
+
+    def test_pentanomial_stats_and_elo_progression(self) -> None:
+        self.assertEqual(normalize_pair_counts([1, 2, 0, 0, 1]), [1, 2, 0, 0, 1])
+        self.assertEqual(
+            normalize_pair_counts({"0": 1, "0.5": 2, "1": 0, "1.5": 0, "2": 1}),
+            [1, 2, 0, 0, 1],
+        )
+        with self.assertRaises(ValueError):
+            normalize_pair_counts([1, 2, 3])
+        with self.assertRaises(ValueError):
+            normalize_pair_counts([1, -1, 0, 0, 0])
+        state = pentanomial_state([2, 1, 4, 1, 2])
+        self.assertEqual(state["pairs"], 10)
+        self.assertEqual(state["games"], 20)
+        self.assertAlmostEqual(state["score"], 0.5)
+        self.assertAlmostEqual(state["elo"], 0.0)
+        self.assertGreater(state["variance"], 0.0)
+        self.assertGreater(state["elo_error"], 0.0)
+        self.assertLess(state["elo_ci_low"], 0.0)
+        self.assertGreater(state["elo_ci_high"], 0.0)
+        uneven = pentanomial_state([0, 0, 1, 1, 8])
+        self.assertGreater(uneven["score"], 0.5)
+        self.assertLess(uneven["variance"], pentanomial_state([5, 0, 0, 0, 5])["variance"])
+        empty = pentanomial_state([0, 0, 0, 0, 0])
+        self.assertEqual(empty["pairs"], 0)
+        self.assertIsNone(empty["elo"])
+        # End-to-end pair results on a chunk.
+        worker, headers, admin = self.make_worker_ready("penta")
+        self.create_test_via_api()
+        target = host_target()
+        self.upload_build(CANDIDATE_SHA, target)
+        self.upload_build(BASE_SHA, target)
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        chunk_id = claim["chunk"]["id"]
+        response = self.client.post(
+            f"/api/worker/chunk/{chunk_id}/result",
+            headers=headers,
+            json={
+                "games": 2, "wins": 1, "draws": 1, "losses": 0,
+                "pair_results": [0, 0, 1, 0, 0],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        detail = self.client.get("/api/tests/1").get_json()["test"]
+        self.assertEqual(detail["pentanomial"]["pair_counts"], [0, 0, 1, 0, 0])
+        self.assertAlmostEqual(detail["pentanomial"]["score"], 0.5)
+        self.assertEqual(detail["chunks"][0]["pair_counts"], [0, 0, 1, 0, 0])
+        self.assertTrue(detail["elo_history"])
+        self.assertTrue(detail["elo_chart"]["has_data"])
+        progression = elo_progression(detail["chunks"])
+        self.assertEqual(progression[0]["method"], "pentanomial")
+        self.assertTrue(elo_chart(progression)["has_data"])
+        # Mismatched pair totals are rejected.
+        claim = self.client.post("/api/worker/claim", headers=headers).get_json()
+        if claim.get("chunk"):
+            response = self.client.post(
+                f"/api/worker/chunk/{claim['chunk']['id']}/result",
+                headers=headers,
+                json={"games": 2, "wins": 1, "draws": 1, "losses": 0,
+                      "pair_results": [1, 1, 0, 0, 0]},
+            )
+            self.assertEqual(response.status_code, 400)
 
     def test_password_change(self) -> None:
         self.make_user("changer", "oldpassword1")

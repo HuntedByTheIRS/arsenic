@@ -24,7 +24,15 @@ from .config import Config, host_target
 from .db import TERMINAL_STATUSES, Database
 from .github import GitHubClient, GitHubError
 from .repo import GitError, GitRepo
-from .stats import llr_chart, llr_history, sprt_state
+from .stats import (
+    elo_chart,
+    elo_progression,
+    llr_chart,
+    llr_history,
+    normalize_pair_counts,
+    pentanomial_state,
+    sprt_state,
+)
 from .utils import now_ts, safe_http_url, sha256_hex
 from .validation import (
     ValidationError,
@@ -300,6 +308,21 @@ class TTestService:
             return {"ok": False, "http": 400, "error": "game counts cannot be negative"}
         if games != wins + draws + losses:
             return {"ok": False, "http": 400, "error": "game counts do not add up"}
+        pair_counts: list[int] | None = None
+        raw_pairs = payload.get("pair_results", payload.get("pair_counts"))
+        if raw_pairs is not None:
+            if not isinstance(raw_pairs, (list, tuple, dict)):
+                return {"ok": False, "http": 400, "error": "pair_results must have five counts"}
+            try:
+                pair_counts = normalize_pair_counts(raw_pairs)
+            except ValueError as error:
+                return {"ok": False, "http": 400, "error": str(error)}
+            pairs = sum(pair_counts)
+            if pairs * 2 != games:
+                return {
+                    "ok": False, "http": 400,
+                    "error": "pair_results must describe games in pairs of two",
+                }
         pgn_rel = ""
         pgn_text = payload.get("pgn")
         if pgn_text:
@@ -322,7 +345,8 @@ class TTestService:
                 temporary.write_bytes(data)
                 os.replace(temporary, destination)
         result = self.db.submit_chunk_result(
-            chunk_id, int(worker["id"]), wins, draws, losses, pgn_rel, now
+            chunk_id, int(worker["id"]), wins, draws, losses, pgn_rel, now,
+            pair_counts=pair_counts,
         )
         if result.get("ok") and result.get("finished") and result.get("accepted"):
             self.notify_test_finished(result.get("test"))
@@ -510,10 +534,21 @@ class TTestService:
         entry = dict(test)
         config = json.loads(entry.pop("config_json"))
         entry["config"] = config
+        raw_pairs = entry.pop("pentanomial_json", "") or ""
+        pair_counts = None
+        if raw_pairs:
+            try:
+                pair_counts = normalize_pair_counts(json.loads(raw_pairs))
+            except (ValueError, TypeError):
+                pair_counts = None
         state = sprt_state(
-            config["sprt"], int(entry["wins"]), int(entry["draws"]), int(entry["losses"])
+            config["sprt"], int(entry["wins"]), int(entry["draws"]), int(entry["losses"]),
+            pair_counts=pair_counts,
         )
         entry["sprt_state"] = state
+        entry["pentanomial"] = (
+            pentanomial_state(pair_counts) if pair_counts is not None else None
+        )
         entry["state"] = state["decision"]
         entry["url"] = self.public_test_url(test_id)
         max_games = int(config.get("max_games", 0)) or 1
@@ -543,6 +578,20 @@ class TTestService:
             series = llr_history(chunk_list, config["sprt"])
             entry["llr_history"] = series
             entry["llr_chart"] = llr_chart(series, state)
+            for chunk in chunk_list:
+                raw_chunk_pairs = chunk.get("pair_counts_json") or ""
+                if raw_chunk_pairs:
+                    try:
+                        chunk["pair_counts"] = normalize_pair_counts(
+                            json.loads(raw_chunk_pairs)
+                        )
+                    except (ValueError, TypeError):
+                        chunk["pair_counts"] = None
+                else:
+                    chunk["pair_counts"] = None
+            elo_series = elo_progression(chunk_list, config["sprt"])
+            entry["elo_history"] = elo_series
+            entry["elo_chart"] = elo_chart(elo_series)
         return entry
 
     def list_tests_view(

@@ -30,19 +30,31 @@ class Database:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(schema)
-            columns = {
-                row["name"]
-                for row in self.conn.execute("PRAGMA table_info(nnue_candidates)")
-            }
-            if columns and "public_path" not in columns:
-                self.conn.execute(
-                    "ALTER TABLE nnue_candidates ADD COLUMN public_path TEXT NOT NULL DEFAULT ''"
-                )
+            self._ensure_column(
+                "nnue_candidates", "public_path",
+                "ALTER TABLE nnue_candidates ADD COLUMN public_path TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "tests", "pentanomial_json",
+                "ALTER TABLE tests ADD COLUMN pentanomial_json TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "chunks", "pair_counts_json",
+                "ALTER TABLE chunks ADD COLUMN pair_counts_json TEXT NOT NULL DEFAULT ''",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
             )
             self.conn.commit()
+
+    def _ensure_column(self, table: str, column: str, ddl: str) -> None:
+        columns = {
+            row["name"]
+            for row in self.conn.execute(f"PRAGMA table_info({table})")
+        }
+        if columns and column not in columns:
+            self.conn.execute(ddl)
 
     def close(self) -> None:
         with self.lock:
@@ -738,9 +750,36 @@ class Database:
             )
             return {"ok": True, "accepted": True, "status": status, "attempts": attempts}
 
+    def _aggregate_pair_counts(self, test_id: int) -> str:
+        rows = self.conn.execute(
+            "SELECT games, pair_counts_json FROM chunks "
+            "WHERE test_id = ? AND status = 'done' AND games > 0",
+            (test_id,),
+        ).fetchall()
+        if not rows:
+            return ""
+        totals = [0, 0, 0, 0, 0]
+        games = 0
+        for row in rows:
+            raw = row["pair_counts_json"] or ""
+            if not raw:
+                return ""
+            try:
+                counts = json.loads(raw)
+            except ValueError:
+                return ""
+            if not isinstance(counts, list) or len(counts) != 5:
+                return ""
+            for index in range(5):
+                totals[index] += int(counts[index])
+            games += int(row["games"] or 0)
+        if sum(totals) * 2 != games:
+            return ""
+        return json.dumps(totals)
+
     def submit_chunk_result(
         self, chunk_id: int, worker_id: int, wins: int, draws: int, losses: int,
-        pgn_rel: str, now: float,
+        pgn_rel: str, now: float, pair_counts: list[int] | None = None,
     ) -> dict[str, Any]:
         games = wins + draws + losses
         with self.lock, self.conn:
@@ -777,8 +816,13 @@ class Database:
                 }
             self.conn.execute(
                 "UPDATE chunks SET status = 'done', finished_at = ?, candidate_wins = ?, "
-                "draws = ?, baseline_wins = ?, pgn_path = ?, error = '' WHERE id = ?",
-                (now, wins, draws, losses, pgn_rel, chunk_id),
+                "draws = ?, baseline_wins = ?, pgn_path = ?, error = '', "
+                "pair_counts_json = ? WHERE id = ?",
+                (
+                    now, wins, draws, losses, pgn_rel,
+                    json.dumps(pair_counts) if pair_counts is not None else "",
+                    chunk_id,
+                ),
             )
             self.conn.execute(
                 "UPDATE workers SET chunks_done = chunks_done + 1, "
@@ -809,7 +853,8 @@ class Database:
             self.conn.execute(
                 "UPDATE tests SET games = ?, wins = ?, draws = ?, losses = ?, llr = ?, "
                 "status = ?, finish_reason = ?, finished_at = ?, last_activity = ?, "
-                "started_at = COALESCE(started_at, ?) WHERE id = ?",
+                "started_at = COALESCE(started_at, ?), pentanomial_json = ? "
+                "WHERE id = ?",
                 (
                     total_games,
                     total_wins,
@@ -821,6 +866,7 @@ class Database:
                     finished_at,
                     now,
                     now,
+                    self._aggregate_pair_counts(test["id"]),
                     test["id"],
                 ),
             )

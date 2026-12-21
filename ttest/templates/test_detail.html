@@ -41,6 +41,13 @@
       W {{ test.wins }} · D {{ test.draws }} · L {{ test.losses }}
       {% if test.sprt_state.elo is not none %} · {{ '%+.1f'|format(test.sprt_state.elo) }} Elo{% endif %}
     </div>
+    {% if test.pentanomial and test.pentanomial.pairs %}
+    <div class="stat-note">
+      Pentanomial: {{ '%+.1f'|format(test.pentanomial.elo) if test.pentanomial.elo is not none else 'n/a' }} Elo
+      ± {{ '%.1f'|format(test.pentanomial.elo_error) if test.pentanomial.elo_error is not none else 'n/a' }}
+      over {{ test.pentanomial.pairs }} pairs
+    </div>
+    {% endif %}
   </div>
   <div class="stat-card">
     <div class="stat-label">LLR</div>
@@ -75,6 +82,30 @@
   </div>
   {% else %}
   <p class="empty-note">No completed chunks yet. The chart draws once the first result arrives.</p>
+  {% endif %}
+</section>
+
+<section class="panel chart-panel">
+  <div class="panel-head">
+    <h2>Elo progression</h2>
+    <span class="muted small">
+      {% if test.elo_chart.has_data %}
+      {{ '%.1f'|format(test.elo_chart.min_elo) }} to {{ '%.1f'|format(test.elo_chart.max_elo) }} Elo
+      {% endif %}
+    </span>
+  </div>
+  {% if test.elo_chart.has_data %}
+  <div class="chart-wrap">
+    <svg viewBox="0 0 {{ test.elo_chart.width }} {{ test.elo_chart.height }}" class="llr-chart" role="img" aria-label="Elo progression chart">
+      <line x1="18" x2="{{ test.elo_chart.width - 18 }}" y1="{{ test.elo_chart.zero_y }}" y2="{{ test.elo_chart.zero_y }}" class="chart-zero"/>
+      <polyline points="{{ test.elo_chart.points }}" class="chart-line"/>
+    </svg>
+    <div class="chart-labels">
+      <span>0 Elo</span>
+    </div>
+  </div>
+  {% else %}
+  <p class="empty-note">No completed chunks yet. Elo progression draws once the first result arrives.</p>
   {% endif %}
 </section>
 

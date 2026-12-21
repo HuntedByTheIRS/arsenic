@@ -216,6 +216,31 @@ def parse_summary(output: str) -> tuple[int, int, int]:
     return wins, draws, losses
 
 
+def parse_pair_results(output: str) -> list[int] | None:
+    labels = ("0-2", "0.5-1.5", "1-1", "1.5-0.5", "2-0")
+    for line in output.splitlines():
+        text = line.strip()
+        if not text.startswith("Pair results:"):
+            continue
+        values: dict[str, int] = {}
+        for part in text.split(":", 1)[1].split(","):
+            if ":" not in part:
+                continue
+            label, raw = part.split(":", 1)
+            label = label.strip()
+            try:
+                values[label] = int(raw.strip())
+            except ValueError:
+                return None
+        if any(label not in values for label in labels):
+            return None
+        counts = [values[label] for label in labels]
+        if any(value < 0 for value in counts):
+            return None
+        return counts
+    return None
+
+
 def find_match_script(explicit: str | None) -> Path:
     candidates: list[Path] = []
     if explicit:
@@ -455,6 +480,9 @@ class Worker:
                 "draws": draws,
                 "losses": losses,
             }
+            pair_results = parse_pair_results(stdout)
+            if pair_results is not None and sum(pair_results) * 2 == wins + draws + losses:
+                payload["pair_results"] = pair_results
             if pgn_path.is_file():
                 if pgn_path.stat().st_size <= 4_000_000:
                     payload["pgn"] = pgn_path.read_text(

@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS tests (
   last_activity REAL NOT NULL,
   promotion_attempted INTEGER NOT NULL DEFAULT 0,
   promoted_at REAL,
-  promotion_note TEXT NOT NULL DEFAULT ''
+  promotion_note TEXT NOT NULL DEFAULT '',
+  pentanomial_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS chunks (
   pgn_path TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   attempts INTEGER NOT NULL DEFAULT 0,
+  pair_counts_json TEXT NOT NULL DEFAULT '',
   UNIQUE(test_id, idx)
 );
 
