@@ -63,7 +63,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 ### Changed
 
 - Kept the NNUE hidden-size cap at 1024 after training 512, 768, and 1024 hidden networks on 1,039,874 depth-4 self-play positions. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, with every confidence interval crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M (`87d0f51`).
-- NNUE training study on HCE self-play pools from 18,820 to 1,145,248 positions: data volume was the largest lever (cp MAE against deep HCE labels fell from 211.4 to 98.3, and depth-6 matches against HCE improved from -219.9 Elo at 99,547 positions to +98.1 Elo over 400 games at 1,145,248), depth 6 labels were the best cost and quality tradeoff, WDL 0.0 with eval scale 400 beat WDL blends and 271.5856 or 600, v4 128 to 768 hidden units stayed within about 1% cp MAE while v5 king buckets trailed, and 10M to 20M training positions was the sweet spot on 400k to 1.2M pools (`f516684`).
+- NNUE training study on HCE self-play pools from 18,820 to 1,145,248 positions: data volume was the largest lever (cp MAE against deep HCE labels fell from 211.4 to 98.3, and depth-6 matches against HCE improved from -219.9 Elo at 99,547 positions to +98.1 Elo over 400 games at 1,145,248), depth 6 labels were the best cost and quality tradeoff, WDL 0.0 with eval scale 400 beat WDL blends and 271.5856 or 600, v4 128 to 768 hidden units stayed within about 1% cp MAE while v5 king buckets trailed, and 10M to 20M training positions was the sweet spot on 400k to 1.2M pools, and contributor and Trioxide Test NNUE guides now use the same recipe (`f516684`, `60e42f2`).
 
 ### Removed
 
