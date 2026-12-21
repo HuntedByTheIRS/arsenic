@@ -59,23 +59,28 @@ def convert(input_path: Path, output_path: Path, wdl_scale: float,
                 fen, score_text, result_text = fields
                 try:
                     score = int(score_text)
-                    float(result_text)
                 except ValueError as error:
                     raise SystemExit(
                         f"{input_path}:{line_number}: {error}"
                     ) from error
-                result_token = result_text
-                if result_token not in ("1.0", "0.5", "0.0", "1", "1/2", "0"):
+                key = result_text.strip().lower()
+                if key in RESULT_TOKENS:
+                    result = RESULT_TOKENS[key]
+                else:
                     try:
-                        result = float(result_token)
+                        result = float(key)
                     except ValueError as error:
                         raise SystemExit(
                             f"{input_path}:{line_number}: invalid result"
                         ) from error
-                    result_token = (
-                        "1.0" if result >= 0.75 else
-                        "0.0" if result <= 0.25 else "0.5"
-                    )
+                    if not 0.0 <= result <= 1.0:
+                        raise SystemExit(
+                            f"{input_path}:{line_number}: result out of range"
+                        )
+                result_token = (
+                    "1.0" if result >= 0.75 else
+                    "0.0" if result <= 0.25 else "0.5"
+                )
             elif len(fields) == 2:
                 fen, target_text = fields
                 try:

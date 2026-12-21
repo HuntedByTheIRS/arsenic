@@ -423,6 +423,14 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes) {
     value = static_cast<std::int16_t>(read_u16(bytes.subspan(offset)));
     offset += 2;
   }
+  bool fits_int8 = true;
+  for (const std::int16_t value : network.output_weights) {
+    if (value < -127 || value > 127) {
+      fits_int8 = false;
+      break;
+    }
+  }
+  network.output_weights_fit_int8 = fits_int8;
   if (dual) {
     network.output_biases.resize(buckets);
     for (std::int32_t& bias : network.output_biases) {

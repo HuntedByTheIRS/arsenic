@@ -95,6 +95,18 @@ def split_line(line: str) -> tuple[str, str]:
     return " ".join(fields[:-1]), fields[-1]
 
 
+def split_line_with_score(line: str) -> tuple[str, int | None, str]:
+    fields = [part.strip() for part in line.split("|")]
+    if len(fields) == 3:
+        try:
+            score = int(fields[1])
+        except ValueError as error:
+            raise ValueError(f"invalid score {fields[1]!r}") from error
+        return fields[0], score, fields[2]
+    fen, result = split_line(line)
+    return fen, None, result
+
+
 def fnv1a32(data: bytes) -> int:
     digest = 2166136261
     for byte in data:
@@ -232,15 +244,15 @@ def manifest_path_for(net_path: Path) -> Path:
     return net_path.parent / f"{net_path.name}.json"
 
 
-def is_in_check(fen: str) -> bool:
-    """Return whether the side to move is in check in a FEN."""
-    fields = fen.split()
-    if len(fields) < 2 or fields[1] not in ("w", "b"):
-        return False
+def parse_board(fen: str) -> dict[tuple[int, int], str]:
+    """Parse the piece placement of a FEN into (file, rank) squares."""
     board: dict[tuple[int, int], str] = {}
+    fields = fen.split()
+    if not fields:
+        return board
     ranks = fields[0].split("/")
     if len(ranks) != 8:
-        return False
+        return board
     for rank_index, row in enumerate(ranks):
         rank = 8 - rank_index
         file = 0
@@ -251,6 +263,15 @@ def is_in_check(fen: str) -> bool:
                 if file < 8:
                     board[(file, rank)] = ch
                 file += 1
+    return board
+
+
+def is_in_check(fen: str) -> bool:
+    """Return whether the side to move is in check in a FEN."""
+    fields = fen.split()
+    if len(fields) < 2 or fields[1] not in ("w", "b"):
+        return False
+    board = parse_board(fen)
     side = fields[1]
     king = "K" if side == "w" else "k"
     king_square = next((sq for sq, piece in board.items() if piece == king), None)
@@ -293,6 +314,36 @@ def is_in_check(fen: str) -> bool:
                 break
             f += df
             r += dr
+    return False
+
+
+def is_tactical_move(fen: str, uci_move: str) -> bool:
+    """Return whether a UCI move is a capture or promotion."""
+    if len(uci_move) < 4:
+        return False
+    if len(uci_move) == 5 and uci_move[4] in "qrbn":
+        return True
+    try:
+        to_file = ord(uci_move[2]) - ord("a")
+        to_rank = int(uci_move[3])
+    except ValueError:
+        return False
+    if not 0 <= to_file < 8 or not 1 <= to_rank <= 8:
+        return False
+    board = parse_board(fen)
+    if (to_file, to_rank) in board:
+        return True
+    fields = fen.split()
+    if len(fields) >= 4:
+        ep_square = fields[3]
+        if len(ep_square) == 2 and ep_square == uci_move[2:4]:
+            try:
+                from_file = ord(uci_move[0]) - ord("a")
+                from_rank = int(uci_move[1])
+            except ValueError:
+                return False
+            if board.get((from_file, from_rank)) in ("P", "p"):
+                return True
     return False
 
 
@@ -438,6 +489,18 @@ def build_selfplay_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-plies", type=int, default=8)
     parser.add_argument("--random-plies", type=int, default=8)
     parser.add_argument("--positions-per-game", type=int, default=32)
+    parser.add_argument(
+        "--write-scores",
+        action="store_true",
+        help="write FEN | score | result with white-relative search scores",
+    )
+    parser.add_argument(
+        "--filter-quiet",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="drop positions where the side to move is in check or the move "
+             "is a capture or promotion",
+    )
     parser.add_argument("--resign-score", type=int, default=0,
                         help="adjudicate a loss after this many plies losing by cp; 0 disables")
     parser.add_argument("--resign-plies", type=int, default=3)
@@ -511,14 +574,20 @@ def selfplay_command(args: argparse.Namespace) -> int:
             if not line or line.startswith("#"):
                 continue
             try:
-                fen, result_token = split_line(line)
+                fen, score_value, result_token = split_line_with_score(line)
                 value = parse_result(result_token)
             except ValueError as error:
                 raise SystemExit(f"{args.out}:{line_number}: {error}") from error
             key = " ".join(fen.split()[:4])
-            entry = outcomes.setdefault(key, {"fen": fen, "sum": 0.0, "count": 0})
+            entry = outcomes.setdefault(key, {
+                "fen": fen, "sum": 0.0, "count": 0,
+                "score_sum": 0, "score_count": 0,
+            })
             entry["sum"] = float(entry["sum"]) + value
             entry["count"] = int(entry["count"]) + 1
+            if score_value is not None:
+                entry["score_sum"] = int(entry["score_sum"]) + score_value
+                entry["score_count"] = int(entry["score_count"]) + 1
     total_games = 0
     total_positions = 0
     try:
@@ -531,7 +600,7 @@ def selfplay_command(args: argparse.Namespace) -> int:
                 if opening_fen is not None:
                     start_fen = opening_fen
                 moves = list(opening_moves)
-            game_fens: list[str] = []
+            game_entries: list[tuple[str, int | None]] = []
             result_token = "1/2-1/2"
             losing_streak = 0
             for ply in range(len(moves), args.max_plies):
@@ -561,17 +630,30 @@ def selfplay_command(args: argparse.Namespace) -> int:
                     else:
                         losing_streak = 0
                 if ply >= args.skip_plies:
-                    game_fens.append(fen)
+                    quiet = not args.filter_quiet or (
+                        not is_in_check(fen) and not is_tactical_move(fen, move)
+                    )
+                    white_score = None
+                    if score is not None:
+                        white_score = score if side == "w" else -score
+                    if quiet and (not args.write_scores or white_score is not None):
+                        game_entries.append((fen, white_score))
                 moves.append(move)
-            if args.positions_per_game > 0 and len(game_fens) > args.positions_per_game:
-                chosen = sorted(rng.sample(range(len(game_fens)), args.positions_per_game))
-                game_fens = [game_fens[index] for index in chosen]
+            if args.positions_per_game > 0 and len(game_entries) > args.positions_per_game:
+                chosen = sorted(rng.sample(range(len(game_entries)), args.positions_per_game))
+                game_entries = [game_entries[index] for index in chosen]
             value = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[result_token]
-            for fen in game_fens:
+            for fen, score_value in game_entries:
                 key = " ".join(fen.split()[:4])
-                entry = outcomes.setdefault(key, {"fen": fen, "sum": 0.0, "count": 0})
+                entry = outcomes.setdefault(key, {
+                    "fen": fen, "sum": 0.0, "count": 0,
+                    "score_sum": 0, "score_count": 0,
+                })
                 entry["sum"] = float(entry["sum"]) + value
                 entry["count"] = int(entry["count"]) + 1
+                if score_value is not None:
+                    entry["score_sum"] = int(entry["score_sum"]) + score_value
+                    entry["score_count"] = int(entry["score_count"]) + 1
                 total_positions += 1
             total_games += 1
             if args.games >= 10 and ((game_index + 1) % max(1, args.games // 10) == 0 or game_index + 1 == args.games):
@@ -594,7 +676,13 @@ def selfplay_command(args: argparse.Namespace) -> int:
             token = "1/2-1/2"
         else:
             token = f"{mean:.4f}"
-        lines.append(f"{entry['fen']} | {token}")
+        if args.write_scores and int(entry.get("score_count", 0)) > 0:
+            mean_score = round(
+                float(entry["score_sum"]) / int(entry["score_count"])
+            )
+            lines.append(f"{entry['fen']} | {mean_score} | {token}")
+        else:
+            lines.append(f"{entry['fen']} | {token}")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.out.with_suffix(args.out.suffix + ".tmp")
     temporary.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")

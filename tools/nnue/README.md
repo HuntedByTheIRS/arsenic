@@ -36,7 +36,7 @@ Build the engine first, then generate positions from self-play:
   --games 500 --depth 6 --positions-per-game 64
 ```
 
-A 20-game run at depth 4 is a smoke test with roughly 480 positions, not enough for a useful network. Serious runs need hundreds of thousands of positions. The engine plays both sides from randomized openings. By default each game begins with random legal moves (`--random-plies`, 8), skips the opening plies when sampling (`--skip-plies`, 8), samples positions evenly up to `--positions-per-game`, and labels each sampled position with the game result. `--openings FILE` reuses a named UCI move opening file such as `tools/openings_random.txt`, or a file with one FEN per line. Positions that repeat across games are merged by the first four FEN fields and the averaged result is written as `1-0`, `0-1`, `1/2-1/2`, or a decimal in `[0, 1]`. `--append` merges new positions into an existing output file. To generate in parallel, start several processes with different `--seed` values and output paths, then concatenate the files. Games that reach `--max-plies` without a result count as draws. Optional flags include `--start-fen`, `--resign-score` in centipawns with `--resign-plies` (disabled by default), `--threads`, `--hash`, `--option NAME=VALUE` for extra UCI options, `--seed`, and `--timeout` in seconds.
+A 20-game run at depth 4 is a smoke test with roughly 480 positions, not enough for a useful network. Serious runs need hundreds of thousands of positions. The engine plays both sides from randomized openings. By default each game begins with random legal moves (`--random-plies`, 8), skips the opening plies when sampling (`--skip-plies`, 8), samples positions evenly up to `--positions-per-game`, and labels each sampled position with the game result. Quiet filtering is on by default: positions where the side to move is in check, or where the selected move is a capture or promotion, are skipped. Pass `--no-filter-quiet` to keep them. `--write-scores` writes three columns (`FEN | score | result`) with the white-relative search score so training can blend search scores with game outcomes. `--openings FILE` reuses a named UCI move opening file such as `tools/openings_random.txt`, or a file with one FEN per line. Positions that repeat across games are merged by the first four FEN fields and the averaged result is written as `1-0`, `0-1`, `1/2-1/2`, or a decimal in `[0, 1]`. `--append` merges new positions into an existing output file. To generate in parallel, start several processes with different `--seed` values and output paths, then concatenate the files. Games that reach `--max-plies` without a result count as draws. Optional flags include `--start-fen`, `--resign-score` in centipawns with `--resign-plies` (disabled by default), `--threads`, `--hash`, `--option NAME=VALUE` for extra UCI options, `--seed`, and `--timeout` in seconds.
 
 ## Data format
 
@@ -46,13 +46,19 @@ Self-play output and `bullet_data.py` input use one position per line: a FEN, th
 rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
 ```
 
-`bullet_data.py` converts each line to Bullet text (`FEN | score | result`). For two-column `FEN | probability` or `FEN | result` input, it converts the target to a white-relative centipawn score using the Arsenic WDL scale (`0.00368208`), clamps 0 and 1 targets near 2501 cp, and writes `0.5` in the result column for static score labels. Use `--eval-scale 271.5856` (the reciprocal of the WDL scale) and `--wdl 0.0` for that data. Three-column Bullet text input passes the score through and normalizes decimal result values to `1.0`, `0.5`, or `0.0`. For scored or WDL game data, use a non-zero WDL blend and keep the eval scale consistent across training, export, and evaluation.
+`bullet_data.py` converts each line to Bullet text (`FEN | score | result`). For two-column `FEN | probability` or `FEN | result` input, it converts the target to a white-relative centipawn score using the Arsenic WDL scale (`0.00368208`), clamps 0 and 1 targets near 2501 cp, and writes `0.5` in the result column for static score labels. Use `--eval-scale 271.5856` (the reciprocal of the WDL scale) and `--wdl 0.0` for that data. Three-column Bullet text input passes the score through and normalizes decimal result values to `1.0`, `0.5`, or `0.0`.
+
+Scored game data with a real result should keep the trainer defaults: evaluation scale 400 and a linear WDL blend from 0.3 to 0.75 over training. Pass `--wdl F` alone for a constant blend, or `--wdl A --wdl-end B` for a different taper. Keep the eval scale consistent across training, export, and evaluation.
 
 ## Training with Bullet
 
 Convert the data to Bullet's binary format, then train the v4 network:
 
 ```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
+  --engine build/arsenic/arsenic \
+  --out build/nnue/selfplay.txt \
+  --games 500 --depth 6 --positions-per-game 64 --write-scores
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
@@ -63,10 +69,14 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 100 \
   --batch-size 16384 --batches-per-superbatch 1000 \
-  --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 271.5856
+  --lr 0.001 --final-lr 0.00001
 ```
 
-The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, and eight material output buckets. The trainer uses AdamW and a cosine learning-rate decay. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
+The defaults are a 16384 batch size, cosine learning-rate decay from 0.001 to 0.00001, evaluation scale 400, and a linear WDL blend from 0.3 to 0.75. For two-column probability or result labels without search scores, pass `--wdl 0.0 --eval-scale 271.5856` and use the same eval scale when exporting. The hidden layer defaults to 512, which suits datasets of a few million positions. Move to 768 or 1024 once the dataset reaches hundreds of millions of positions, and 1536 for billion-scale runs; the engine and trainer both accept up to 1536. Output buckets stay at eight.
+
+The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping keeps output weights inside `[-127, 127]`; the exporter warns when trained weights exceed that range because inference then uses the slower wide kernel. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
+
+King-bucket inputs with Finny-table accumulator caches are a future format change. With the current datasets of a few million positions, splitting features into 8 to 16 king buckets would starve each bucket of training data, so the plain 768-input layout stays until the dataset is large enough to justify a new format.
 
 ## Exporting a network
 
@@ -76,7 +86,7 @@ The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/v4_512-100/quantised.bin \
   build/nnue/v4_512.nnue \
-  --hidden 512 --buckets 8 --eval-scale 271.5856
+  --hidden 512 --buckets 8 --eval-scale 400
 ```
 
 Use the same hidden size, bucket count, and eval scale as training. Bullet's `quantised.bin` pads the byte stream to a 64-byte boundary with a `"bullet"` marker; the exporter checks the expected weight count and ignores that padding.
@@ -120,7 +130,7 @@ Create an account and a worker key on Trioxide Test. The account must be active;
 
 TROXNNUE is little-endian: an 8-byte `TROXNNUE` magic, then `uint32` header fields, weight arrays, and a trailing FNV-1a `uint32` checksum over everything before it. Version 1 has `format_version`, `inputs` (768), and `hidden`; version 2 adds color-relative features with the same three header fields; version 4 adds `output_buckets` and a Q8 fixed-point `eval_scale` after `hidden`.
 
-Version 4 stores `int16` feature weights in `[768][hidden]` row-major order at scale 255, `int16` feature biases at scale 255, `int16` output weights in `[output_buckets][2 * hidden]` order at scale 64 with the side-to-move half first, and `int32` output biases per bucket at scale `255 * 64`. Hidden activations are SCReLU (`clamp(x, 0, 255)` squared, then divided by 255), and output bucket selection uses Bullet's `MaterialCount<8>` mapping over the piece count. The evaluation sums both perspective accumulators in the output layer. `eval_scale` is stored as Q8 (`eval_scale * 256`).
+Version 4 stores `int16` feature weights in `[768][hidden]` row-major order at scale 255, `int16` feature biases at scale 255, `int16` output weights in `[output_buckets][2 * hidden]` order at scale 64 with the side-to-move half first, and `int32` output biases per bucket at scale `255 * 64`. Hidden sizes from 1 to 1536 are supported. Hidden activations are SCReLU (`clamp(x, 0, 255)` squared, then divided by 255), and output bucket selection uses Bullet's `MaterialCount<8>` mapping over the piece count. The evaluation sums both perspective accumulators in the output layer. When output weights fit in `[-127, 127]`, the AVX2 output kernel uses the Lizard SCReLU multiply form and keeps activations in 16-bit lanes; otherwise it falls back to 32-bit products accumulated in 64-bit. `eval_scale` is stored as Q8 (`eval_scale * 256`).
 
 ## Using the network
 

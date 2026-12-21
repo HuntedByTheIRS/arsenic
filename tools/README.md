@@ -279,7 +279,7 @@ See `ttest/README.md` for the web interface, registration and approval flow, adm
 (cd tools/nnue/bullet && cargo build --release)
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic --out build/nnue/selfplay.txt \
-  --games 500 --depth 6 --positions-per-game 64
+  --games 500 --depth 6 --positions-per-game 64 --write-scores
 ~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
   build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
 tools/nnue/bullet/target/release/arsenic-bullet convert \
@@ -287,15 +287,14 @@ tools/nnue/bullet/target/release/arsenic-bullet convert \
 tools/nnue/bullet/target/release/arsenic-bullet \
   --data build/nnue/selfplay.data --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 100 --batch-size 16384 \
-  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001 \
-  --wdl 0.0 --eval-scale 271.5856
+  --batches-per-superbatch 1000 --lr 0.001 --final-lr 0.00001
 ~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
   build/nnue/bullet/v4_512-100/quantised.bin build/nnue/v4_512.nnue \
-  --hidden 512 --buckets 8 --eval-scale 271.5856
+  --hidden 512 --buckets 8 --eval-scale 400
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/v4_512.nnue
 ```
 
-The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`. `bullet_data.py` accepts `FEN | probability` or `FEN | result` lines and writes Bullet text; use `--eval-scale 271.5856` and `--wdl 0.0` for static labels. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, conversion, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`. Self-play filters out checks and tactical moves by default, and `--write-scores` keeps white-relative search scores alongside results for the default WDL taper from 0.3 to 0.75 at eval scale 400. `bullet_data.py` accepts `FEN | probability`, `FEN | result`, or `FEN | score | result` lines and writes Bullet text; for two-column static labels pass `--wdl 0.0 --eval-scale 271.5856` to training and export. Hidden sizes from 512 up to 1536 are supported. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. Self-play options, the input format, conversion, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 

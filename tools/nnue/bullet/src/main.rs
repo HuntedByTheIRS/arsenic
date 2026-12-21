@@ -9,7 +9,10 @@ use bullet_lib::{
     nn::optimiser::AdamW,
     trainer::{
         save::SavedFormat,
-        schedule::{TrainingSchedule, TrainingSteps, lr::CosineDecayLR, wdl::ConstantWDL},
+        schedule::{
+            TrainingSchedule, TrainingSteps, lr::CosineDecayLR,
+            wdl::{self, WdlScheduler},
+        },
         settings::LocalSettings,
     },
     value::{ValueTrainerBuilder, loader::DirectSequentialDataLoader},
@@ -21,6 +24,29 @@ const INPUTS: usize = 768;
 const BUCKETS: usize = 8;
 const QA: i16 = 255;
 const QB: i16 = 64;
+const MAX_HIDDEN: usize = 1536;
+
+#[derive(Clone, Debug)]
+enum WdlSchedule {
+    Constant(wdl::ConstantWDL),
+    Linear(wdl::LinearWDL),
+}
+
+impl WdlScheduler for WdlSchedule {
+    fn blend(&self, batch: usize, superbatch: usize, max: usize) -> f32 {
+        match self {
+            WdlSchedule::Constant(schedule) => schedule.blend(batch, superbatch, max),
+            WdlSchedule::Linear(schedule) => schedule.blend(batch, superbatch, max),
+        }
+    }
+
+    fn colourful(&self) -> String {
+        match self {
+            WdlSchedule::Constant(schedule) => schedule.colourful(),
+            WdlSchedule::Linear(schedule) => schedule.colourful(),
+        }
+    }
+}
 
 struct Config {
     files: Vec<String>,
@@ -32,7 +58,10 @@ struct Config {
     batches_per_superbatch: usize,
     lr: f32,
     final_lr: f32,
-    wdl: f32,
+    // None means the default scored-game taper from 0.3 to 0.75. Passing
+    // --wdl alone keeps a constant blend for static score labels.
+    wdl: Option<f32>,
+    wdl_end: Option<f32>,
     threads: usize,
     batch_queue_size: usize,
     eval_scale: f32,
@@ -51,10 +80,11 @@ impl Default for Config {
             batches_per_superbatch: 1000,
             lr: 0.001,
             final_lr: 0.00001,
-            wdl: 0.0,
+            wdl: None,
+            wdl_end: None,
             threads: 4,
             batch_queue_size: 64,
-            eval_scale: 271.5856,
+            eval_scale: 400.0,
             save_rate: 10,
         }
     }
@@ -62,27 +92,28 @@ impl Default for Config {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: arsenic-bullet convert --input FILE --output FILE\n\
-         \x20      arsenic-bullet --data FILE [--data FILE ...] [options]\n\
-         \n\
-         convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .data\n\
-         \n\
-         options:\n\
-           --out-dir DIR       checkpoint root (default: checkpoints)\n\
-           --net-id NAME       run name (default: arsenic-v4)\n\
-           --hidden N          hidden size (default: 512)\n\
-           --superbatches N    training length (default: 100)\n\
-           --batch-size N      positions per batch (default: 16384)\n\
-           --batches-per-superbatch N  batches per superbatch (default: 1000)\n\
-           --lr F              initial learning rate (default: 0.001)\n\
-           --final-lr F        final learning rate (default: 0.00001)\n\
-           --wdl F             WDL blend weight (default: 0.0)\n\
-           --threads N         loader threads (default: 4)\n\
-           --batch-queue N     queued batches (default: 64)\n\
-           --eval-scale F      Bullet eval scale (default: 271.5856)\n\
-           --save-rate N       save every N superbatches (default: 10)\n\
-         \n\
-         data files are BulletFormat .data files. Convert text data with the convert subcommand."
+        r#"usage: arsenic-bullet convert --input FILE --output FILE
+              arsenic-bullet --data FILE [--data FILE ...] [options]
+
+convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .data
+
+options:
+  --out-dir DIR       checkpoint root (default: checkpoints)
+  --net-id NAME       run name (default: arsenic-v4)
+  --hidden N          hidden size (default: 512, max: 1536)
+  --superbatches N    training length (default: 100)
+  --batch-size N      positions per batch (default: 16384)
+  --batches-per-superbatch N  batches per superbatch (default: 1000)
+  --lr F              initial learning rate (default: 0.001)
+  --final-lr F        final learning rate (default: 0.00001)
+  --wdl F             constant WDL blend, or start when --wdl-end is given
+  --wdl-end F         end WDL blend (default schedule: 0.3 to 0.75)
+  --threads N         loader threads (default: 4)
+  --batch-queue N     queued batches (default: 64)
+  --eval-scale F      Bullet eval scale (default: 400)
+  --save-rate N       save every N superbatches (default: 10)
+
+data files are BulletFormat .data files. Convert text data with the convert subcommand."#
     );
     std::process::exit(2);
 }
@@ -210,7 +241,8 @@ fn parse_args() -> Config {
             }
             "--lr" => cfg.lr = parse_f32(&next(flag), flag),
             "--final-lr" => cfg.final_lr = parse_f32(&next(flag), flag),
-            "--wdl" => cfg.wdl = parse_f32(&next(flag), flag),
+            "--wdl" => cfg.wdl = Some(parse_f32(&next(flag), flag)),
+            "--wdl-end" => cfg.wdl_end = Some(parse_f32(&next(flag), flag)),
             "--threads" => cfg.threads = parse_usize(&next(flag), flag),
             "--batch-queue" => cfg.batch_queue_size = parse_usize(&next(flag), flag),
             "--eval-scale" => cfg.eval_scale = parse_f32(&next(flag), flag),
@@ -227,8 +259,8 @@ fn parse_args() -> Config {
         eprintln!("at least one --data file is required");
         usage();
     }
-    if cfg.hidden == 0 || cfg.hidden > 1024 {
-        panic!("--hidden must be in 1..=1024");
+    if cfg.hidden == 0 || cfg.hidden > MAX_HIDDEN {
+        panic!("--hidden must be in 1..={MAX_HIDDEN}");
     }
     cfg
 }
@@ -266,6 +298,12 @@ fn main() {
             l1.forward(hidden_layer).select(output_buckets)
         });
 
+    let wdl_schedule = match (cfg.wdl, cfg.wdl_end) {
+        (None, None) => WdlSchedule::Linear(wdl::LinearWDL { start: 0.3, end: 0.75 }),
+        (Some(value), None) => WdlSchedule::Constant(wdl::ConstantWDL { value }),
+        (Some(start), Some(end)) => WdlSchedule::Linear(wdl::LinearWDL { start, end }),
+        (None, Some(end)) => WdlSchedule::Linear(wdl::LinearWDL { start: 0.3, end }),
+    };
     let schedule = TrainingSchedule {
         net_id: cfg.net_id.clone(),
         eval_scale: cfg.eval_scale,
@@ -275,7 +313,7 @@ fn main() {
             start_superbatch: 1,
             end_superbatch: cfg.superbatches,
         },
-        wdl_scheduler: ConstantWDL { value: cfg.wdl },
+        wdl_scheduler: wdl_schedule,
         lr_scheduler: CosineDecayLR {
             initial_lr: cfg.lr,
             final_lr: cfg.final_lr,

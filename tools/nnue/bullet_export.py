@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import struct
 from pathlib import Path
+import sys
 
 MAGIC = b"TROXNNUE"
 FMT_VERSION = 4
@@ -36,8 +37,8 @@ def convert(
     buckets: int,
     eval_scale: float,
 ) -> None:
-    if hidden <= 0 or hidden > 1024:
-        raise SystemExit(f"hidden size {hidden} is outside 1..1024")
+    if hidden <= 0 or hidden > 1536:
+        raise SystemExit(f"hidden size {hidden} is outside 1..1536")
     if buckets <= 0 or buckets > K_MAX_OUTPUT_BUCKETS:
         raise SystemExit(
             f"output buckets {buckets} is outside 1..{K_MAX_OUTPUT_BUCKETS}"
@@ -73,6 +74,13 @@ def convert(
     if offset != weight_bytes:
         raise SystemExit("internal conversion size mismatch")
     output_biases = [int(value) for value in output_biases_i16]
+    max_output_weight = max((abs(value) for value in output_weights), default=0)
+    if max_output_weight > 127:
+        print(
+            "warning: output weights exceed +-127; "
+            "inference will use the wide dual kernel",
+            file=sys.stderr,
+        )
     scale_q8 = int(round(eval_scale * 256.0))
 
     out = bytearray(MAGIC)
@@ -88,6 +96,7 @@ def convert(
     print(
         f"wrote {output} ({len(out)} bytes): hidden={hidden} buckets={buckets} "
         f"eval_scale={eval_scale} (q8={scale_q8}) "
+        f"max_output_weight={max_output_weight} "
         f"sha256={hashlib.sha256(out).hexdigest()} checksum={checksum:08x}"
     )
 

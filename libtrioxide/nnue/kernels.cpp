@@ -529,6 +529,53 @@ __attribute__((target("avx2"))) Score evaluate_avx2(
   return static_cast<Score>(total >> kOutputShift);
 }
 
+__attribute__((target("avx2"))) Score evaluate_dual_avx2_fast(
+    const Network& network, const Accumulator& stm, const Accumulator& ntm,
+    const std::int16_t* weights, int output_bucket) noexcept {
+  const std::size_t hidden = static_cast<std::size_t>(network.hidden);
+  const __m256i zero = _mm256_setzero_si256();
+  const __m256i limit = _mm256_set1_epi32(kDualActivationLimit);
+  __m256i sum = _mm256_setzero_si256();
+  std::size_t index = 0;
+  for (; index + 16 <= hidden; index += 16) {
+    for (int side = 0; side < 2; ++side) {
+      const Accumulator& accumulator = side == 0 ? stm : ntm;
+      const std::int16_t* side_weights =
+          weights + (side == 0 ? 0 : hidden) + index;
+      __m256i low = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
+          &accumulator.values[index]));
+      __m256i high = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(
+          &accumulator.values[index + 8]));
+      low = _mm256_min_epi32(_mm256_max_epi32(low, zero), limit);
+      high = _mm256_min_epi32(_mm256_max_epi32(high, zero), limit);
+      __m256i activations = _mm256_packs_epi32(low, high);
+      activations = _mm256_permute4x64_epi64(activations, 0xD8);
+      const __m256i packed_weights = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(side_weights));
+      // Lizard SCReLU: (weight * activation) * activation keeps the
+      // intermediate inside signed int16 when |weight| <= 127 and
+      // activation <= 255; madd then sums adjacent pairs into int32.
+      const __m256i products =
+          _mm256_mullo_epi16(packed_weights, activations);
+      const __m256i pairs = _mm256_madd_epi16(products, activations);
+      sum = _mm256_add_epi64(
+          sum, _mm256_cvtepi32_epi64(_mm256_castsi256_si128(pairs)));
+      sum = _mm256_add_epi64(
+          sum, _mm256_cvtepi32_epi64(_mm256_extracti128_si256(pairs, 1)));
+    }
+  }
+  alignas(32) std::int64_t lanes[4];
+  _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), sum);
+  std::int64_t total = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+  for (; index < hidden; ++index) {
+    total += static_cast<std::int64_t>(activate_dual(stm.values[index])) *
+             weights[index];
+    total += static_cast<std::int64_t>(activate_dual(ntm.values[index])) *
+             weights[hidden + index];
+  }
+  return finish_dual_output(total, network, output_bucket);
+}
+
 __attribute__((target("avx2"))) Score evaluate_dual_avx2(
     const Network& network, const Accumulator& stm, const Accumulator& ntm,
     int output_bucket) noexcept {
@@ -539,6 +586,9 @@ __attribute__((target("avx2"))) Score evaluate_dual_avx2(
   const std::size_t offset =
       static_cast<std::size_t>(output_bucket) * 2 * hidden;
   const std::int16_t* weights = network.output_weights.data() + offset;
+  if (network.output_weights_fit_int8) {
+    return evaluate_dual_avx2_fast(network, stm, ntm, weights, output_bucket);
+  }
   const __m256i zero = _mm256_setzero_si256();
   const __m256i limit = _mm256_set1_epi32(kDualActivationLimit);
   __m256i sum_even = _mm256_setzero_si256();

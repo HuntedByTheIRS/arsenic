@@ -20,7 +20,7 @@ namespace trioxide::nnue {
 // same half of the weight table serves both colors; Black also mirrors ranks.
 // Both layouts flip squares for Black so the same weights serve both colors.
 inline constexpr int kInputs = 64 * 12;
-inline constexpr int kMaxHidden = 1024;
+inline constexpr int kMaxHidden = 1536;
 inline constexpr int kMaxOutputBuckets = 8;
 inline constexpr std::uint32_t kFormatVersionV1 = 1;
 inline constexpr std::uint32_t kFormatVersionV2 = 2;
@@ -75,6 +75,11 @@ struct Network {
   // Versions 1 and 2 use output_bias; version 4 uses output_biases.
   std::int32_t output_bias = 0;
   std::vector<std::int32_t> output_biases;
+  // True when every output weight fits signed int8. Version 4 kernels then
+  // use the Lizard SCReLU multiply form, where clamped activations multiply by
+  // the weight before squaring without overflowing int16. Deserialize computes
+  // it; manual constructions default to the wide fallback.
+  bool output_weights_fit_int8 = false;
 
   bool is_loaded() const noexcept {
     const bool dual = format_version == static_cast<int>(kFormatVersionV4);

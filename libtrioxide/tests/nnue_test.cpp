@@ -279,6 +279,42 @@ int main() {
     dual.output_biases = {100, 200};
     check(dual.is_loaded(), "dual network is loaded");
     check(evaluate(dual, *white_pawn) != 0, "dual evaluation runs");
+    {
+      Network small_dual = make_network(20);
+      small_dual.format_version = static_cast<int>(kFormatVersionV4);
+      small_dual.output_buckets = 2;
+      small_dual.eval_scale = 400 * 256;
+      for (std::size_t index = 0;
+           index < small_dual.feature_weights.size(); ++index) {
+        small_dual.feature_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 97) % 601 -
+                                      300);
+      }
+      small_dual.feature_bias.assign(20, 11);
+      small_dual.output_weights.resize(2 * 2 * 20);
+      for (std::size_t index = 0; index < small_dual.output_weights.size();
+           ++index) {
+        small_dual.output_weights[index] =
+            static_cast<std::int16_t>((static_cast<int>(index) * 37) % 255 -
+                                      127);
+      }
+      small_dual.output_biases = {321, -222};
+      Network wide = small_dual;
+      wide.output_weights_fit_int8 = false;
+      Network fast = small_dual;
+      fast.output_weights_fit_int8 = true;
+      check(evaluate(fast, *white_pawn) == evaluate(wide, *white_pawn),
+            "lizard dual kernel matches wide kernel");
+      check(evaluate(fast, *kiwipete) == evaluate(wide, *kiwipete),
+            "lizard dual kernel matches on kiwipete");
+      const auto roundtrip = serialize(small_dual);
+      const auto parsed_fast = deserialize(roundtrip);
+      check(parsed_fast.has_value() &&
+                parsed_fast->output_weights_fit_int8,
+            "deserialize detects int8-fittable output weights");
+    }
+    check(make_network(kMaxHidden).is_loaded(),
+          "maximum hidden network is loaded");
     const auto serialized_dual = serialize(dual);
     check(!serialized_dual.empty(), "serialize dual network");
     const auto parsed_dual = deserialize(serialized_dual);
