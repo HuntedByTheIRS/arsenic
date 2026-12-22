@@ -70,6 +70,7 @@ void print_usage(std::ostream& out) {
       << "  --shard-bytes N         start a new shard past this size (default 67108864,\n"
       << "                          0 means one shard for the whole run)\n"
       << "  --dedup none|frame|shard  drop duplicate canonical keys (default frame)\n"
+      << "  --preserve-fen          store schema 3 original-FEN metadata columns\n"
       << "  --jobs N                frame encoding workers (default hardware threads;\n"
       << "                          --dedup shard stays single-threaded)\n"
       << "\n"
@@ -95,7 +96,7 @@ void print_usage(std::ostream& out) {
       << "  --limit N               stop after N records\n"
       << "\n"
       << "model options:\n"
-      << "  train --input FILE --output FILE [--schema 1|2] [--limit N]\n"
+      << "  train --input FILE --output FILE [--schema 1|2|3] [--limit N]\n"
       << "  inspect --model FILE\n";
 }
 
@@ -582,6 +583,7 @@ int command_pack(int argc, char** argv) {
   std::string input_path;
   std::string model_path;
   bool have_input = false;
+  bool preserve_fen = false;
   std::uint64_t frame_records = state.frame_records;
   std::uint64_t shard_bytes = state.shard_bytes;
   std::uint64_t jobs = default_jobs();
@@ -638,6 +640,8 @@ int command_pack(int argc, char** argv) {
         std::cerr << "error: --dedup must be none, frame, or shard\n";
         return 1;
       }
+    } else if (flag == "--preserve-fen") {
+      preserve_fen = true;
     } else if (flag == "--jobs") {
       if (!take_value(argc, argv, index, flag, value, error) ||
           !parse_u64(value, jobs) || jobs == 0) {
@@ -663,7 +667,9 @@ int command_pack(int argc, char** argv) {
     }
   }
   const std::uint16_t desired_schema =
-      manifest_exists ? state.manifest.schema_id : arsp::kCurrentSchemaId;
+      manifest_exists ? state.manifest.schema_id
+                      : (preserve_fen ? arsp::kSchemaIdV3
+                                      : arsp::kCurrentSchemaId);
   if (model_path.empty()) {
     model_path = arsp::default_model_path(argv0, desired_schema);
   }
@@ -682,6 +688,10 @@ int command_pack(int argc, char** argv) {
     }
   } else {
     state.manifest.schema_id = state.model.schema_id;
+  }
+  if (preserve_fen && state.model.schema_id != arsp::kSchemaIdV3) {
+    std::cerr << "error: --preserve-fen requires a schema 3 model\n";
+    return 1;
   }
 
   std::ifstream file_input;
@@ -745,7 +755,7 @@ int command_pack(int argc, char** argv) {
       continue;
     }
     Record record;
-    if (!arsp::parse_text_line(cleaned, record, error)) {
+    if (!arsp::parse_text_line(cleaned, record, error, preserve_fen)) {
       const std::string detail = error;
       read_line_error(input_path, line_number, detail, error);
       std::cerr << "error: " << error << '\n';
@@ -754,8 +764,11 @@ int command_pack(int argc, char** argv) {
     }
     if (!arsp::record_supported_by_schema(record, state.model.schema_id)) {
       const std::string detail =
-          "missing score is not supported by schema " +
-          std::to_string(state.model.schema_id);
+          record.has_original_fen && state.model.schema_id != arsp::kSchemaIdV3
+              ? "original FEN metadata is not supported by schema " +
+                    std::to_string(state.model.schema_id)
+              : "missing score is not supported by schema " +
+                    std::to_string(state.model.schema_id);
       read_line_error(input_path, line_number, detail, error);
       std::cerr << "error: " << error << '\n';
       ok = false;

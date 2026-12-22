@@ -174,6 +174,20 @@ bool validate_record(const Record& record, std::string& error) {
     error = "result basis points above 10000";
     return false;
   }
+  if (record.has_original_fen) {
+    if (record.original_castling > 15) {
+      error = "original castling rights out of range";
+      return false;
+    }
+    if (record.original_ep > 64) {
+      error = "original en passant square out of range";
+      return false;
+    }
+    if (record.fullmove_number == 0) {
+      error = "original fullmove number is zero";
+      return false;
+    }
+  }
   return true;
 }
 

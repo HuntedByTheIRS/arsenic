@@ -74,6 +74,14 @@ with white to move, the canonical score when it was present, canonical result,
 feasible castling rights, a candidate en passant file if present, and `0 1`
 counters. Two-column input decodes as two-column text without a score.
 
+Schema 3 records may additionally carry original-FEN metadata: original side
+to move, raw castling rights before feasibility filtering, raw en passant
+square, halfmove clock, and fullmove number. Scores and results remain stored
+relative to the canonical side; text output with metadata present reconstructs
+the original FEN and converts the score and result back to the original
+white-relative values. Canonical board, castling, en passant, and duplicate
+keys are unchanged.
+
 ### Board codes
 
 Squares are numbered `rank * 8 + file`, with a1 = 0 and h8 = 63. Rank 0 is
@@ -144,10 +152,10 @@ A frame is independently decodable in one pass with one model. Its layout is:
 |---:|---:|---|
 | 0 | 4 | frame bytes, including this header and all payloads |
 | 4 | 4 | record count, at least 1 |
-| 8 | 2 | column count, `5` |
+| 8 | 2 | column count, `5` for schemas 1 and 2, `6` for schema 3 |
 | 10 | 2 | flags, `0` |
-| 12 | 40 | five column descriptors, 8 bytes each |
-| 52 | variable | column payloads in descriptor order |
+| 12 | `8 * column_count` | column descriptors, 8 bytes each |
+| `12 + 8 * column_count` | variable | column payloads in descriptor order |
 
 Each column descriptor is:
 
@@ -158,8 +166,7 @@ Each column descriptor is:
 | 2 | 2 | reserved, `0` |
 | 4 | 4 | stored payload bytes |
 
-Schemas 1 and 2 both have exactly five columns, written and stored in this
-order:
+Schemas 1 and 2 have exactly five columns, written and stored in this order:
 
 | Column id | Name | Codec id |
 |---:|---|---:|
@@ -169,12 +176,19 @@ order:
 | 4 | score | 1 |
 | 5 | result | 1 |
 
-The payloads follow the descriptors in the same order. A column with no
-symbols may have a stored length of zero. `frame_bytes` must equal
-`52 + sum(stored bytes)`.
+Schema 3 has those five columns followed by:
 
-Codec `1` is the static arithmetic codec described below. Any other codec id
-is unsupported in version 1.
+| Column id | Name | Codec id |
+|---:|---|---:|
+| 6 | original FEN | 2 |
+
+The payloads follow the descriptors in the same order. A column with no
+symbols may have a stored length of zero. `frame_bytes` must equal the frame
+header size plus the sum of stored bytes.
+
+Codec `1` is the static arithmetic codec described below. Codec `2` is the raw
+metadata codec used only by schema 3 column 6. Any other codec id is
+unsupported in version 1.
 
 ### Directory and trailer
 
@@ -265,9 +279,12 @@ order:
 | score | 1 | 35 | 35 |
 | result | `33 * 17 = 561` | 4 | 2244 |
 
+Schema 3 uses model version 3 with the same tables and entry count as schema
+2, because column 6 uses codec 2 and reads no frequency rows.
+
 Every row must sum exactly to `32768`, and every frequency must be at least
-`1`. A schema 1 model file is exactly `64 + 97667 * 2 = 195398` bytes. A
-schema 2 model file is exactly `64 + 97800 * 2 = 195664` bytes.
+`1`. A schema 1 model file is exactly `64 + 97667 * 2 = 195398` bytes. Schema 2
+and schema 3 model files are exactly `64 + 97800 * 2 = 195664` bytes.
 
 ## Static arithmetic codec
 
@@ -413,6 +430,33 @@ result table. When the symbol is `3`, encode the basis point value `1..9999`
 as a 16-bit uniform raw value. The decoder rejects an escape value outside
 `1..9999`.
 
+#### Column 6, original FEN (schema 3, codec 2)
+
+The payload is a raw bitstream written most significant bit first, padded with
+zero bits to a byte boundary. It encodes records in order. A decoder rejects
+truncated fields and consumes padding bits only after the last record.
+
+For each record:
+
+1. One presence bit. When zero, no further fields are written for that record
+   and the record has no original-FEN metadata.
+2. One side bit: `0` for white to move, `1` for black to move.
+3. Four bits of the raw castling rights value, most significant bit first:
+   bit 0 is `K`, bit 1 is `Q`, bit 2 is `k`, and bit 3 is `q`, matching the
+   canonical castling bit assignment.
+4. Seven bits: `0` for no en passant square, otherwise the original square
+   index plus one (`1..64`).
+5. Halfmove clock as an unsigned LEB128 varint: repeated bytes of seven
+   little-endian payload bits plus a continuation bit in bit 7, least
+   significant group first, at most five bytes for a 32-bit value.
+6. Fullmove number in the same unsigned LEB128 form.
+
+When decoding text, a record with metadata reconstructs the original board by
+applying the canonical black-to-move transform again and emits its original
+side, raw castling field, raw en passant square, halfmove clock, and fullmove
+number. The score is negated and the result basis reflected back when the
+original side was black. Records without metadata format as canonical records.
+
 ## Dataset manifest
 
 A dataset is a directory containing `manifest.json` and the files it names.
@@ -491,10 +535,15 @@ decompressed copy of the dataset.
 ## Versioning
 
 Format version 1 defines schema 1 (model version 1), schema 2 (model version
-2), and codec 1. Schema 2 adds optional missing scores for two-column input.
-New writers use schema 2; readers support both schemas. Readers reject any
-unknown format version, schema, model version, codec id, or nonzero reserved
-field. Adding a codec, column, schema field, or container field requires a
-specification change and a version or schema bump. The frame descriptor's
-reserved fields exist so that a future codec can piggyback on the same frame
-structure after the specification is updated.
+2), schema 3 (model version 3), and codec 1. Schema 2 adds optional missing
+scores for two-column input. Schema 3 adds an optional column 6 with codec 2
+that preserves the original FEN side, raw castling rights, raw en passant
+square, halfmove clock, and fullmove number for records that need a lossless
+FEN, while canonical board, castling, and en passant fields stay unchanged for
+evaluation and deduplication. New writers use schema 2 unless `--preserve-fen`
+or a schema 3 model is requested; readers support all three schemas. Readers
+reject any unknown format version, schema, model version, codec id, or nonzero
+reserved field. Adding a codec, column, schema field, or container field
+requires a specification change and a version or schema bump. The frame
+descriptor's reserved fields exist so that a future codec can piggyback on the
+same frame structure after the specification is updated.

@@ -350,6 +350,88 @@ void test_model_and_frame_roundtrip() {
   }
 }
 
+void test_original_fen_metadata() {
+  const std::vector<std::string_view> lines = {
+      "r3k2r/8/8/8/8/8/8/R3K2R b KQkq e3 5 12 | 50 | 1/2-1/2",
+      "4k3/8/8/8/8/8/8/4K3 w - - 17 99 | 0 | 1-0",
+  };
+  std::vector<arsp::Record> records;
+  std::string error;
+  for (const std::string_view line : lines) {
+    arsp::Record record;
+    check(arsp::parse_text_line(line, record, error, true),
+          "parse original FEN line: " + error);
+    check(record.has_original_fen, "original FEN flag");
+    check(arsp::format_text_line(record) == line,
+          "original FEN text roundtrip");
+    records.push_back(record);
+  }
+  arsp::Record canonical;
+  check(arsp::parse_text_line(lines[0], canonical, error, false),
+        "parse without original FEN: " + error);
+  check(!canonical.has_original_fen, "original FEN disabled by default");
+  check(!arsp::record_supported_by_schema(records[0], arsp::kSchemaIdV2),
+        "schema 2 rejects original FEN metadata");
+  check(arsp::record_supported_by_schema(records[0], arsp::kSchemaIdV3),
+        "schema 3 supports original FEN metadata");
+
+  arsp::ModelTrainer trainer(arsp::kSchemaIdV3);
+  for (const arsp::Record& record : records) {
+    trainer.add(record);
+  }
+  const arsp::Model model = trainer.finish();
+  check(model.schema_id == arsp::kSchemaIdV3, "schema 3 model id");
+  const std::vector<std::uint8_t> serialized = arsp::serialize_model(model);
+  check(serialized.size() == arsp::model_file_bytes(arsp::kSchemaIdV3),
+        "schema 3 model file size");
+  arsp::Model parsed;
+  check(arsp::parse_model(serialized, parsed, error),
+        "parse schema 3 model: " + error);
+  check(parsed.schema_id == arsp::kSchemaIdV3, "schema 3 model roundtrip");
+
+  records.push_back(canonical);
+  arsp::EncodedFrame frame;
+  check(arsp::encode_frame(records, model, frame, error),
+        "encode schema 3 frame: " + error);
+  std::vector<arsp::Record> decoded;
+  check(arsp::decode_frame(frame.bytes, parsed, decoded, error),
+        "decode schema 3 frame: " + error);
+  check(decoded.size() == records.size(), "schema 3 frame count");
+  for (std::size_t index = 0;
+       index < records.size() && index < decoded.size(); ++index) {
+    check_same_record(records[index], decoded[index],
+                      "schema 3 record " + std::to_string(index));
+    check(records[index].has_original_fen == decoded[index].has_original_fen,
+          "schema 3 metadata presence");
+    if (records[index].has_original_fen) {
+      check(records[index].original_black_to_move ==
+                decoded[index].original_black_to_move,
+            "schema 3 original side");
+      check(records[index].original_castling ==
+                decoded[index].original_castling,
+            "schema 3 original castling");
+      check(records[index].original_ep == decoded[index].original_ep,
+            "schema 3 original ep");
+      check(records[index].halfmove_clock == decoded[index].halfmove_clock,
+            "schema 3 halfmove clock");
+      check(records[index].fullmove_number == decoded[index].fullmove_number,
+            "schema 3 fullmove number");
+      check(arsp::format_text_line(decoded[index]) ==
+                arsp::format_text_line(records[index]),
+            "schema 3 original text format");
+    }
+  }
+  arsp::ModelTrainer legacy_trainer(arsp::kSchemaIdV2);
+  for (const arsp::Record& record : records) {
+    if (!record.has_original_fen) {
+      legacy_trainer.add(record);
+    }
+  }
+  const arsp::Model legacy = legacy_trainer.finish();
+  check(!arsp::encode_frame(records, legacy, frame, error),
+        "schema 2 rejects original FEN frame");
+}
+
 }  // namespace
 
 int main() {
@@ -358,6 +440,7 @@ int main() {
   test_text_canonicalization();
   test_dedup_keys();
   test_bullet_encoding();
+  test_original_fen_metadata();
   test_model_and_frame_roundtrip();
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";

@@ -26,6 +26,13 @@ struct Record {
   std::uint16_t result_basis = 5000;
   std::uint8_t castling = 0;
   std::int8_t ep_file = -1;
+  // Optional schema 3 original-FEN metadata.
+  bool has_original_fen = false;
+  bool original_black_to_move = false;
+  std::uint8_t original_castling = 0;
+  std::uint8_t original_ep = 0;  // 0 none, otherwise square index + 1
+  std::uint32_t halfmove_clock = 0;
+  std::uint32_t fullmove_number = 1;
 };
 
 inline std::uint8_t popcount8(std::uint8_t value) {

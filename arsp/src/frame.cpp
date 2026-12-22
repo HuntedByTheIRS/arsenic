@@ -25,6 +25,161 @@ constexpr std::uint32_t kAllSymbols = 0xFFFFFFFFu;
 
 bool always_allowed(std::uint32_t) { return true; }
 
+class BitWriter {
+ public:
+  void write_bits(std::uint32_t value, int count) {
+    for (int bit = count - 1; bit >= 0; --bit) {
+      current_ = static_cast<std::uint8_t>(
+          (current_ << 1) | ((value >> bit) & 1u));
+      ++used_;
+      if (used_ == 8) {
+        bytes_.push_back(current_);
+        current_ = 0;
+        used_ = 0;
+      }
+    }
+  }
+
+  void write_varint(std::uint32_t value) {
+    while (value >= 0x80u) {
+      write_bits((value & 0x7Fu) | 0x80u, 8);
+      value >>= 7;
+    }
+    write_bits(value, 8);
+  }
+
+  std::vector<std::uint8_t> finish() {
+    if (used_ != 0) {
+      current_ = static_cast<std::uint8_t>(current_ << (8 - used_));
+      bytes_.push_back(current_);
+      current_ = 0;
+      used_ = 0;
+    }
+    return std::move(bytes_);
+  }
+
+ private:
+  std::vector<std::uint8_t> bytes_;
+  std::uint8_t current_ = 0;
+  int used_ = 0;
+};
+
+class BitReader {
+ public:
+  explicit BitReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+
+  bool read_bits(int count, std::uint32_t& value) {
+    if (count < 0 || bit_ + static_cast<std::size_t>(count) >
+                         bytes_.size() * 8u) {
+      return false;
+    }
+    std::uint32_t result = 0;
+    for (int index = 0; index < count; ++index) {
+      const std::uint8_t byte = bytes_[bit_ / 8];
+      const std::uint32_t bit =
+          (byte >> (7 - static_cast<int>(bit_ % 8))) & 1u;
+      result = (result << 1) | bit;
+      ++bit_;
+    }
+    value = result;
+    return true;
+  }
+
+  bool read_varint(std::uint32_t& value) {
+    std::uint64_t result = 0;
+    for (int index = 0; index < 5; ++index) {
+      std::uint32_t byte = 0;
+      if (!read_bits(8, byte)) {
+        return false;
+      }
+      if (index == 4 && (byte & 0xF0u) != 0) {
+        return false;
+      }
+      result |= static_cast<std::uint64_t>(byte & 0x7Fu) << (7 * index);
+      if ((byte & 0x80u) == 0) {
+        value = static_cast<std::uint32_t>(result);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool trailing_bits_zero() {
+    while (bit_ < bytes_.size() * 8u) {
+      std::uint32_t bit = 0;
+      if (!read_bits(1, bit) || bit != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+ private:
+  std::span<const std::uint8_t> bytes_;
+  std::size_t bit_ = 0;
+};
+
+std::vector<std::uint8_t> encode_original_fen_column(
+    std::span<const Record> records) {
+  BitWriter writer;
+  for (const Record& record : records) {
+    writer.write_bits(record.has_original_fen ? 1u : 0u, 1);
+    if (!record.has_original_fen) {
+      continue;
+    }
+    writer.write_bits(record.original_black_to_move ? 1u : 0u, 1);
+    writer.write_bits(record.original_castling & 0x0Fu, 4);
+    writer.write_bits(record.original_ep & 0x7Fu, 7);
+    writer.write_varint(record.halfmove_clock);
+    writer.write_varint(record.fullmove_number);
+  }
+  return writer.finish();
+}
+
+bool decode_original_fen_column(std::span<const std::uint8_t> payload,
+                                std::size_t count,
+                                std::vector<Record>& records,
+                                std::string& error) {
+  BitReader reader(payload);
+  for (std::size_t index = 0; index < count; ++index) {
+    std::uint32_t present = 0;
+    if (!reader.read_bits(1, present)) {
+      error = "original FEN column is truncated";
+      return false;
+    }
+    Record& record = records[index];
+    record.has_original_fen = present != 0;
+    if (!record.has_original_fen) {
+      continue;
+    }
+    std::uint32_t side = 0;
+    std::uint32_t castling = 0;
+    std::uint32_t ep = 0;
+    std::uint32_t halfmove = 0;
+    std::uint32_t fullmove = 0;
+    if (!reader.read_bits(1, side) || !reader.read_bits(4, castling) ||
+        !reader.read_bits(7, ep) || !reader.read_varint(halfmove) ||
+        !reader.read_varint(fullmove)) {
+      error = "original FEN column is truncated";
+      return false;
+    }
+    if (ep > 64 || fullmove == 0) {
+      error = "original FEN metadata is out of range";
+      return false;
+    }
+    record.original_black_to_move = side != 0;
+    record.original_castling = static_cast<std::uint8_t>(castling);
+    record.original_ep = static_cast<std::uint8_t>(ep);
+    record.halfmove_clock = halfmove;
+    record.fullmove_number = fullmove;
+  }
+  if (!reader.trailing_bits_zero()) {
+    error = "original FEN column has nonzero padding";
+    return false;
+  }
+  return true;
+}
+
 std::uint64_t occupancy_of(const Board& board) {
   std::uint64_t occupancy = 0;
   for (std::size_t square = 0; square < board.size(); ++square) {
@@ -194,12 +349,12 @@ struct FrameHeader {
   std::uint32_t record_count = 0;
   std::uint16_t column_count = 0;
   std::uint16_t flags = 0;
-  std::array<ColumnDescriptor, kFrameColumnCount> columns{};
+  std::array<ColumnDescriptor, kFrameMaxColumns> columns{};
 };
 
 bool parse_frame_descriptors(std::span<const std::uint8_t> bytes,
                              FrameHeader& header, std::string& error) {
-  if (bytes.size() < kFrameHeaderBytes) {
+  if (bytes.size() < 12) {
     error = "frame header is truncated";
     return false;
   }
@@ -211,18 +366,21 @@ bool parse_frame_descriptors(std::span<const std::uint8_t> bytes,
     error = "frame header fields are truncated";
     return false;
   }
-  if (header.flags != 0 || header.column_count != kFrameColumnCount ||
+  if (header.flags != 0 ||
+      (header.column_count != kFrameColumnCount &&
+       header.column_count != kFrameColumnCountV3) ||
       header.record_count == 0) {
     error = "invalid frame header fields";
     return false;
   }
+  const std::size_t header_bytes = frame_header_bytes(header.column_count);
   if (header.frame_bytes != bytes.size() ||
-      header.frame_bytes < kFrameHeaderBytes) {
+      header.frame_bytes < header_bytes) {
     error = "frame byte count does not match the encoded frame";
     return false;
   }
   std::uint64_t total_payload = 0;
-  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+  for (std::size_t index = 0; index < header.column_count; ++index) {
     ColumnDescriptor& column = header.columns[index];
     if (offset + kColumnDescriptorBytes > bytes.size()) {
       error = "column descriptor is truncated";
@@ -237,25 +395,28 @@ bool parse_frame_descriptors(std::span<const std::uint8_t> bytes,
       return false;
     }
     column.reserved = reserved;
-    if (column.id != index + 1 ||
-        column.codec != kCodecStaticArithmetic || column.reserved != 0) {
+    const std::uint8_t expected_codec =
+        index < kFrameColumnCount ? kCodecStaticArithmetic
+                                  : kCodecRawMetadata;
+    if (column.id != index + 1 || column.codec != expected_codec ||
+        column.reserved != 0) {
       error = "unsupported or invalid column descriptor";
       return false;
     }
     total_payload += column.stored_bytes;
   }
-  if (kFrameHeaderBytes + total_payload != header.frame_bytes) {
+  if (header_bytes + total_payload != header.frame_bytes) {
     error = "frame payload sizes do not add up";
     return false;
   }
   return true;
 }
 
-std::array<std::span<const std::uint8_t>, kFrameColumnCount> column_payloads(
+std::array<std::span<const std::uint8_t>, kFrameMaxColumns> column_payloads(
     std::span<const std::uint8_t> bytes, const FrameHeader& header) {
-  std::array<std::span<const std::uint8_t>, kFrameColumnCount> spans;
-  std::size_t offset = kFrameHeaderBytes;
-  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+  std::array<std::span<const std::uint8_t>, kFrameMaxColumns> spans;
+  std::size_t offset = frame_header_bytes(header.column_count);
+  for (std::size_t index = 0; index < header.column_count; ++index) {
     const std::size_t length = header.columns[index].stored_bytes;
     spans[index] = bytes.subspan(offset, length);
     offset += length;
@@ -286,24 +447,36 @@ bool encode_frame(std::span<const Record> records, const Model& model,
       return false;
     }
     if (!record_supported_by_schema(records[index], model.schema_id)) {
-      error = "record " + std::to_string(index) +
-              ": missing score is not supported by schema " +
-              std::to_string(model.schema_id);
+      error = "record " + std::to_string(index) + ": ";
+      if (records[index].has_original_fen &&
+          model.schema_id != kSchemaIdV3) {
+        error += "original FEN metadata is not supported by schema " +
+                 std::to_string(model.schema_id);
+      } else {
+        error += "missing score is not supported by schema " +
+                 std::to_string(model.schema_id);
+      }
       return false;
     }
   }
 
-  std::array<std::vector<std::uint8_t>, kFrameColumnCount> payloads;
+  const bool metadata_column = model.schema_id == kSchemaIdV3;
+  const std::size_t column_count =
+      metadata_column ? kFrameColumnCountV3 : kFrameColumnCount;
+  std::array<std::vector<std::uint8_t>, kFrameMaxColumns> payloads;
   payloads[0] = encode_occupancy_column(records, model);
   payloads[1] = encode_pieces_column(records, model);
   payloads[2] = encode_meta_column(records, model);
   payloads[3] = encode_score_column(records, model);
   payloads[4] = encode_result_column(records, model);
+  if (metadata_column) {
+    payloads[5] = encode_original_fen_column(records);
+  }
 
-  std::uint64_t total_bytes = kFrameHeaderBytes;
-  for (const auto& payload : payloads) {
-    total_bytes += payload.size();
-    if (payload.size() > std::numeric_limits<std::uint32_t>::max()) {
+  std::uint64_t total_bytes = frame_header_bytes(column_count);
+  for (std::size_t index = 0; index < column_count; ++index) {
+    total_bytes += payloads[index].size();
+    if (payloads[index].size() > std::numeric_limits<std::uint32_t>::max()) {
       error = "column payload is too large";
       return false;
     }
@@ -317,16 +490,17 @@ bool encode_frame(std::span<const Record> records, const Model& model,
   bytes.reserve(static_cast<std::size_t>(total_bytes));
   append_u32(bytes, static_cast<std::uint32_t>(total_bytes));
   append_u32(bytes, static_cast<std::uint32_t>(records.size()));
-  append_u16(bytes, static_cast<std::uint16_t>(kFrameColumnCount));
+  append_u16(bytes, static_cast<std::uint16_t>(column_count));
   append_u16(bytes, 0);
-  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+  for (std::size_t index = 0; index < column_count; ++index) {
     bytes.push_back(static_cast<std::uint8_t>(index + 1));
-    bytes.push_back(kCodecStaticArithmetic);
+    bytes.push_back(index < kFrameColumnCount ? kCodecStaticArithmetic
+                                              : kCodecRawMetadata);
     append_u16(bytes, 0);
     append_u32(bytes, static_cast<std::uint32_t>(payloads[index].size()));
   }
-  for (const auto& payload : payloads) {
-    append_bytes(bytes, payload);
+  for (std::size_t index = 0; index < column_count; ++index) {
+    append_bytes(bytes, payloads[index]);
   }
   output.bytes = std::move(bytes);
   output.record_count = static_cast<std::uint32_t>(records.size());
@@ -337,6 +511,12 @@ bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
                   std::vector<Record>& records, std::string& error) {
   FrameHeader header;
   if (!parse_frame_descriptors(bytes, header, error)) {
+    return false;
+  }
+  const std::size_t expected_columns =
+      model.schema_id == kSchemaIdV3 ? kFrameColumnCountV3 : kFrameColumnCount;
+  if (header.column_count != expected_columns) {
+    error = "frame column count does not match schema";
     return false;
   }
   const auto payloads = column_payloads(bytes, header);
@@ -444,7 +624,7 @@ bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
       const std::uint32_t bit_length = decode_symbol(
           decoder, model.score_row(), symbols, always_allowed);
       if (bit_length == kMissingScoreSymbol) {
-        if (model.schema_id != kSchemaIdV2) {
+        if (model.schema_id == kSchemaIdV1) {
           error = "missing score symbol in schema 1 frame";
           return false;
         }
@@ -503,6 +683,12 @@ bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
         }
         record.result_basis = static_cast<std::uint16_t>(basis);
       }
+    }
+  }
+
+  if (model.schema_id == kSchemaIdV3) {
+    if (!decode_original_fen_column(payloads[5], count, records, error)) {
+      return false;
     }
   }
 

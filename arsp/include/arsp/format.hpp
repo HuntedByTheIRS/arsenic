@@ -8,19 +8,27 @@ namespace arsp {
 inline constexpr std::uint16_t kFormatVersion = 1;
 inline constexpr std::uint16_t kSchemaIdV1 = 1;
 inline constexpr std::uint16_t kSchemaIdV2 = 2;
+inline constexpr std::uint16_t kSchemaIdV3 = 3;
 inline constexpr std::uint16_t kCurrentSchemaId = kSchemaIdV2;
 inline constexpr std::uint16_t kModelVersionV1 = 1;
 inline constexpr std::uint16_t kModelVersionV2 = 2;
+inline constexpr std::uint16_t kModelVersionV3 = 3;
 inline constexpr std::uint16_t kCurrentModelVersion = kModelVersionV2;
 inline constexpr std::uint16_t kModelNormalizeTotal = 32768;
 
 inline constexpr std::size_t kShardHeaderBytes = 64;
 inline constexpr std::size_t kFrameHeaderBytes = 52;
 inline constexpr std::size_t kFrameColumnCount = 5;
+inline constexpr std::size_t kFrameColumnCountV3 = 6;
+inline constexpr std::size_t kFrameMaxColumns = 6;
 inline constexpr std::size_t kColumnDescriptorBytes = 8;
 inline constexpr std::size_t kDirectoryEntryBytes = 16;
 inline constexpr std::size_t kShardTrailerBytes = 32;
 inline constexpr std::uint32_t kDefaultFrameRecords = 16384;
+
+constexpr std::size_t frame_header_bytes(std::size_t column_count) {
+  return 12 + column_count * kColumnDescriptorBytes;
+}
 
 inline constexpr std::uint32_t kNModelSymbols = 33;
 inline constexpr std::uint32_t kOccupancySymbols = 256;
@@ -65,17 +73,26 @@ inline constexpr std::size_t kModelTableEntriesV1 =
 inline constexpr std::size_t kModelTableEntriesV2 =
     kNEntries + kOccupancyEntries + kPieceEntries + kCastlingEntries +
     kEpEntries + kScoreEntriesV2 + kResultEntriesV2;
+inline constexpr std::size_t kModelTableEntriesV3 = kModelTableEntriesV2;
 
 inline constexpr std::size_t kModelHeaderBytes = 64;
 
 constexpr bool is_supported_schema(std::uint16_t schema_id) {
-  return schema_id == kSchemaIdV1 || schema_id == kSchemaIdV2;
+  return schema_id == kSchemaIdV1 || schema_id == kSchemaIdV2 ||
+         schema_id == kSchemaIdV3;
 }
 
 constexpr std::size_t model_table_entries(std::uint16_t schema_id) {
-  return schema_id == kSchemaIdV1
-             ? kModelTableEntriesV1
-             : (schema_id == kSchemaIdV2 ? kModelTableEntriesV2 : 0);
+  if (schema_id == kSchemaIdV1) {
+    return kModelTableEntriesV1;
+  }
+  if (schema_id == kSchemaIdV2) {
+    return kModelTableEntriesV2;
+  }
+  if (schema_id == kSchemaIdV3) {
+    return kModelTableEntriesV3;
+  }
+  return 0;
 }
 
 constexpr std::size_t model_file_bytes(std::uint16_t schema_id) {
@@ -83,7 +100,13 @@ constexpr std::size_t model_file_bytes(std::uint16_t schema_id) {
 }
 
 constexpr std::uint16_t model_version_for_schema(std::uint16_t schema_id) {
-  return schema_id == kSchemaIdV1 ? kModelVersionV1 : kModelVersionV2;
+  if (schema_id == kSchemaIdV1) {
+    return kModelVersionV1;
+  }
+  if (schema_id == kSchemaIdV2) {
+    return kModelVersionV2;
+  }
+  return schema_id == kSchemaIdV3 ? kModelVersionV3 : 0;
 }
 
 constexpr std::uint32_t score_symbols_for_schema(std::uint16_t schema_id) {
@@ -104,9 +127,11 @@ enum class ColumnId : std::uint8_t {
   Meta = 3,
   Score = 4,
   Result = 5,
+  OriginalFen = 6,
 };
 
 inline constexpr std::uint8_t kCodecStaticArithmetic = 1;
+inline constexpr std::uint8_t kCodecRawMetadata = 2;
 
 inline constexpr std::array<std::uint8_t, 4> kShardMagic = {
     0x41, 0x52, 0x53, 0x50};

@@ -89,9 +89,12 @@ occurrence; the default is frame scope, and shard scope covers all frames in
 one sealed shard with a 128-bit in-memory key set. Duplicates across separate
 pack invocations are not tracked globally. Each sealed shard is written to a
 temporary path and renamed after its footer, model file, and manifest entry
-are ready. `--jobs N` sets frame encoding or decoding workers for `pack`,
-`decode`, and `verify` (default: hardware threads); shard-scope dedup keeps
-pack single-threaded for identical shard boundaries.
+are ready. `--preserve-fen` selects schema 3 and stores the original FEN side,
+raw castling rights, raw en passant square, halfmove clock, and fullmove number
+in column 6 for lossless `decode`; use `--dedup none` if records that differ
+only in counters must all survive. `--jobs N` sets frame encoding or decoding
+workers for `pack`, `decode`, and `verify` (default: hardware threads);
+shard-scope dedup keeps pack single-threaded for identical shard boundaries.
 
 ## Native datagen output
 
@@ -116,11 +119,15 @@ a merged dataset, and runs `arsp bullet` to produce shuffled BulletFormat data.
 
 ## Models
 
-Two models are committed. `arsp/models/default-v2.arspm` (schema 2, SHA-256
+Three models are committed. `arsp/models/default-v2.arspm` (schema 2, SHA-256
 `f16d10ee5dcc1a68a436532a94deeca3331dfb743087893ed312151170683854`) is the
 default for new datasets and handles both three-column and two-column records.
 It was trained on 487,508 sampled positions, with a quarter of them stripped
-to two-column form. `arsp/models/default-v1.arspm` (schema 1, SHA-256
+to two-column form. `arsp/models/default-v3.arspm` (schema 3, SHA-256
+`19aa5338200e2e65d889ef84c6f966b5599f708fe5a511b268d6ae67a4fd393c`) uses the
+same frequency tables as schema 2 and adds the codec 2 original-FEN column; it
+is selected automatically by `--preserve-fen`. `arsp/models/default-v1.arspm`
+(schema 1, SHA-256
 `503cf78388a2ab499b86c617119a6e968fed21e61d04d29c63dd856d2964a17a`) stays
 available for existing schema 1 datasets.
 
@@ -137,7 +144,13 @@ Schema 2 accepts both `FEN | score | result` and `FEN | result` input lines.
 Missing scores are stored as such and decoded back to two-column lines. Use
 `model train --schema 1` when appending to an existing schema 1 dataset, which
 does not encode missing scores. A dataset keeps one schema id; appending a
-shard from a different schema is rejected.
+shard from a different schema is rejected. Schema 3 also accepts two-column
+lines and carries the optional original-FEN metadata column. Metadata adds one
+presence bit per record, seven fixed bits and two ULEB128 counters when
+present, typically about three bytes per position; records without metadata
+cost one bit. Canonical training fields and duplicate keys are unchanged, and
+decoding a metadata record reproduces its original FEN, side, counters,
+white-relative score, and result.
 
 Shards reference their model by SHA-256, and a dataset can hold shards encoded
 with different models of the same schema. `ARSP_MODEL` overrides the default

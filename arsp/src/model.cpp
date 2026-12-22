@@ -464,8 +464,12 @@ std::string default_model_path(const char* argv0, std::uint16_t schema_id) {
     return env;
   }
   namespace fs = std::filesystem;
-  const char* name =
-      schema_id == kSchemaIdV1 ? "default-v1.arspm" : "default-v2.arspm";
+  const char* name = "default-v2.arspm";
+  if (schema_id == kSchemaIdV1) {
+    name = "default-v1.arspm";
+  } else if (schema_id == kSchemaIdV3) {
+    name = "default-v3.arspm";
+  }
   std::vector<fs::path> candidates;
   candidates.push_back(fs::path("arsp") / "models" / name);
   std::error_code error;

@@ -170,6 +170,44 @@ int main(int argc, char** argv) {
         "cli decode limit parallel");
   check(files_equal(limited, limited_parallel),
         "parallel limited decode matches sequential output");
+
+  // Schema 3 original-FEN metadata.
+  const fs::path preserve_input = directory / "preserve.txt";
+  {
+    std::ofstream out(preserve_input, std::ios::binary | std::ios::trunc);
+    out << "r3k2r/8/8/8/8/8/8/R3K2R b KQkq e3 5 12 | 50 | 1/2-1/2\n"
+        << "4k3/8/8/8/8/8/8/4K3 w - - 17 99 | 0 | 1-0\n";
+  }
+  const fs::path model3 = directory / "model3.arspm";
+  check(run_command(cli_q + " model train --schema 3 --input " +
+                    quote(preserve_input) + " --output " + quote(model3)) ==
+            0,
+        "cli schema 3 model train");
+  const fs::path preserve_dataset = directory / "preserve_dataset";
+  check(run_command(cli_q + " pack --input " + quote(preserve_input) +
+                    " --dataset " + quote(preserve_dataset) + " --model " +
+                    quote(model3) + " --preserve-fen --dedup none") == 0,
+        "cli pack preserve fen");
+  check(arsp::load_manifest((preserve_dataset / "manifest.json").string(),
+                            manifest, manifest_error),
+        "cli preserve manifest: " + manifest_error);
+  check(manifest.schema_id == arsp::kSchemaIdV3, "cli preserve schema 3");
+  const fs::path preserve_out = directory / "preserve_out.txt";
+  check(run_command(cli_q + " decode --dataset " + quote(preserve_dataset) +
+                    " --out " + quote(preserve_out)) == 0,
+        "cli decode preserve fen");
+  check(files_equal(preserve_input, preserve_out),
+        "preserve fen text roundtrip");
+  check(run_command(cli_q + " verify --dataset " + quote(preserve_dataset) +
+                    " --jobs 2") == 0,
+        "cli verify preserve fen");
+  check(run_command(cli_q + " pack --input " + quote(preserve_input) +
+                    " --dataset " + quote(directory / "preserve_bad") +
+                    " --model " + model_q + " --preserve-fen") != 0,
+        "cli preserve fen rejects schema 2 model");
+  check(arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                            manifest_error),
+        "cli manifest reload after preserve: " + manifest_error);
   check(run_command(cli_q + " model train --schema 1 --input " + input_q +
                     " --output " + quote(directory / "legacy.arspm")) != 0,
         "cli schema 1 model rejects two-column input");

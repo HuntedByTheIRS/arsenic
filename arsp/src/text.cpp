@@ -100,7 +100,8 @@ unsigned char swap_color_code(unsigned char code) {
 
 }  // namespace
 
-bool parse_text_line(std::string_view line, Record& record, std::string& error) {
+bool parse_text_line(std::string_view line, Record& record, std::string& error,
+                     bool preserve_original) {
   const std::string_view cleaned = trim(line);
   if (cleaned.empty()) {
     error = "empty line";
@@ -163,10 +164,15 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
   std::uint8_t castling =
       static_cast<std::uint8_t>(parsed->castling_rights());
   std::int8_t ep_file = -1;
+  std::uint8_t original_ep = 0;
   if (parsed->ep_square() != trioxide::types::Square::None) {
     ep_file = static_cast<std::int8_t>(
         trioxide::types::file_of(parsed->ep_square()));
+    original_ep = static_cast<std::uint8_t>(
+        static_cast<int>(parsed->ep_square()) + 1);
   }
+  const std::uint8_t original_castling = castling;
+  const bool original_black_to_move = black_to_move;
 
   if (black_to_move) {
     Board flipped{};
@@ -204,6 +210,14 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
   result.result_basis = basis;
   result.castling = castling;
   result.ep_file = ep_file;
+  if (preserve_original) {
+    result.has_original_fen = true;
+    result.original_black_to_move = original_black_to_move;
+    result.original_castling = original_castling;
+    result.original_ep = original_ep;
+    result.halfmove_clock = parsed->halfmove_clock();
+    result.fullmove_number = parsed->fullmove_number();
+  }
   if (!validate_record(result, error)) {
     return false;
   }
@@ -215,17 +229,29 @@ bool record_supported_by_schema(const Record& record, std::uint16_t schema_id) {
   if (!is_supported_schema(schema_id)) {
     return false;
   }
+  if (record.has_original_fen && schema_id != kSchemaIdV3) {
+    return false;
+  }
   return schema_id != kSchemaIdV1 || record.has_score;
 }
 
 std::string format_fen(const Record& record) {
+  const bool original_black =
+      record.has_original_fen && record.original_black_to_move;
+  const auto display_code = [&](int rank, int file) -> std::uint8_t {
+    if (!original_black) {
+      return record.board[static_cast<std::size_t>(rank * 8 + file)];
+    }
+    const std::uint8_t code = record.board[static_cast<std::size_t>(
+        (7 - rank) * 8 + file)];
+    return swap_color_code(code);
+  };
   std::string fen;
   fen.reserve(96);
   for (int rank = 7; rank >= 0; --rank) {
     int empty = 0;
     for (int file = 0; file < 8; ++file) {
-      const std::uint8_t code =
-          record.board[static_cast<std::size_t>(rank * 8 + file)];
+      const std::uint8_t code = display_code(rank, file);
       if (code == 0) {
         ++empty;
         continue;
@@ -243,45 +269,73 @@ std::string format_fen(const Record& record) {
       fen.push_back('/');
     }
   }
-  fen += " w ";
-  if (record.castling == 0) {
+  fen += original_black ? " b " : " w ";
+  const std::uint8_t castling =
+      record.has_original_fen ? record.original_castling : record.castling;
+  if (castling == 0) {
     fen.push_back('-');
   } else {
     static constexpr std::string_view kCastleLetters = "KQkq";
     for (int bit = 0; bit < 4; ++bit) {
-      if ((record.castling & (1u << bit)) != 0) {
+      if ((castling & (1u << bit)) != 0) {
         fen.push_back(kCastleLetters[static_cast<std::size_t>(bit)]);
       }
     }
   }
   fen.push_back(' ');
-  if (record.ep_file < 0) {
+  if (record.has_original_fen) {
+    if (record.original_ep == 0) {
+      fen.push_back('-');
+    } else {
+      const int square = static_cast<int>(record.original_ep) - 1;
+      fen.push_back(static_cast<char>('a' + square % 8));
+      fen.push_back(static_cast<char>('1' + square / 8));
+    }
+  } else if (record.ep_file < 0) {
     fen.push_back('-');
   } else {
     fen.push_back(static_cast<char>('a' + record.ep_file));
     fen.push_back('6');
   }
-  fen += " 0 1";
+  fen.push_back(' ');
+  if (record.has_original_fen) {
+    fen += std::to_string(record.halfmove_clock);
+    fen.push_back(' ');
+    fen += std::to_string(record.fullmove_number);
+  } else {
+    fen += "0 1";
+  }
   return fen;
 }
 
 std::string format_text_line(const Record& record) {
   std::string line = format_fen(record);
+  const bool invert =
+      record.has_original_fen && record.original_black_to_move;
   if (record.has_score) {
     line += " | ";
-    line += std::to_string(record.score);
+    if (invert) {
+      const std::int64_t negated =
+          -static_cast<std::int64_t>(record.score);
+      line += std::to_string(negated);
+    } else {
+      line += std::to_string(record.score);
+    }
   }
   line += " | ";
-  if (record.result_basis == 0) {
+  const std::uint16_t basis =
+      invert ? static_cast<std::uint16_t>(10000 - record.result_basis)
+             : record.result_basis;
+  if (basis == 0) {
     line += "0-1";
-  } else if (record.result_basis == 5000) {
+  } else if (basis == 5000) {
     line += "1/2-1/2";
-  } else if (record.result_basis == 10000) {
+  } else if (basis == 10000) {
     line += "1-0";
   } else {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.4f",
-                  static_cast<double>(record.result_basis) / 10000.0);
+                  static_cast<double>(basis) / 10000.0);
     line += buffer;
   }
   return line;
