@@ -2619,7 +2619,7 @@ class TTestService:
             if not legacy_relative.endswith(".txt.gz"):
                 continue
             shard_path = root / legacy_relative
-            if not legacy_relative or not shard_path.is_file():
+            if not legacy_relative or not shard_path.is_file() or shard_path.stat().st_size <= 0:
                 continue
             try:
                 with gzip.open(shard_path, "rt", encoding="utf-8") as archive:
@@ -2668,17 +2668,35 @@ class TTestService:
             ):
                 continue
             arsp_by_batch.setdefault(int(batch_text), []).append((relative, entry))
-        pending = [
-            int(row["id"])
-            for row in rows
-            if int(row.get("positions") or 0) > 0 and int(row["id"]) not in arsp_by_batch
-        ]
+        pending: list[int] = []
+        unrecoverable: list[int] = []
+        for row in rows:
+            batch_id = int(row["id"])
+            if int(row.get("positions") or 0) <= 0 or batch_id in arsp_by_batch:
+                continue
+            relative = str(row.get("shard_path") or "")
+            legacy_path = root / relative
+            if (
+                relative.endswith(".txt.gz")
+                and legacy_path.is_file()
+                and legacy_path.stat().st_size > 0
+            ):
+                pending.append(batch_id)
+            else:
+                unrecoverable.append(batch_id)
         if pending:
             self.note(
                 "selfplay ARSP migration kept legacy files: missing ARSP shards for "
                 f"batches {pending[:5]}"
             )
             return
+        for batch_id in unrecoverable:
+            self.db.update_selfplay_batch_shard(batch_id, "", "")
+        if unrecoverable:
+            self.note(
+                "selfplay ARSP migration cleared accepted batches with missing legacy "
+                f"shards: {unrecoverable[:5]}"
+            )
         for row in rows:
             batch_id = int(row["id"])
             if int(row.get("positions") or 0) <= 0:

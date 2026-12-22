@@ -2572,10 +2572,31 @@ class TTestCase(unittest.TestCase):
             cpu_model="",
             now=now,
         )
+        unrecoverable = self.db.claim_selfplay_batch(
+            int(user["id"]), "legacy_migrate", 1, now + 1
+        )
+        unrecoverable_id = int(unrecoverable["id"])
+        self.db.accept_selfplay_batch(
+            batch_id=unrecoverable_id,
+            keys=["legacy-key-2"],
+            positions=2,
+            added=2,
+            duplicates=0,
+            raw_bytes=20,
+            shard_path=f"shards/shard-{unrecoverable_id:06d}.txt.gz",
+            shard_sha256="legacy-sha-2",
+            games=1,
+            duration_ms=0,
+            worker_name="w",
+            worker_threads=1,
+            cpu_model="",
+            now=now + 1,
+        )
         root = self.config.selfplay_publish_dir
         legacy_shard = root / "shards" / "shard-000001.txt.gz"
         legacy_shard.parent.mkdir(parents=True, exist_ok=True)
         legacy_shard.write_bytes(b"legacy")
+        (root / "shards" / f"shard-{unrecoverable_id:06d}.txt.gz").write_bytes(b"")
         combined = root / "arsenic-selfplay.txt.gz"
         combined.write_bytes(b"combined")
         legacy_index = root / "index" / "legacy"
@@ -2624,6 +2645,10 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(row["binary_path"], "")
         self.assertEqual(int(row["binary_bytes"]), 0)
         self.assertTrue(arsp_shard.is_file())
+        unrecoverable_row = self.db.selfplay_batch_by_id(unrecoverable_id)
+        assert unrecoverable_row is not None
+        self.assertEqual(unrecoverable_row["shard_path"], "")
+        self.assertEqual(unrecoverable_row["binary_path"], "")
 
     def test_selfplay_worker_opening_book_detection(self) -> None:
         from ttest import selfplay_worker
