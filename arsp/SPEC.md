@@ -192,10 +192,13 @@ not a sealed shard and must be rejected.
 
 ### Shard integrity
 
-The manifest stores the SHA-256 of each complete shard file. Readers and
-verification tools check it before trusting the file. Structural validation
-also checks every field above, including reserved fields, sizes, frame
-offsets, and record totals.
+The manifest stores the SHA-256 of each complete shard file. Verification
+tools and downloaders check it before treating a shard as trusted. Decoders
+validate the header, trailer, directory, model hash, and frame records without
+rehashing whole files on the hot path.
+
+Structural validation also checks every field above, including reserved
+fields, sizes, frame offsets, and record totals.
 
 ## Model file
 
