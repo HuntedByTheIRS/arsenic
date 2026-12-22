@@ -17,6 +17,7 @@ from pathlib import Path
 
 nnue_default_base = "https://files.spectoria.dev/arsenic-nnue"
 nnue_default_url = f"{nnue_default_base}/arsenic.nnue"
+nnue_user_agent = "ArsenicNNUEBuild/1.0"
 
 
 def sha256_file(path: Path) -> str:
@@ -29,9 +30,10 @@ def sha256_file(path: Path) -> str:
 
 def download(url: str, output: Path) -> None:
     last_error: Exception | None = None
+    request = urllib.request.Request(url, headers={"User-Agent": nnue_user_agent})
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(url, timeout=20) as response:
+            with urllib.request.urlopen(request, timeout=20) as response:
                 with output.open("wb") as handle:
                     shutil.copyfileobj(response, handle)
             return
@@ -82,7 +84,7 @@ def prepare_nnue(root: Path, build_dir: Path) -> None:
             try:
                 download(manifest_url, manifest_tmp)
                 os.replace(manifest_tmp, manifest_file)
-            except (OSError, urllib.error.URLError, ValueError):
+            except (OSError, urllib.error.URLError, ValueError) as error:
                 try:
                     manifest_tmp.unlink()
                 except FileNotFoundError:
@@ -100,7 +102,8 @@ def prepare_nnue(root: Path, build_dir: Path) -> None:
                     expected = sha256_file(net_file)
                 else:
                     raise SystemExit(
-                        f"error: couldn't fetch {manifest_url}; set NNUE_SHA256=<sha256> or NNUE_FILE=/path/to/net.nnue"
+                        f"error: couldn't fetch {manifest_url} ({error}); "
+                        "set NNUE_SHA256=<sha256> or NNUE_FILE=/path/to/net.nnue"
                     )
             if not expected:
                 expected = manifest_sha(manifest_file)
@@ -117,12 +120,12 @@ def prepare_nnue(root: Path, build_dir: Path) -> None:
                 pass
             try:
                 download(url, temporary)
-            except (OSError, urllib.error.URLError, ValueError):
+            except (OSError, urllib.error.URLError, ValueError) as error:
                 try:
                     temporary.unlink()
                 except FileNotFoundError:
                     pass
-                raise SystemExit(f"error: failed to download NNUE network from {url}")
+                raise SystemExit(f"error: failed to download NNUE network from {url} ({error})")
             actual = sha256_file(temporary)
             if actual != expected:
                 try:
