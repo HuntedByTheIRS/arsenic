@@ -5,13 +5,14 @@
 - `libtrioxide/` is the shared low-level library. It owns board representation, move generation, search, evaluation, tablebases, UCI plumbing, and other core engine code. Engines pass in their own values and get a struct back.
 - `engines/arsenic/` is the depth and long-time-control engine.
 - `engines/ratsbane/` is the blitz and bullet engine.
+- `arsp/` is the compressed position storage library, CLI, format specification, model, and tests.
 - `build.py` generates `build/build.ninja` from the component `sub-build.py` scripts and runs Ninja. Do not edit `build/` by hand; it is regenerated on every build.
 
 ## Build system
 
 - All builds go through `python3 build.py` (use `python` on Windows). Do not add CMake or Meson.
 - Project version is the `VERSION` variable at the top of `build.py`. It reaches C++ as `TRIOXIDE_VERSION` and is shown at the top of `README.md`.
-- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
+- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `arsp`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
 - `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
 - `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.py`.
 - Sub-builders discover `*.cpp` files automatically, so new source files need no registration.
@@ -33,7 +34,7 @@
 
 ## Tests and verification
 
-- Tests are `*.cpp` files in `libtrioxide/tests/` or `engines/<name>/tests/`. Each is built and run by `python3 build.py test`.
+- Tests are `*.cpp` files in `libtrioxide/tests/`, `engines/<name>/tests/`, or `arsp/tests/`. Each is built and run by `python3 build.py test`.
 - Run `python3 build.py --check` and `python3 build.py test` before claiming a change works. Check with `python3 build.py --sanitizers test` when touching bit arithmetic or memory handling.
 - Perft counts are the ground truth for move generation changes. Report the position and node counts you checked.
 - Use debug builds (the default) when debugging, and `--release --native` when measuring speed for Ratsbane.

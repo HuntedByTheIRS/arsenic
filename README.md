@@ -138,6 +138,7 @@ python3 build.py --release --native --pgo  # profile-guided release build
 python3 build.py arsenic        # build only arsenic (and libtrioxide)
 python3 build.py ratsbane       # build only ratsbane (and libtrioxide)
 python3 build.py datagen        # build the native NNUE self-play datagen tool
+python3 build.py arsp           # build the ARSP position storage tool
 python3 build.py net            # download the public self-play dataset for NNUE training
 python3 build.py --check        # syntax and warning check only, builds nothing
 python3 build.py test           # build and run tests
@@ -196,6 +197,7 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
+arsp/                    ARSP position storage spec, library, CLI, model, and tests
 tools/                   match harness, native NNUE datagen, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow

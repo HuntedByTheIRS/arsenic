@@ -21,6 +21,7 @@ python3 build.py --sanitizers   # add ASan + UBSan
 python3 build.py --native       # optimize for the host CPU
 python3 build.py ratsbane       # build only ratsbane
 python3 build.py arsenic        # build only arsenic
+python3 build.py arsp           # build only the ARSP position storage tool
 python3 build.py --check        # check for warnings/errors, build nothing
 python3 build.py test           # build and run tests
 python3 build.py --check test   # check code, then build and run tests
@@ -55,6 +56,7 @@ engines/
   ratsbane/              Ratsbane engine sources and tests
     include/ratsbane/    Ratsbane-specific headers
   sub-build.py           emits Ninja rules for every engine
+arsp/                    ARSP position storage spec, library, CLI, model, and tests
 tools/                   NNUE tooling, match harness, book and opening generators
 ttest/                   Trioxide Test Flask application, worker, CLI, and tests
 STYLEGUIDE.md            code and file conventions
