@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "arsp/binary.hpp"
+#include "arsp/dedup.hpp"
 #include "arsp/format.hpp"
 #include "arsp/frame.hpp"
 #include "arsp/manifest.hpp"
@@ -59,6 +60,7 @@ void print_usage(std::ostream& out) {
       << "  --frame-records N       records per frame (default 16384)\n"
       << "  --shard-bytes N         start a new shard past this size (default 67108864,\n"
       << "                          0 means one shard for the whole run)\n"
+      << "  --dedup none|frame|shard  drop duplicate canonical keys (default frame)\n"
       << "\n"
       << "decode options:\n"
       << "  --dataset DIR | --shard FILE\n"
@@ -237,6 +239,8 @@ bool load_dataset_model(const fs::path& dataset, const DatasetManifest& manifest
   return true;
 }
 
+enum class DedupMode { None, Frame, Shard };
+
 struct PackState {
   fs::path dataset;
   std::string model_path;
@@ -253,6 +257,9 @@ struct PackState {
   std::uint32_t frame_records = arsp::kDefaultFrameRecords;
   std::uint64_t shard_bytes = kDefaultShardBytes;
   std::vector<Record> frame;
+  DedupMode dedup_mode = DedupMode::Frame;
+  arsp::PositionKeySet dedup;
+  std::uint64_t skipped_duplicates = 0;
   std::uint64_t appended_positions = 0;
   std::uint64_t appended_bytes = 0;
   std::uint32_t appended_shards = 0;
@@ -457,11 +464,20 @@ bool flush_frame(PackState& state, std::string& error) {
     if (!start_shard(state, error)) {
       return false;
     }
+    if (state.dedup_mode == DedupMode::Shard) {
+      state.dedup.clear();
+      for (const Record& record : state.frame) {
+        state.dedup.insert(record);
+      }
+    }
   }
   if (!state.writer->write_frame(state.frame, state.model, error)) {
     return false;
   }
   state.frame.clear();
+  if (state.dedup_mode == DedupMode::Frame) {
+    state.dedup.clear();
+  }
   return true;
 }
 
@@ -518,6 +534,21 @@ int command_pack(int argc, char** argv) {
         return 1;
       }
       state.shard_bytes = shard_bytes;
+    } else if (flag == "--dedup") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      if (value == "none") {
+        state.dedup_mode = DedupMode::None;
+      } else if (value == "frame") {
+        state.dedup_mode = DedupMode::Frame;
+      } else if (value == "shard") {
+        state.dedup_mode = DedupMode::Shard;
+      } else {
+        std::cerr << "error: --dedup must be none, frame, or shard\n";
+        return 1;
+      }
     } else {
       std::cerr << "error: unknown pack option: " << flag << '\n';
       return 1;
@@ -599,6 +630,11 @@ int command_pack(int argc, char** argv) {
       break;
     }
     ++parsed_records;
+    if (state.dedup_mode != DedupMode::None &&
+        !state.dedup.insert(record)) {
+      ++state.skipped_duplicates;
+      continue;
+    }
     state.frame.push_back(record);
     if (state.frame.size() >= state.frame_records) {
       if (!flush_frame(state, error)) {
@@ -636,7 +672,11 @@ int command_pack(int argc, char** argv) {
             << state.appended_shards << " shard(s), " << state.appended_bytes
             << " bytes (" << format_ratio(state.appended_bytes,
                                            state.appended_positions)
-            << " B/pos); dataset has " << state.manifest.positions
+            << " B/pos)";
+  if (state.skipped_duplicates != 0) {
+    std::cout << ", skipped " << state.skipped_duplicates << " duplicates";
+  }
+  std::cout << "; dataset has " << state.manifest.positions
             << " positions\n";
   return 0;
 }

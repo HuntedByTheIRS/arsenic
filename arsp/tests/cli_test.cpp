@@ -155,6 +155,60 @@ int main(int argc, char** argv) {
                     " --model " + model_q) == 0,
         "cli verify shard");
 
+  // Deduplication scopes.
+  const fs::path dedup_input = directory / "dedup.txt";
+  {
+    std::ofstream out(dedup_input, std::ios::binary | std::ios::trunc);
+    out << "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 10 | 1-0\n"
+        << "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | 0 | 1/2-1/2\n"
+        << "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 20 | 0-1\n"
+        << "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1 | 5 | 1-0\n"
+        << "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | 7 | 0-1\n"
+        << "8/8/8/8/8/8/4P3/4K1k1 w - - 0 1 | 0 | 1-0\n";
+  }
+  const fs::path shard_dedup_dataset = directory / "dedup_shard";
+  check(run_command(cli_q + " pack --input " + quote(dedup_input) +
+                    " --dataset " + quote(shard_dedup_dataset) + " --model " +
+                    model_q + " --frame-records 2 --shard-bytes 0 --dedup shard") ==
+            0,
+        "cli pack dedup shard");
+  check(arsp::load_manifest((shard_dedup_dataset / "manifest.json").string(),
+                            manifest, manifest_error),
+        "cli dedup manifest: " + manifest_error);
+  check(manifest.positions == 4, "cli dedup shard positions");
+  const fs::path shard_dedup_out = directory / "dedup_shard.txt";
+  check(run_command(cli_q + " decode --dataset " +
+                    quote(shard_dedup_dataset) + " --out " +
+                    quote(shard_dedup_out)) == 0,
+        "cli decode dedup shard");
+  {
+    std::ifstream in(shard_dedup_out, std::ios::binary);
+    std::string first_line;
+    std::getline(in, first_line);
+    check(first_line.find(" | 10 | 1-0") != std::string::npos,
+          "cli dedup keeps first duplicate record");
+  }
+  const fs::path frame_dedup_dataset = directory / "dedup_frame";
+  check(run_command(cli_q + " pack --input " + quote(dedup_input) +
+                    " --dataset " + quote(frame_dedup_dataset) + " --model " +
+                    model_q + " --frame-records 2 --shard-bytes 0 --dedup frame") ==
+            0,
+        "cli pack dedup frame");
+  check(arsp::load_manifest((frame_dedup_dataset / "manifest.json").string(),
+                            manifest, manifest_error),
+        "cli frame dedup manifest: " + manifest_error);
+  check(manifest.positions == 6, "cli dedup frame positions");
+  const fs::path none_dedup_dataset = directory / "dedup_none";
+  check(run_command(cli_q + " pack --input " + quote(dedup_input) +
+                    " --dataset " + quote(none_dedup_dataset) + " --model " +
+                    model_q + " --frame-records 2 --shard-bytes 0 --dedup none") ==
+            0,
+        "cli pack dedup none");
+  check(arsp::load_manifest((none_dedup_dataset / "manifest.json").string(),
+                            manifest, manifest_error),
+        "cli none dedup manifest: " + manifest_error);
+  check(manifest.positions == 6, "cli dedup none positions");
+
   // Corrupt a payload byte and expect verification to fail.
   {
     std::fstream file(shard_file, std::ios::binary | std::ios::in | std::ios::out);

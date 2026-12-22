@@ -66,8 +66,13 @@ build/arsp/arsp pack --input build/nnue/more.txt --dataset build/arsp-data
 `pack` accepts `-` as `--input` for standard input. `--frame-records N` sets
 the records per frame (default 16384), and `--shard-bytes N` starts a new shard
 once the current shard reaches that size (default 64 MiB, 0 for one shard per
-run). Each sealed shard is written to a temporary path and renamed after its
-footer, model file, and manifest entry are ready.
+run). `--dedup none|frame|shard` drops records whose canonical position key
+(board, castling, and en passant) already appeared, keeping the first
+occurrence; the default is frame scope, and shard scope covers all frames in
+one sealed shard with a 128-bit in-memory key set. Duplicates across separate
+pack invocations are not tracked globally. Each sealed shard is written to a
+temporary path and renamed after its footer, model file, and manifest entry
+are ready.
 
 ## Models
 

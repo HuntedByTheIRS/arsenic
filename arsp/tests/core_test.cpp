@@ -11,6 +11,7 @@
 #include "arsp/arithmetic.hpp"
 #include "arsp/binary.hpp"
 #include "arsp/coding.hpp"
+#include "arsp/dedup.hpp"
 #include "arsp/format.hpp"
 #include "arsp/frame.hpp"
 #include "arsp/model.hpp"
@@ -207,6 +208,32 @@ void test_text_canonicalization() {
   check(arsp::validate_record(start, error), "start validates");
 }
 
+void test_dedup_keys() {
+  const arsp::Record a =
+      must_parse("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0");
+  arsp::Record b = a;
+  b.score = 99;
+  b.result_basis = 0;
+  b.has_score = false;
+  arsp::PositionKeySet set;
+  check(set.insert(a), "dedup first insert");
+  check(set.size() == 1, "dedup size one");
+  check(!set.insert(b), "dedup ignores labels and score presence");
+  arsp::Record c = a;
+  c.castling = 0;
+  check(set.insert(c), "dedup key includes castling");
+  arsp::Record d = c;
+  d.ep_file = 3;
+  check(set.insert(d), "dedup key includes en passant");
+  arsp::Record e = d;
+  e.board[0] = 7;
+  check(set.insert(e), "dedup key includes board");
+  check(set.size() == 4, "dedup size four");
+  set.clear();
+  check(set.size() == 0, "dedup clear");
+  check(set.insert(b), "dedup insert after clear");
+}
+
 std::vector<arsp::Record> sample_records() {
   const std::array<std::string_view, 14> lines = {
       "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0",
@@ -304,6 +331,7 @@ int main() {
   test_sha256_and_hex();
   test_arithmetic_roundtrip();
   test_text_canonicalization();
+  test_dedup_keys();
   test_model_and_frame_roundtrip();
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
