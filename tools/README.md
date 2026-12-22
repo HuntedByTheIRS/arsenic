@@ -293,23 +293,17 @@ Each game derives its own seed from `--seed` and its game index, so results do n
 
 ## NNUE tooling
 
-`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It converts text data, shuffles BulletFormat data, and trains the TROXNNUE v4 dual-perspective SCReLU network (`(768 -> hidden) x2 -> 1`) with eight material output buckets, and version 5 mirrored king-bucket networks with `--format v5 --king-buckets 8` or `16`; `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.py` runs chunked self-play generation into ARSP shards, converts the merged dataset with `arsp bullet`, and runs training, export, and inspection in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, public dataset downloads, inspection, and submission; its only dependency is NumPy.
+`tools/nnue/bullet` is the Rust `arsenic-bullet` trainer built on Bullet. It trains TROXNNUE v4 dual-perspective SCReLU networks (`(768 -> hidden) x2 -> 1`) with eight material output buckets directly from ARSP datasets through a native loader that decodes frames asynchronously and prefetches through bounded queues; version 5 mirrored king-bucket networks are available with `--format v5 --king-buckets 8` or `16`. It still converts text and shuffles legacy BulletFormat files (`convert`, `shuffle`), and `arsp-export` decodes ARSP to BulletFormat for parity checks. `tools/nnue/bullet_export.py` writes the `.nnue` file. `tools/nnue/train_big.py` runs chunked self-play generation into ARSP shards, merges the shards, and trains directly from merged ARSP, then exports and inspects the network in a resumable background pipeline. `tools/nnue/validate.py` reports quantization-exact validation loss and centipawn error for a net on text data, and `tools/nnue/arsenic_nnue.py` is the Python helper for self-play data, ARSP dataset downloads, inspection, and submission; its only dependency is NumPy.
 
 ```bash
+python3 build.py arsp
 (cd tools/nnue/bullet && cargo build --release)
 python3 build.py --release --native datagen
-build/datagen/datagen --out build/nnue/selfplay.txt \
+build/datagen/datagen --format arsp --out build/nnue/selfplay.arsp \
   --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
   --workers 16 --eval handcrafted --openings tools/openings_random.txt
-~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
-  build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
-tools/nnue/bullet/target/release/arsenic-bullet convert \
-  --input build/nnue/selfplay.bullet.txt --output build/nnue/selfplay.data
-tools/nnue/bullet/target/release/arsenic-bullet shuffle \
-  --input build/nnue/selfplay.data \
-  --output build/nnue/selfplay.shuf.data --seed 1
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.shuf.data --out-dir build/nnue/bullet \
+  --arsp build/nnue/selfplay.arsp --out-dir build/nnue/bullet \
   --net-id v4_512 --hidden 512 --superbatches 50 \
   --batch-size 16384 --batches-per-superbatch 6 \
   --lr 0.001 --final-lr 0.00001 \
@@ -322,7 +316,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py inspect --net build/nnue/v4_512.nnue
 ```
 
-The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert` and `shuffle`. Self-play filters out checks and tactical moves by default, `--write-scores` keeps white-relative search scores alongside real game results, and the tuned recipe uses `--wdl 0.0` and `--eval-scale 400`; WDL blends above 0 and the older 0.3 to 0.75 taper reduced held-out accuracy in the 2026-12-21 study. `bullet_data.py` accepts `FEN | probability`, `FEN | result`, or `FEN | score | result` lines and writes Bullet text; two-column static labels keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. The trainer also supports a step schedule with `--lr-schedule step --lr-gamma 0.3 --lr-step N`, which prints the schedule and refuses a step whose last drop cannot apply. Hidden sizes up to 1024 are supported; tuning on up to 1.2M positions found 128 to 768 hidden units within about 1% cp MAE, 1024 no better, king buckets worse, so keep data volume and label depth ahead of widening layers. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. For v5 training add `--format v5 --king-buckets 8` to the trainer and `--format v5 --king-buckets 8` to `bullet_export.py`. Self-play options, the input format, conversion, tuning tables, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
+The native ARSP loader accepts `--arsp-threads`, `--arsp-prefetch`, `--arsp-shuffle`, `--arsp-chunk`, and `--arsp-seed` to tune decode workers, bounded queued frames, bounded shuffle capacity, emitted chunk size, and shuffle seed. Legacy text data still converts with `bullet_data.py` plus `arsenic-bullet convert`, then shuffles with `arsenic-bullet shuffle` for `--data`; ARSP avoids those intermediate files and the separate shuffle pass. The Bullet crate needs Cargo and the CUDA toolkit for training; `--no-default-features` builds without CUDA for `convert`, `shuffle`, and `arsp-export`. Self-play filters out checks and tactical moves by default, `--write-scores` keeps white-relative search scores alongside real game results, and the tuned recipe uses `--wdl 0.0` and `--eval-scale 400`; WDL blends above 0 and the older 0.3 to 0.75 taper reduced held-out accuracy in the 2026-12-21 study. `bullet_data.py` accepts `FEN | probability`, `FEN | result`, or `FEN | score | result` lines and writes Bullet text; two-column static labels keep the trainer defaults (`--wdl 0.0`, `--eval-scale 271.5856`) and export on that scale. The trainer also supports a step schedule with `--lr-schedule step --lr-gamma 0.3 --lr-step N`, which prints the schedule and refuses a step whose last drop cannot apply. Hidden sizes up to 1024 are supported; tuning on up to 1.2M positions found 128 to 768 hidden units within about 1% cp MAE, 1024 no better, king buckets worse, so keep data volume and label depth ahead of widening layers. The 20-game self-play example is a smoke test. Validate a candidate with `tools/match.py` against the embedded network before submitting. For v5 training add `--format v5 --king-buckets 8` to the trainer and `--format v5 --king-buckets 8` to `bullet_export.py`. Self-play options, the input format, conversion, tuning tables, quantization constants, file layout, and `EvalFile` usage are documented in `tools/nnue/README.md`.
 
 ## NNUE submissions through Trioxide Test
 
