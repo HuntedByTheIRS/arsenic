@@ -9,17 +9,17 @@
 [![Version](https://img.shields.io/badge/version-0.5.0-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.py)
-[![Milestone](https://img.shields.io/badge/milestone-0.4%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
+[![Milestone](https://img.shields.io/badge/milestone-0.5%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
 [![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
 </div>
 
 Arsenic is a post-modern competitive chess engine built around `libtrioxide`, a shared library for board state, move generation, search, evaluation, and UCI. It aims to compete at the highest engine level, and all improvements from here are focused on making it genuinely competitive against other engines. Two engines sit on top of the library and supply their own values:
 
-| Engine       | Target                        | Style                                                   |
-| ------------ | ----------------------------- | ------------------------------------------------------- |
+| Engine       | Target                         | Style                                                            |
+| ------------ | ------------------------------ | ---------------------------------------------------------------- |
 | **Arsenic**  | Highest-level competitive play | Post-modern search and evaluation with NNUE and stable clock use |
-| **Ratsbane** | Research and experiments      | Arsenic baseline plus runtime experimental scales       |
+| **Ratsbane** | Research and experiments       | Arsenic baseline plus runtime experimental scales                |
 
 Both engines speak UCI. The build scripts run on Windows, macOS, and Linux with Python 3, Ninja, and a C++23 compiler. The NNUE network download and embedded source generation use the Python standard library, so no extra download tools are needed.
 
@@ -27,15 +27,15 @@ Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline
 
 ## At a glance
 
-| Metric | Value |
-| --- | --- |
-| Peak search speed | 3.31M NPS single-threaded and 25.5M NPS with 8 threads in a 1 s startpos search |
-| Average search speed | 3.15M NPS single-threaded and 18.2M NPS with 8 threads (`bench 8`, 12 positions) |
-| Peak depth | 14 plies single-threaded and 16 plies with 8 threads in a 1 s startpos search |
-| Estimated Elo | About 2300 to 2400 rated on Lichess blitz and rapid. This is a rough estimate; see the [Arsenic_BOT profile](https://lichess.org/@/Arsenic_BOT) for a more current rating, which may lag |
-| Latest Elo gain | +115.2 Elo from the promoted 1024-hidden network over 200 depth-7 games against the previous 512-hidden network (66.0%; +101.8 Elo at depth 6) |
-| Current NNUE network | TROXNNUE v4, 1024 hidden, 8 output buckets, 1,607,744 bytes, trained on 4,875,677 HCE self-play positions |
-| Multithreading | `bench 8` runs in 0.42 s at 1 thread and 0.20 s at 8 threads (2.09x), reaching 16 plies instead of 14 in a 1 s startpos search |
+| Metric               | Value                                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Peak search speed    | 3.31M NPS single-threaded and 25.5M NPS with 8 threads in a 1 s startpos search                                                                                                          |
+| Average search speed | 3.15M NPS single-threaded and 18.2M NPS with 8 threads (`bench 8`, 12 positions)                                                                                                         |
+| Peak depth           | 14 plies single-threaded and 16 plies with 8 threads in a 1 s startpos search                                                                                                            |
+| Estimated Elo        | About 2300 to 2400 rated on Lichess blitz and rapid. This is a rough estimate; see the [Arsenic_BOT profile](https://lichess.org/@/Arsenic_BOT) for a more current rating, which may lag |
+| Latest Elo gain      | +115.2 Elo from the promoted 1024-hidden network over 200 depth-7 games against the previous 512-hidden network (66.0%; +101.8 Elo at depth 6)                                           |
+| Current NNUE network | TROXNNUE v4, 1024 hidden, 8 output buckets, 1,607,744 bytes, trained on 4,875,677 HCE self-play positions                                                                                |
+| Multithreading       | `bench 8` runs in 0.42 s at 1 thread and 0.20 s at 8 threads (2.09x), reaching 16 plies instead of 14 in a 1 s startpos search                                                           |
 
 ## Strength
 
@@ -97,19 +97,19 @@ Binaries land in `build/arsenic/arsenic` and `build/ratsbane/ratsbane`.
 
 Options advertised by both engines:
 
-| Option          | Type  | Default                     | Notes                                                       |
-| --------------- | ----- | --------------------------- | ----------------------------------------------------------- |
-| `Hash`          | spin  | 16                          | Transposition table size in MB, 1 to 4096                   |
-| `Threads`       | spin  | 1                           | Search threads, 1 to 256                                    |
-| `Move Overhead` | spin  | 30                          | Milliseconds reserved for communication and process latency |
-| `Ponder`        | check | false                       | Pondering support                                           |
-| `UCI_ShowWDL`   | check | false                       | Include win/draw/loss permille in `info` lines              |
-| `OwnBook`        | check  | false                       | Probe a Polyglot opening book before searching               |
-| `BookFile`       | string | empty                      | Path to a Polyglot `.bin` opening book                      |
-| `UseTablebase`   | check  | false                       | Probe Lichess endgame tablebases before searching             |
-| `TablebaseURL`   | string | `https://tablebase.lichess.ovh,https://tablebase.lichess.org` | Comma-separated tablebase endpoints |
-| `TablebaseMaxPieces` | spin | 7                         | Probe positions with at most this many pieces, 2 to 7        |
-| `TablebaseTimeout` | spin | 1200                      | Per-request timeout in milliseconds, 100 to 10000            |
+| Option               | Type   | Default                                                       | Notes                                                       |
+| -------------------- | ------ | ------------------------------------------------------------- | ----------------------------------------------------------- |
+| `Hash`               | spin   | 16                                                            | Transposition table size in MB, 1 to 4096                   |
+| `Threads`            | spin   | 1                                                             | Search threads, 1 to 256                                    |
+| `Move Overhead`      | spin   | 30                                                            | Milliseconds reserved for communication and process latency |
+| `Ponder`             | check  | false                                                         | Pondering support                                           |
+| `UCI_ShowWDL`        | check  | false                                                         | Include win/draw/loss permille in `info` lines              |
+| `OwnBook`            | check  | false                                                         | Probe a Polyglot opening book before searching              |
+| `BookFile`           | string | empty                                                         | Path to a Polyglot `.bin` opening book                      |
+| `UseTablebase`       | check  | false                                                         | Probe Lichess endgame tablebases before searching           |
+| `TablebaseURL`       | string | `https://tablebase.lichess.ovh,https://tablebase.lichess.org` | Comma-separated tablebase endpoints                         |
+| `TablebaseMaxPieces` | spin   | 7                                                             | Probe positions with at most this many pieces, 2 to 7       |
+| `TablebaseTimeout`   | spin   | 1200                                                          | Per-request timeout in milliseconds, 100 to 10000           |
 
 Ratsbane also advertises the experimental spin options documented in [engines/ratsbane/README.md](engines/ratsbane/README.md). They cover the six evaluation scale knobs, plan guidance, the tuned profile selector, and the runtime search policy fields, and are intended for experiments and SPSA tuning, not for tournament defaults.
 
