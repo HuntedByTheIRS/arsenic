@@ -53,8 +53,6 @@
   <dl class="config-list" style="margin-top: 0.9rem">
     <dt>Download URL</dt><dd><a href="{{ manifest.download_url }}" target="_blank" rel="noopener">{{ manifest.download_url }}</a></dd>
     <dt>Public URL</dt><dd><a href="{{ view.publish_url }}" target="_blank" rel="noopener">{{ view.publish_url }}</a></dd>
-    <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
-    <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
     <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
     <dt>Recipe</dt><dd>depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}, {{ manifest.recipe.eval }} eval</dd>
     <dt>Upload limit</dt><dd>{{ view.upload_limit }} compressed bytes</dd>

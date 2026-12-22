@@ -88,6 +88,47 @@ def download_arsp_manifest():
     )
 
 
+@bp.get("/selfplay/arsp/index/<name>")
+def download_arsp_index(name: str):
+    if "/" in name or "\\" in name:
+        abort(404)
+    path = service().selfplay_arsp_path(f"index/{name}")
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/json",
+        as_attachment=False,
+        max_age=0,
+    )
+
+
+@bp.get("/selfplay/legacy/index/<name>")
+def download_legacy_index(name: str):
+    path = service().selfplay_legacy_index_path(name)
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/json",
+        as_attachment=False,
+        max_age=0,
+    )
+
+
+@bp.get("/selfplay/contributors.json")
+def download_contributors():
+    path = service().selfplay_contributors_path()
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/json",
+        as_attachment=False,
+        max_age=0,
+    )
+
+
 @bp.get("/selfplay/arsp/shards/<name>")
 def download_arsp_shard(name: str):
     if "/" in name or "\\" in name:

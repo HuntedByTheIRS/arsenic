@@ -50,6 +50,9 @@ from .validation import (
 )
 
 
+SELFPLAY_INDEX_PAGE_SIZE = 128
+
+
 class ServiceError(RuntimeError):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -76,6 +79,7 @@ class TTestService:
         self.auto_targets = config.effective_auto_targets()
         self._selfplay_lock = threading.Lock()
         try:
+            self._migrate_selfplay_arsp_manifest()
             self._backfill_selfplay_binary()
             self._backfill_selfplay_arsp()
             self._write_selfplay_publish()
@@ -2290,11 +2294,105 @@ class TTestService:
             manifest = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if not isinstance(manifest, dict):
+        if not isinstance(manifest, dict) or manifest.get("format") != "arsp":
             return None
-        if manifest.get("format") != "arsp" or not isinstance(manifest.get("shards"), list):
+        version = int(manifest.get("version") or 0)
+        if version == 1 and isinstance(manifest.get("shards"), list):
+            return manifest
+        if version == 2 and isinstance(manifest.get("shard_pages"), list):
+            return manifest
+        return None
+
+    @staticmethod
+    def _write_json_atomic(path: Path, payload: dict[str, Any], compact: bool = False) -> tuple[str, int]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if compact:
+            text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+        else:
+            text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        data = text.encode("utf-8")
+        temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, path)
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    def _write_arsp_page(
+        self, path: Path, relative: str, schema_id: int, shards: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        positions = sum(int(entry.get("positions") or 0) for entry in shards)
+        payload = {
+            "format": "arsp-shard-page",
+            "version": 1,
+            "schema_id": schema_id,
+            "shards": shards,
+            "positions": positions,
+        }
+        text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+        data = text.encode("utf-8")
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+            temporary.write_text(text, encoding="utf-8")
+            os.replace(temporary, path)
+        return {
+            "file": relative,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+            "shards": len(shards),
+            "positions": positions,
+        }
+
+    def _write_arsp_shard_pages(
+        self, shards: list[dict[str, Any]], schema_id: int
+    ) -> list[dict[str, Any]]:
+        index_dir = self._selfplay_root() / "arsp" / "index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        descriptors: list[dict[str, Any]] = []
+        for page_index, start in enumerate(
+            range(0, len(shards), SELFPLAY_INDEX_PAGE_SIZE), 1
+        ):
+            chunk = shards[start : start + SELFPLAY_INDEX_PAGE_SIZE]
+            name = f"shard-page-{page_index:06d}.json"
+            descriptors.append(
+                self._write_arsp_page(
+                    index_dir / name, f"index/{name}", schema_id, chunk
+                )
+            )
+        keep = {Path(entry["file"]).name for entry in descriptors}
+        for stale in index_dir.glob("shard-page-*.json"):
+            if stale.name not in keep:
+                stale.unlink(missing_ok=True)
+        return descriptors
+
+    def _migrate_selfplay_arsp_manifest(self) -> dict[str, Any] | None:
+        arsp_root = self._selfplay_root() / "arsp"
+        manifest_path = arsp_root / "manifest.json"
+        if not manifest_path.is_file():
             return None
-        return manifest
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(manifest, dict) or manifest.get("format") != "arsp":
+            return None
+        version = int(manifest.get("version") or 0)
+        if version == 2 and isinstance(manifest.get("shard_pages"), list):
+            return manifest
+        if version != 1 or not isinstance(manifest.get("shards"), list):
+            return None
+        shards = [entry for entry in manifest["shards"] if isinstance(entry, dict)]
+        schema_id = int(manifest.get("schema_id") or 0)
+        migrated = {
+            "format": "arsp",
+            "version": 2,
+            "schema_id": schema_id,
+            "models": list(manifest.get("models") or []),
+            "shard_pages": self._write_arsp_shard_pages(shards, schema_id),
+            "positions": sum(int(entry.get("positions") or 0) for entry in shards),
+            "shard_bytes": sum(int(entry.get("bytes") or 0) for entry in shards),
+        }
+        self._write_json_atomic(manifest_path, migrated)
+        return migrated
 
     def _write_selfplay_arsp_batch(
         self, batch_id: int, lines: list[str]
@@ -2329,15 +2427,16 @@ class TTestService:
             arsp_root.mkdir(parents=True, exist_ok=True)
             (arsp_root / "models").mkdir(parents=True, exist_ok=True)
             (arsp_root / "shards").mkdir(parents=True, exist_ok=True)
-            manifest = self._selfplay_arsp_manifest()
+            manifest = self._migrate_selfplay_arsp_manifest()
             if manifest is None:
                 manifest = {
                     "format": "arsp",
-                    "version": int(temporary_manifest.get("version") or 1),
+                    "version": 2,
                     "schema_id": schema_id,
                     "models": [],
-                    "shards": [],
+                    "shard_pages": [],
                     "positions": 0,
+                    "shard_bytes": 0,
                 }
             elif int(manifest.get("schema_id") or 0) != schema_id:
                 raise OSError(
@@ -2368,14 +2467,11 @@ class TTestService:
                         shutil.copy2(source, destination)
                     models.append(dict(entry))
                     known_models[digest] = entry
-            shards = manifest.get("shards")
-            if not isinstance(shards, list):
-                shards = []
-                manifest["shards"] = shards
             new_shards = [
                 entry for entry in temporary_manifest.get("shards", [])
                 if isinstance(entry, dict)
             ]
+            appended: list[dict[str, Any]] = []
             for index, entry in enumerate(new_shards):
                 suffix = "" if len(new_shards) == 1 else f"-{index}"
                 relative = f"shards/shard-{batch_id:06d}{suffix}.arsp"
@@ -2384,28 +2480,50 @@ class TTestService:
                 if not source.is_file():
                     raise OSError(f"missing ARSP shard {source_relative!r}")
                 destination = arsp_root / relative
-                shards[:] = [
-                    existing for existing in shards
-                    if not (
-                        isinstance(existing, dict)
-                        and str(existing.get("file") or "") == relative
-                    )
-                ]
                 os.replace(source, destination)
                 shard_entry = dict(entry)
                 shard_entry["file"] = relative
-                shards.append(shard_entry)
+                appended.append(shard_entry)
+            pages = manifest.get("shard_pages")
+            if not isinstance(pages, list):
+                pages = []
+                manifest["shard_pages"] = pages
+            for shard_entry in appended:
+                last_page: list[dict[str, Any]] = []
+                if pages:
+                    last_descriptor = pages[-1]
+                    last_path = arsp_root / str(last_descriptor.get("file") or "")
+                    if last_path.is_file():
+                        last_page = list(
+                            json.loads(last_path.read_text(encoding="utf-8")).get("shards", [])
+                        )
+                if pages and len(last_page) < SELFPLAY_INDEX_PAGE_SIZE:
+                    last_page.append(shard_entry)
+                    pages[-1] = self._write_arsp_page(
+                        last_path,
+                        str(last_descriptor.get("file") or ""),
+                        schema_id,
+                        last_page,
+                    )
+                else:
+                    page_index = len(pages) + 1
+                    name = f"shard-page-{page_index:06d}.json"
+                    pages.append(
+                        self._write_arsp_page(
+                            arsp_root / "index" / name,
+                            f"index/{name}",
+                            schema_id,
+                            [shard_entry],
+                        )
+                    )
+                manifest["shard_bytes"] = int(manifest.get("shard_bytes") or 0) + int(
+                    shard_entry.get("bytes") or 0
+                )
             manifest["positions"] = sum(
-                int(entry.get("positions") or 0)
-                for entry in shards if isinstance(entry, dict)
+                int(descriptor.get("positions") or 0) for descriptor in pages
+                if isinstance(descriptor, dict)
             )
-            manifest_path = arsp_root / "manifest.json"
-            temporary_manifest_path = arsp_root / f"manifest.json.tmp.{os.getpid()}"
-            temporary_manifest_path.write_text(
-                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(temporary_manifest_path, manifest_path)
+            self._write_json_atomic(arsp_root / "manifest.json", manifest)
             return True
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
@@ -2415,21 +2533,17 @@ class TTestService:
             return
         root = self._selfplay_root()
         state = self.db.get_selfplay_state()
-        manifest = self._selfplay_arsp_manifest()
+        manifest = self._migrate_selfplay_arsp_manifest()
         if (
             manifest is not None
             and int(manifest.get("positions") or 0) == int(state.get("positions") or 0)
         ):
             return
         existing_batches: set[int] = set()
-        if manifest is not None:
-            for entry in manifest.get("shards", []):
-                if not isinstance(entry, dict):
-                    continue
-                relative = str(entry.get("file") or "")
-                name = Path(relative).name
-                if not name.startswith("shard-") or not name.endswith(".arsp"):
-                    continue
+        shards_dir = root / "arsp" / "shards"
+        if shards_dir.is_dir():
+            for shard_file in shards_dir.glob("shard-*.arsp"):
+                name = shard_file.name
                 stem = name[len("shard-") : -len(".arsp")]
                 batch_text, _, suffix = stem.partition("-")
                 if (
@@ -2438,8 +2552,7 @@ class TTestService:
                     or (suffix and not suffix.isdigit())
                 ):
                     continue
-                if (root / "arsp" / relative).is_file():
-                    existing_batches.add(int(batch_text))
+                existing_batches.add(int(batch_text))
         for row in self.db.selfplay_shards():
             batch_id = int(row["id"])
             if batch_id in existing_batches:
@@ -2459,6 +2572,65 @@ class TTestService:
                     f"selfplay ARSP backfill skipped for shard {batch_id}: {error}"
                 )
 
+    def _write_legacy_shard_pages(
+        self, shard_entries: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        root = self.config.selfplay_publish_dir
+        index_dir = root / "index" / "legacy"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        publish_url = self.config.selfplay_public_url.rstrip("/")
+        descriptors: list[dict[str, Any]] = []
+        for page_index, start in enumerate(
+            range(0, len(shard_entries), SELFPLAY_INDEX_PAGE_SIZE), 1
+        ):
+            chunk = shard_entries[start : start + SELFPLAY_INDEX_PAGE_SIZE]
+            positions = sum(int(entry.get("positions") or 0) for entry in chunk)
+            payload = {
+                "format": "ars-selfplay-shard-page",
+                "version": 1,
+                "page": page_index,
+                "shards": chunk,
+                "positions": positions,
+            }
+            name = f"shard-page-{page_index:06d}.json"
+            path = index_dir / name
+            text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+            data = text.encode("utf-8")
+            if not path.is_file() or path.read_text(encoding="utf-8") != text:
+                temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+                temporary.write_text(text, encoding="utf-8")
+                os.replace(temporary, path)
+            relative = f"index/legacy/{name}"
+            descriptors.append({
+                "file": relative,
+                "url": f"{publish_url}/{relative}",
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+                "shards": len(chunk),
+                "positions": positions,
+            })
+        keep = {Path(entry["file"]).name for entry in descriptors}
+        for stale in index_dir.glob("shard-page-*.json"):
+            if stale.name not in keep:
+                stale.unlink(missing_ok=True)
+        return descriptors
+
+    def _write_contributors_file(self, entries: list[dict[str, Any]]) -> str:
+        root = self.config.selfplay_publish_dir
+        root.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "format": "ars-selfplay-contributors",
+            "version": 1,
+            "contributors": entries,
+        }
+        text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+        path = root / "contributors.json"
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+            temporary.write_text(text, encoding="utf-8")
+            os.replace(temporary, path)
+        return f"{self.config.public_url.rstrip('/')}/selfplay/contributors.json"
+
     def _manifest_from_snapshot(
         self, snapshot: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2467,47 +2639,65 @@ class TTestService:
         contributors = snapshot["contributors"]
         public_url = self.config.public_url.rstrip("/")
         publish_url = self.config.selfplay_public_url.rstrip("/")
-        shard_entries = []
+        shard_entries: list[dict[str, Any]] = []
         for row in shards:
-            recipe_json = str(row.get("recipe_json") or "")
             shard_entries.append({
                 "id": int(row["id"]),
-                "url": f"{publish_url}/{str(row['shard_path']).lstrip('/')}",
                 "positions": int(row["positions"]),
                 "bytes": int(row["bytes"]),
                 "sha256": row["shard_sha256"],
-                "binary_url": (
-                    f"{publish_url}/{str(row['binary_path']).lstrip('/')}"
-                    if row.get("binary_path") else ""
-                ),
                 "binary_sha256": row.get("binary_sha256") or "",
                 "binary_bytes": int(row.get("binary_bytes") or 0),
-                "recipe_sha256": (
-                    hashlib.sha256(recipe_json.encode("utf-8")).hexdigest()
-                    if recipe_json else ""
-                ),
-                "openings_sha256": row.get("openings_sha256") or "",
-                "worker_version": row.get("worker_version") or "",
-                "contributor": row["username"],
-                "created_at": row["completed_at"] or row["created_at"],
             })
-        binary_entries = [entry for entry in shard_entries if entry["binary_url"]]
+        binary_entries = [
+            entry for entry in shard_entries if entry["binary_sha256"]
+        ]
+        legacy_pages = self._write_legacy_shard_pages(shard_entries)
+        contributor_entries = [
+            {
+                "username": row["username"],
+                "batches": int(row["batches"]),
+                "games": int(row["games"]),
+                "positions": int(row["positions"]),
+                "added": int(row["added"]),
+                "duplicates": int(row["duplicates"]),
+                "last_at": row["last_at"],
+            }
+            for row in contributors
+        ]
+        contributors_url = self._write_contributors_file(contributor_entries)
         arsp_manifest = self._selfplay_arsp_manifest() or {}
         arsp_models: list[dict[str, Any]] = []
-        arsp_shards: list[dict[str, Any]] = []
         raw_arsp_models = arsp_manifest.get("models")
         if isinstance(raw_arsp_models, list):
             arsp_models = [
                 entry for entry in raw_arsp_models if isinstance(entry, dict)
             ]
+        arsp_shards: list[dict[str, Any]] = []
         raw_arsp_shards = arsp_manifest.get("shards")
         if isinstance(raw_arsp_shards, list):
             arsp_shards = [
                 entry for entry in raw_arsp_shards if isinstance(entry, dict)
             ]
+        arsp_pages = arsp_manifest.get("shard_pages")
+        if isinstance(arsp_pages, list):
+            arsp_page_entries = [
+                entry for entry in arsp_pages if isinstance(entry, dict)
+            ]
+            arsp_positions = int(arsp_manifest.get("positions") or 0)
+            arsp_bytes = int(arsp_manifest.get("shard_bytes") or 0)
+            arsp_shards_count = sum(
+                int(entry.get("shards") or 0) for entry in arsp_page_entries
+            )
+        else:
+            arsp_positions = sum(
+                int(entry.get("positions") or 0) for entry in arsp_shards
+            )
+            arsp_bytes = sum(int(entry.get("bytes") or 0) for entry in arsp_shards)
+            arsp_shards_count = len(arsp_shards)
         return {
             "format": "ARSELFPLAY",
-            "format_version": 1,
+            "format_version": 2,
             "version": int(state["version"]),
             "positions": int(state["positions"]),
             "bytes": int(state["bytes"]),
@@ -2529,9 +2719,9 @@ class TTestService:
             "arsp_format": "arsp",
             "arsp_format_version": int(arsp_manifest.get("version") or 1) if arsp_manifest else 1,
             "arsp_schema_id": int(arsp_manifest.get("schema_id") or 0) if arsp_manifest else 0,
-            "arsp_positions": sum(int(entry.get("positions") or 0) for entry in arsp_shards),
-            "arsp_bytes": sum(int(entry.get("bytes") or 0) for entry in arsp_shards),
-            "arsp_shards_count": len(arsp_shards),
+            "arsp_positions": arsp_positions,
+            "arsp_bytes": arsp_bytes,
+            "arsp_shards_count": arsp_shards_count,
             "arsp_manifest_url": f"{publish_url}/arsp/manifest.json",
             "arsp_models": [
                 {
@@ -2552,19 +2742,10 @@ class TTestService:
             ).hexdigest() if shard_entries else "",
             "recipe": self.selfplay_recipe(),
             "contributors_total": int(snapshot.get("contributor_count") or 0),
-            "contributors": [
-                {
-                    "username": row["username"],
-                    "batches": int(row["batches"]),
-                    "games": int(row["games"]),
-                    "positions": int(row["positions"]),
-                    "added": int(row["added"]),
-                    "duplicates": int(row["duplicates"]),
-                    "last_at": row["last_at"],
-                }
-                for row in contributors
-            ],
-            "shards": shard_entries,
+            "contributors": contributor_entries[:20],
+            "contributors_url": contributors_url,
+            "shards_base_url": publish_url,
+            "legacy_shard_pages": legacy_pages,
         }
 
     def selfplay_state_view(self) -> dict[str, Any]:
@@ -2921,6 +3102,16 @@ class TTestService:
         if relative_path.is_absolute() or ".." in relative_path.parts:
             return None
         path = self.config.selfplay_publish_dir / "arsp" / relative_path
+        return path if path.is_file() else None
+
+    def selfplay_legacy_index_path(self, name: str) -> Path | None:
+        if "/" in name or "\\" in name or ".." in name:
+            return None
+        path = self.config.selfplay_publish_dir / "index" / "legacy" / name
+        return path if path.is_file() else None
+
+    def selfplay_contributors_path(self) -> Path | None:
+        path = self.config.selfplay_publish_dir / "contributors.json"
         return path if path.is_file() else None
 
     def selfplay_shard_paths(self) -> list[Path]:

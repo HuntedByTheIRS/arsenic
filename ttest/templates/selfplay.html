@@ -58,7 +58,7 @@
       <h2>Download the dataset</h2>
       <span class="tag tag-accent">live</span>
     </div>
-    <p class="muted small">The combined download is a single gzip stream containing every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer; the ARSP dataset holds compressed immutable shards (about 11 bytes per position) with a shared model file. The manifest lists per-shard counts, hashes, URLs, the current recipe, and contributor totals for incremental downloads.</p>
+    <p class="muted small">The downloads stream every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer; the ARSP dataset holds compressed immutable shards (about 11 bytes per position) with a shared model file. The manifest lists dataset totals, the current recipe, paged shard indexes, and contributor totals for incremental downloads.</p>
     <div class="code-copy">
       <code>{{ manifest.download_url }}</code>
     </div>
@@ -75,8 +75,6 @@
     <dl class="config-list" style="margin-top: 0.9rem">
       <dt>Format</dt><dd><code>FEN | score | result</code> gzip text, 32-byte BulletFormat gzip binary, or compressed ARSP dataset directory</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}</dd>
-      <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
-      <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
       <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
       <dt>Openings</dt><dd><a href="{{ manifest.openings_url }}">openings_random.txt</a></dd>
     </dl>
@@ -130,8 +128,8 @@ python3 selfplay_worker.py --stop</code><button type="button" class="btn btn-sm"
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
-        <h2>Watch the combined dataset grow</h2>
-        <p>Accepted positions are deduplicated against every earlier contribution and committed as a new immutable shard. The manifest version and position count increase immediately, and the combined download includes the new shard. Duplicate positions are skipped and reported back to the worker.</p>
+        <h2>Watch the dataset grow</h2>
+        <p>Accepted positions are deduplicated against every earlier contribution and committed as a new immutable shard. The manifest version and position count increase immediately, and the download streams include the new shard. Duplicate positions are skipped and reported back to the worker.</p>
       </div>
     </div>
   </div>

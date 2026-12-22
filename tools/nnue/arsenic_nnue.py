@@ -956,8 +956,73 @@ def _fetch_dataset_manifest(server: str, timeout: float) -> dict[str, Any]:
     return manifest
 
 
+def _fetch_document_bytes(urls: list[str], timeout: float) -> tuple[bytes, str]:
+    last_error: Exception | None = None
+    for url in urls:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": DATASET_USER_AGENT}
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=min(timeout, 60.0)
+            ) as response:
+                return response.read(), url
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
+            last_error = error
+    assert last_error is not None
+    raise last_error
+
+
+def _load_legacy_shard_pages(
+    manifest: dict[str, Any], server: str, timeout: float
+) -> list[dict[str, Any]]:
+    raw_pages = manifest.get("legacy_shard_pages")
+    if not isinstance(raw_pages, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    for raw in raw_pages:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid legacy shard page descriptor")
+        relative = _valid_arsp_relative(raw.get("file"))
+        sha256 = str(raw.get("sha256") or "")
+        size = int(raw.get("bytes") or 0)
+        count = int(raw.get("shards") or 0)
+        positions = int(raw.get("positions") or 0)
+        if len(sha256) != 64 or size <= 0 or count < 0 or positions < 0:
+            raise ValueError(f"invalid legacy shard page {relative}")
+        urls: list[str] = []
+        declared = str(raw.get("url") or "")
+        if declared.startswith(("http://", "https://")):
+            urls.append(declared)
+        base = str(manifest.get("shards_base_url") or "").rstrip("/")
+        if base:
+            candidate = base + "/" + relative
+            if candidate not in urls:
+                urls.append(candidate)
+        name = relative.rsplit("/", 1)[-1]
+        fallback = server.rstrip("/") + "/selfplay/legacy/index/" + name
+        if fallback not in urls:
+            urls.append(fallback)
+        data, _ = _fetch_document_bytes(urls, timeout)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
+            raise ValueError(f"legacy shard page {relative} failed verification")
+        try:
+            page = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise ValueError(f"legacy shard page {relative} is not valid JSON") from error
+        if not isinstance(page, dict) or not isinstance(page.get("shards"), list):
+            raise ValueError(f"legacy shard page {relative} has no shard list")
+        page_entries = [entry for entry in page["shards"] if isinstance(entry, dict)]
+        if len(page_entries) != count or sum(
+            int(entry.get("positions") or 0) for entry in page_entries
+        ) != positions:
+            raise ValueError(f"legacy shard page {relative} count mismatch")
+        entries.extend(page_entries)
+    return entries
+
+
 def _select_dataset_shards(
-    manifest: dict[str, Any], fmt: str, server: str
+    manifest: dict[str, Any], fmt: str, server: str, timeout: float = 30.0
 ) -> tuple[list[dict[str, Any]], int]:
     expected_positions = int(manifest.get("positions") or 0)
     if fmt == "bullet":
@@ -967,7 +1032,12 @@ def _select_dataset_shards(
             raise ValueError("unexpected compact binary record size in manifest")
     raw_entries = manifest.get("shards")
     if not isinstance(raw_entries, list):
+        raw_entries = _load_legacy_shard_pages(manifest, server, timeout)
+    if not isinstance(raw_entries, list) or (
+        raw_entries == [] and int(manifest.get("shards_count") or 0) > 0
+    ):
         raise ValueError("dataset manifest has no shard list")
+    shards_base = str(manifest.get("shards_base_url") or "").rstrip("/")
     shards: list[dict[str, Any]] = []
     for raw in raw_entries:
         if not isinstance(raw, dict):
@@ -983,13 +1053,21 @@ def _select_dataset_shards(
             if raw_bytes != positions * DATASET_BINARY_RECORD_BYTES:
                 raise ValueError(f"shard {batch_id} has inconsistent binary byte count")
             if not url:
-                url = f"{server}/selfplay/shards/{batch_id}.data.gz"
+                name = f"shards/shard-{batch_id:06d}.data.gz"
+                url = (
+                    f"{shards_base}/{name}" if shards_base
+                    else f"{server}/selfplay/shards/{batch_id}.data.gz"
+                )
         else:
             url = str(raw.get("url") or "")
             sha256 = str(raw.get("sha256") or "")
             raw_bytes = int(raw.get("bytes") or 0)
             if not url:
-                url = f"{server}/selfplay/shards/{batch_id}.txt.gz"
+                name = f"shards/shard-{batch_id:06d}.txt.gz"
+                url = (
+                    f"{shards_base}/{name}" if shards_base
+                    else f"{server}/selfplay/shards/{batch_id}.txt.gz"
+                )
         if not url.startswith(("http://", "https://")):
             raise ValueError(f"shard {batch_id} URL is not HTTP(S)")
         if len(sha256) != 64:
@@ -1113,7 +1191,9 @@ def _download_shard_dataset(
     fmt: str,
     timeout: float,
 ) -> tuple[int, int]:
-    shards, expected_positions = _select_dataset_shards(manifest, fmt, server)
+    shards, expected_positions = _select_dataset_shards(
+        manifest, fmt, server, timeout
+    )
     temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
     written = 0
     try:
@@ -1189,16 +1269,59 @@ def _prepare_arsp_manifest(
     top_manifest: dict[str, Any],
     arsp_manifest_url: str,
     arsp_manifest: dict[str, Any],
+    timeout: float = 30.0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     if arsp_manifest.get("format") != "arsp":
         raise ValueError("ARSP manifest has an unexpected format")
-    if int(arsp_manifest.get("version") or 0) != 1:
+    arsp_version = int(arsp_manifest.get("version") or 0)
+    if arsp_version not in (1, 2):
         raise ValueError("ARSP manifest version is not supported")
     raw_models = arsp_manifest.get("models")
-    raw_shards = arsp_manifest.get("shards")
-    if not isinstance(raw_models, list) or not isinstance(raw_shards, list):
-        raise ValueError("ARSP manifest is missing models or shards")
+    if not isinstance(raw_models, list):
+        raise ValueError("ARSP manifest is missing models")
     base = arsp_manifest_url.rsplit("/", 1)[0]
+    if arsp_version == 1:
+        raw_shards = arsp_manifest.get("shards")
+        if not isinstance(raw_shards, list):
+            raise ValueError("ARSP manifest is missing shards")
+    else:
+        raw_pages = arsp_manifest.get("shard_pages")
+        if not isinstance(raw_pages, list):
+            raise ValueError("ARSP manifest is missing shard_pages")
+        raw_shards = []
+        for raw_page in raw_pages:
+            if not isinstance(raw_page, dict):
+                raise ValueError("invalid ARSP shard page descriptor")
+            relative = _valid_arsp_relative(raw_page.get("file"))
+            sha256 = str(raw_page.get("sha256") or "")
+            size = int(raw_page.get("bytes") or 0)
+            count = int(raw_page.get("shards") or 0)
+            positions = int(raw_page.get("positions") or 0)
+            if len(sha256) != 64 or size <= 0 or count < 0 or positions < 0:
+                raise ValueError(f"invalid ARSP shard page {relative}")
+            urls = _arsp_urls(relative, [base], server)
+            data, _ = _fetch_document_bytes(urls, timeout)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
+                raise ValueError(f"ARSP shard page {relative} failed verification")
+            try:
+                page = json.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as error:
+                raise ValueError(f"ARSP shard page {relative} is not valid JSON") from error
+            if (
+                not isinstance(page, dict)
+                or page.get("format") != "arsp-shard-page"
+                or int(page.get("version") or 0) != 1
+                or not isinstance(page.get("shards"), list)
+            ):
+                raise ValueError(f"ARSP shard page {relative} has an unexpected format")
+            if int(page.get("schema_id") or 0) != int(arsp_manifest.get("schema_id") or 0):
+                raise ValueError(f"ARSP shard page {relative} has a different schema")
+            page_shards = [entry for entry in page["shards"] if isinstance(entry, dict)]
+            if len(page_shards) != count or sum(
+                int(entry.get("positions") or 0) for entry in page_shards
+            ) != positions:
+                raise ValueError(f"ARSP shard page {relative} count mismatch")
+            raw_shards.extend(page_shards)
     top_models: dict[str, str] = {}
     raw_top_models = top_manifest.get("arsp_models")
     if isinstance(raw_top_models, list):
@@ -1385,7 +1508,7 @@ def _download_arsp_dataset(
         else:
             raise ValueError("dataset manifest does not offer ARSP format") from error
     models, shards, positions = _prepare_arsp_manifest(
-        server, manifest, arsp_manifest_url, arsp_manifest
+        server, manifest, arsp_manifest_url, arsp_manifest, args.timeout
     )
     if expected_arsp_positions and positions != expected_arsp_positions:
         raise ValueError(
@@ -1498,6 +1621,9 @@ def _download_arsp_dataset(
     state["updated_at"] = manifest.get("updated_at")
     _write_dataset_state(state_path, state)
     exported = copy.deepcopy(arsp_manifest)
+    exported["version"] = 1
+    exported.pop("shard_pages", None)
+    exported.pop("shard_bytes", None)
     exported["models"] = [dict(entry["raw"]) for entry in models]
     exported["shards"] = [dict(entry["raw"]) for entry in shards]
     exported["positions"] = positions
@@ -1556,7 +1682,9 @@ def download_public_dataset(args: argparse.Namespace) -> int:
                 os.replace(temporary_manifest, args.manifest)
             return 0
         if args.incremental:
-            shards, expected_positions = _select_dataset_shards(manifest, fmt, server)
+            shards, expected_positions = _select_dataset_shards(
+                manifest, fmt, server, args.timeout
+            )
             state_path = args.state or out_path.with_name(out_path.name + ".state.json")
             state: dict[str, Any] | None = _load_dataset_state(state_path, fmt)
             if state is not None and not _state_matches_prefix(state, shards, out_path):

@@ -462,6 +462,8 @@ original side was black. Records without metadata format as canonical records.
 A dataset is a directory containing `manifest.json` and the files it names.
 Paths are relative to the dataset directory and use `/` separators.
 
+Version 1 stores every shard entry inline:
+
 ```json
 {
   "format": "arsp",
@@ -489,9 +491,64 @@ Paths are relative to the dataset directory and use `/` separators.
 }
 ```
 
+Version 2 replaces the inline shard list with immutable shard pages. The
+manifest carries a `shard_pages` array of page descriptors. Each descriptor
+names a JSON page file relative to the dataset directory, its SHA-256 and byte
+size, and the number of shards and positions the page holds:
+
+```json
+{
+  "format": "arsp",
+  "version": 2,
+  "schema_id": 2,
+  "models": [
+    {
+      "file": "models/<sha256>.arspm",
+      "sha256": "<64 lowercase hex>",
+      "bytes": 195664
+    }
+  ],
+  "shard_pages": [
+    {
+      "file": "index/shard-page-000001.json",
+      "sha256": "<64 lowercase hex>",
+      "bytes": 42150,
+      "shards": 128,
+      "positions": 6400000
+    }
+  ],
+  "positions": 6400000
+}
+```
+
+A page file uses this layout:
+
+```json
+{
+  "format": "arsp-shard-page",
+  "version": 1,
+  "schema_id": 2,
+  "shards": [
+    {
+      "file": "shards/shard-<16 hex>.arsp",
+      "sha256": "<64 lowercase hex>",
+      "bytes": 73400320,
+      "positions": 4900000,
+      "frames": 300,
+      "shard_id": "<16 lowercase hex>",
+      "model": "<model sha256 hex>"
+    }
+  ],
+  "positions": 4900000
+}
+```
+
 Rules:
 
-- `format` is `arsp`, `version` is `1`, and `schema_id` is `1` or `2`.
+- `format` is `arsp`, `version` is `1` or `2`, and `schema_id` is one of the
+  supported schema ids. Version 2 requires `shard_pages`; version 1 requires
+  `shards`. Downloaders that build a local dataset directory write a version 1
+  manifest by joining the pages.
 - A manifest has one schema id, and every model and shard it names uses that
   schema. Model `bytes` is `195398` for schema 1 and `195664` for schema 2.
   Appending shards with a different schema requires a new dataset.
@@ -502,10 +559,14 @@ Rules:
   two manifests, shard entries with the same sha256 refer to the same sealed
   file and are included once.
 - `positions` equals the sum of shard `positions`, which equals the sum of
-  frame record counts.
+  frame record counts. In a version 2 page, `positions` equals the sum of its
+  shard entries, and each page descriptor's `shards` and `positions` match the
+  page file it names. Readers verify the page file SHA-256 and byte count.
 - `shard_id` matches the shard header field when the entry is added.
 - Writers update the manifest atomically by writing a temporary file and
-  renaming it over `manifest.json`. Readers ignore unknown JSON fields.
+  renaming it over `manifest.json`. Sealed page files are immutable; only the
+  last page in a growing dataset may change. Readers ignore unknown JSON
+  fields.
 
 ## Workflow rules
 

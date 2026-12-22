@@ -2003,7 +2003,9 @@ class TTestCase(unittest.TestCase):
         manifest = self.client.get("/selfplay/manifest.json").get_json()
         self.assertEqual(manifest["positions"], 3)
         self.assertEqual(manifest["shards_count"], 2)
-        self.assertEqual(len(manifest["shards"]), 2)
+        self.assertEqual(manifest["format_version"], 2)
+        self.assertNotIn("shards", manifest)
+        self.assertEqual(len(manifest["legacy_shard_pages"]), 1)
         self.assertEqual(len(manifest["dataset_sha256"]), 64)
         self.assertEqual(manifest["binary_format"], "bullet-chessboard-v1")
         self.assertEqual(manifest["binary_record_bytes"], 32)
@@ -2012,6 +2014,10 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(len(manifest["binary_dataset_sha256"]), 64)
         self.assertNotIn("publish_dir", manifest)
         self.assertEqual(manifest["contributors_total"], 1)
+        self.assertEqual(
+            self.client.get("/selfplay/contributors.json").status_code,
+            200,
+        )
         self.assertEqual(
             manifest["binary_download_url"],
             "http://testserver/selfplay/arsenic-selfplay.data.gz",
@@ -2025,15 +2031,22 @@ class TTestCase(unittest.TestCase):
         self.assertNotIn("binary_combined_sha256", manifest)
         self.assertNotIn("binary_combined_size", manifest)
         self.assertEqual(
-            manifest["shards"][0]["url"],
-            "https://files.example/arsenic-dataset/shards/shard-000001.txt.gz",
+            manifest["shards_base_url"],
+            "https://files.example/arsenic-dataset",
         )
-        self.assertEqual(
-            manifest["shards"][0]["binary_url"],
-            "https://files.example/arsenic-dataset/shards/shard-000001.data.gz",
+        legacy_page_response = self.client.get(
+            "/selfplay/legacy/index/shard-page-000001.json"
         )
-        self.assertEqual(len(manifest["shards"][0]["binary_sha256"]), 64)
-        self.assertEqual(manifest["shards"][0]["binary_bytes"], 2 * 32)
+        self.assertEqual(legacy_page_response.status_code, 200)
+        legacy_page = legacy_page_response.get_json()
+        legacy_shards = legacy_page["shards"]
+        self.assertEqual(len(legacy_shards), 2)
+        self.assertEqual(legacy_shards[0]["id"], 1)
+        self.assertEqual(legacy_shards[0]["positions"], 2)
+        self.assertEqual(len(legacy_shards[0]["sha256"]), 64)
+        self.assertEqual(len(legacy_shards[0]["binary_sha256"]), 64)
+        self.assertEqual(legacy_shards[0]["binary_bytes"], 2 * 32)
+        self.assertNotIn("url", legacy_shards[0])
         if self.service._selfplay_arsp_binary() is not None:
             self.assertEqual(manifest["arsp_format"], "arsp")
             self.assertEqual(manifest["arsp_schema_id"], 2)
@@ -2045,10 +2058,16 @@ class TTestCase(unittest.TestCase):
             )
             arsp_manifest = self.client.get("/selfplay/arsp/manifest.json").get_json()
             self.assertEqual(arsp_manifest["format"], "arsp")
+            self.assertEqual(arsp_manifest["version"], 2)
             self.assertEqual(arsp_manifest["positions"], 3)
-            self.assertEqual(len(arsp_manifest["shards"]), 2)
-            self.assertEqual(arsp_manifest["shards"][0]["file"],
-                             "shards/shard-000001.arsp")
+            self.assertNotIn("shards", arsp_manifest)
+            self.assertEqual(len(arsp_manifest["shard_pages"]), 1)
+            arsp_page = self.client.get(
+                "/selfplay/arsp/index/shard-page-000001.json"
+            ).get_json()
+            arsp_shards = arsp_page["shards"]
+            self.assertEqual(len(arsp_shards), 2)
+            self.assertEqual(arsp_shards[0]["file"], "shards/shard-000001.arsp")
             self.assertEqual(
                 self.client.get("/selfplay/arsp/shards/shard-000001.arsp").status_code,
                 200,
@@ -2064,11 +2083,10 @@ class TTestCase(unittest.TestCase):
                 (self.config.selfplay_publish_dir / "arsp" / "manifest.json").is_file()
             )
             self.assertTrue(
-                (self.config.selfplay_publish_dir / "arsp" /
-                 arsp_manifest["shards"][1]["file"]).is_file()
+                (self.config.selfplay_publish_dir / "arsp" / arsp_shards[1]["file"]).is_file()
             )
             arsp_root = self.config.selfplay_publish_dir / "arsp"
-            existing_shard = arsp_root / arsp_manifest["shards"][0]["file"]
+            existing_shard = arsp_root / arsp_shards[0]["file"]
             before_mtime = existing_shard.stat().st_mtime_ns
             broken_manifest = dict(arsp_manifest)
             broken_manifest["positions"] = 0
@@ -2144,6 +2162,84 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(account_page.status_code, 200)
         self.assertIn(b"My self-play contributions", account_page.data)
         self.assertIn(b"contributor", account_page.data)
+
+    def test_selfplay_index_pages_and_arsp_manifest_migration(self) -> None:
+        from unittest import mock
+
+        from ttest import service as service_module
+
+        arsp_root = self.config.selfplay_publish_dir / "arsp"
+        arsp_root.mkdir(parents=True, exist_ok=True)
+        model_sha = "a" * 64
+        arsp_entries = [
+            {
+                "file": f"shards/shard-{index:06d}.arsp",
+                "sha256": f"{index:064x}",
+                "bytes": 100 * index,
+                "positions": index,
+                "frames": 1,
+                "shard_id": f"{index:016x}",
+                "model": model_sha,
+            }
+            for index in range(1, 4)
+        ]
+        manifest_path = arsp_root / "manifest.json"
+        manifest_path.write_text(
+            json.dumps({
+                "format": "arsp",
+                "version": 1,
+                "schema_id": 2,
+                "models": [
+                    {
+                        "file": f"models/{model_sha}.arspm",
+                        "sha256": model_sha,
+                        "bytes": 195664,
+                    }
+                ],
+                "shards": arsp_entries,
+                "positions": 6,
+            }),
+            encoding="utf-8",
+        )
+        with mock.patch.object(service_module, "SELFPLAY_INDEX_PAGE_SIZE", 2):
+            migrated = self.service._migrate_selfplay_arsp_manifest()
+            assert migrated is not None
+            self.assertEqual(migrated["version"], 2)
+            self.assertEqual(migrated["positions"], 6)
+            self.assertEqual(len(migrated["shard_pages"]), 2)
+            self.assertEqual(
+                [page["shards"] for page in migrated["shard_pages"]],
+                [2, 1],
+            )
+            first_page = arsp_root / "index" / "shard-page-000001.json"
+            self.assertTrue(first_page.is_file())
+            first_mtime = first_page.stat().st_mtime_ns
+            self.service._migrate_selfplay_arsp_manifest()
+            self.assertEqual(first_page.stat().st_mtime_ns, first_mtime)
+            page = json.loads(first_page.read_text(encoding="utf-8"))
+            self.assertEqual(page["format"], "arsp-shard-page")
+            self.assertEqual(page["positions"], 3)
+
+        legacy_entries = [
+            {
+                "id": index,
+                "positions": index,
+                "bytes": 10 * index,
+                "sha256": f"{index:064x}",
+                "binary_sha256": "",
+                "binary_bytes": 0,
+            }
+            for index in range(1, 4)
+        ]
+        with mock.patch.object(service_module, "SELFPLAY_INDEX_PAGE_SIZE", 2):
+            descriptors = self.service._write_legacy_shard_pages(legacy_entries)
+            self.assertEqual(len(descriptors), 2)
+            self.assertEqual(
+                [descriptor["shards"] for descriptor in descriptors], [2, 1]
+            )
+            self.assertEqual(
+                [descriptor["positions"] for descriptor in descriptors], [3, 3]
+            )
 
     def test_selfplay_validation_claims_and_retry_semantics(self) -> None:
         import base64
@@ -2358,11 +2454,35 @@ class TTestCase(unittest.TestCase):
                     "model": arsp_model_sha,
                 })
 
+            def make_arsp_page(count: int) -> bytes:
+                selected = arsp_entries[:count]
+                payload = {
+                    "format": "arsp-shard-page",
+                    "version": 1,
+                    "schema_id": 2,
+                    "shards": selected,
+                    "positions": sum(item["positions"] for item in selected),
+                }
+                return (
+                    json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+                ).encode()
+
             def make_arsp_manifest(count: int) -> dict[str, Any]:
                 selected = arsp_entries[:count]
+                positions = sum(item["positions"] for item in selected)
+                pages: list[dict[str, Any]] = []
+                if count:
+                    blob = make_arsp_page(count)
+                    pages.append({
+                        "file": "index/shard-page-000001.json",
+                        "sha256": hashlib.sha256(blob).hexdigest(),
+                        "bytes": len(blob),
+                        "shards": count,
+                        "positions": positions,
+                    })
                 return {
                     "format": "arsp",
-                    "version": 1,
+                    "version": 2,
                     "schema_id": 2,
                     "models": [
                         {
@@ -2371,21 +2491,56 @@ class TTestCase(unittest.TestCase):
                             "bytes": len(arsp_model),
                         }
                     ],
-                    "shards": selected,
-                    "positions": sum(item["positions"] for item in selected),
+                    "shard_pages": pages,
+                    "positions": positions,
                 }
 
             base_url = ""
+
+            def make_legacy_page(count: int) -> bytes:
+                selected = entries[:count]
+                payload = {
+                    "format": "ars-selfplay-shard-page",
+                    "version": 1,
+                    "page": 1,
+                    "shards": [
+                        {
+                            "id": item["id"],
+                            "positions": item["positions"],
+                            "bytes": item["bytes"],
+                            "sha256": item["sha256"],
+                            "binary_sha256": item["binary_sha256"],
+                            "binary_bytes": item["binary_bytes"],
+                        }
+                        for item in selected
+                    ],
+                    "positions": sum(item["positions"] for item in selected),
+                }
+                return (
+                    json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
+                ).encode()
 
             def make_manifest(count: int) -> dict[str, Any]:
                 selected = entries[:count]
                 text_bytes = sum(item["bytes"] for item in selected)
                 binary_bytes = sum(item["binary_bytes"] for item in selected)
+                positions = sum(item["positions"] for item in selected)
+                pages: list[dict[str, Any]] = []
+                if count:
+                    blob = make_legacy_page(count)
+                    pages.append({
+                        "file": "index/legacy/shard-page-000001.json",
+                        "url": base_url + "/index/legacy/shard-page-000001.json",
+                        "sha256": hashlib.sha256(blob).hexdigest(),
+                        "bytes": len(blob),
+                        "shards": count,
+                        "positions": positions,
+                    })
                 return {
                     "format": "ARSELFPLAY",
-                    "format_version": 1,
+                    "format_version": 2,
                     "version": count,
-                    "positions": sum(item["positions"] for item in selected),
+                    "positions": positions,
                     "bytes": text_bytes,
                     "shards_count": count,
                     "batches": count,
@@ -2393,18 +2548,8 @@ class TTestCase(unittest.TestCase):
                     "duplicates": 0,
                     "created_at": 1.0,
                     "updated_at": 2.0,
-                    "download_url": base_url + "/arsenic-selfplay.txt.gz",
-                    "combined_size": len(files["/arsenic-selfplay.txt.gz"]),
-                    "combined_sha256": hashlib.sha256(
-                        files["/arsenic-selfplay.txt.gz"]
-                    ).hexdigest(),
                     "binary_format": "bullet-chessboard-v1",
                     "binary_record_bytes": 32,
-                    "binary_download_url": base_url + "/arsenic-selfplay.data.gz",
-                    "binary_combined_size": len(files["/arsenic-selfplay.data.gz"]),
-                    "binary_combined_sha256": hashlib.sha256(
-                        files["/arsenic-selfplay.data.gz"]
-                    ).hexdigest(),
                     "binary_bytes": binary_bytes,
                     "binary_shards_count": count,
                     "binary_dataset_sha256": hashlib.sha256(
@@ -2414,7 +2559,7 @@ class TTestCase(unittest.TestCase):
                         "\n".join(item["sha256"] for item in selected).encode()
                     ).hexdigest(),
                     "arsp_format": "arsp",
-                    "arsp_format_version": 1,
+                    "arsp_format_version": 2,
                     "arsp_schema_id": 2,
                     "arsp_positions": sum(
                         item["positions"] for item in arsp_entries[:count]
@@ -2432,21 +2577,8 @@ class TTestCase(unittest.TestCase):
                             "url": base_url + "/arsp/" + arsp_model_rel,
                         }
                     ],
-                    "shards": [
-                        {
-                            "id": item["id"],
-                            "url": base_url + item["text_path"],
-                            "positions": item["positions"],
-                            "bytes": item["bytes"],
-                            "sha256": item["sha256"],
-                            "binary_url": base_url + item["binary_path"],
-                            "binary_sha256": item["binary_sha256"],
-                            "binary_bytes": item["binary_bytes"],
-                            "contributor": "tester",
-                            "created_at": 2.0,
-                        }
-                        for item in selected
-                    ],
+                    "shards_base_url": base_url,
+                    "legacy_shard_pages": pages,
                 }
 
             current_manifest: dict[str, Any] = {}
@@ -2455,12 +2587,15 @@ class TTestCase(unittest.TestCase):
             class Handler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self) -> None:
                     requests.append(self.path)
+                    count = int(current_manifest.get("version", 0))
                     if self.path == "/selfplay/manifest.json":
                         blob = json.dumps(current_manifest).encode()
                     elif self.path == "/arsp/manifest.json":
-                        blob = json.dumps(
-                            make_arsp_manifest(int(current_manifest.get("version", 0)))
-                        ).encode()
+                        blob = json.dumps(make_arsp_manifest(count)).encode()
+                    elif self.path == "/index/legacy/shard-page-000001.json":
+                        blob = make_legacy_page(count)
+                    elif self.path == "/arsp/index/shard-page-000001.json":
+                        blob = make_arsp_page(count)
                     else:
                         blob = files.get(self.path)
                         if blob is None:

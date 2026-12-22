@@ -19,6 +19,7 @@
 
 #include "arsp/binary.hpp"
 #include "arsp/format.hpp"
+#include "arsp/sha256.hpp"
 
 namespace arsp {
 
@@ -436,6 +437,50 @@ bool valid_manifest_relative_path(const std::string& path) {
   return true;
 }
 
+bool parse_shard_array(const JsonValue& shards,
+                       const std::set<std::string>& model_hashes,
+                       std::set<std::string>& shard_hashes,
+                       std::vector<ShardEntry>& out,
+                       std::uint64_t& total_positions,
+                       const std::string& path, std::string& error) {
+  for (const JsonValue& item : shards.array) {
+    if (item.type != JsonValue::Type::Object) {
+      error = path + ": shard entry must be an object";
+      return false;
+    }
+    ShardEntry entry;
+    std::uint64_t bytes = 0;
+    std::uint64_t positions_value = 0;
+    std::uint64_t frames = 0;
+    std::string shard_id_text;
+    if (!get_string(item, "file", entry.file, error) ||
+        !get_string(item, "sha256", entry.sha256, error) ||
+        !get_uint(item, "bytes", bytes, error) ||
+        !get_uint(item, "positions", positions_value, error) ||
+        !get_uint(item, "frames", frames, error) ||
+        !get_string(item, "shard_id", shard_id_text, error) ||
+        !get_string(item, "model", entry.model, error)) {
+      error = path + ": " + error;
+      return false;
+    }
+    if (!valid_manifest_relative_path(entry.file) ||
+        !valid_sha256_text(entry.sha256) || frames == 0 ||
+        frames > 0xFFFFFFFFu ||
+        !parse_hex_u64(shard_id_text, entry.shard_id) ||
+        !model_hashes.contains(entry.model) ||
+        !shard_hashes.insert(entry.sha256).second) {
+      error = path + ": invalid shard entry";
+      return false;
+    }
+    entry.bytes = bytes;
+    entry.positions = positions_value;
+    entry.frames = static_cast<std::uint32_t>(frames);
+    total_positions += entry.positions;
+    out.push_back(std::move(entry));
+  }
+  return true;
+}
+
 bool load_manifest(const std::string& path, DatasetManifest& manifest,
                    std::string& error) {
   std::ifstream input(path, std::ios::binary);
@@ -474,8 +519,8 @@ bool load_manifest(const std::string& path, DatasetManifest& manifest,
     error = path + ": " + error;
     return false;
   }
-  if (parsed.format != "arsp" || version != kFormatVersion ||
-      schema > 0xFFFFu ||
+  if (parsed.format != "arsp" ||
+      (version != kFormatVersion && version != 2) || schema > 0xFFFFu ||
       !is_supported_schema(static_cast<std::uint16_t>(schema))) {
     error = path + ": unsupported manifest format or version";
     return false;
@@ -485,10 +530,8 @@ bool load_manifest(const std::string& path, DatasetManifest& manifest,
   parsed.positions = positions;
 
   const JsonValue* models = root.find("models");
-  const JsonValue* shards = root.find("shards");
-  if (models == nullptr || models->type != JsonValue::Type::Array ||
-      shards == nullptr || shards->type != JsonValue::Type::Array) {
-    error = path + ": manifest models and shards must be arrays";
+  if (models == nullptr || models->type != JsonValue::Type::Array) {
+    error = path + ": manifest models must be an array";
     return false;
   }
 
@@ -522,40 +565,117 @@ bool load_manifest(const std::string& path, DatasetManifest& manifest,
 
   std::set<std::string> shard_hashes;
   std::uint64_t total_positions = 0;
-  for (const JsonValue& item : shards->array) {
-    if (item.type != JsonValue::Type::Object) {
-      error = path + ": shard entry must be an object";
+  if (version == kFormatVersion) {
+    const JsonValue* shards = root.find("shards");
+    if (shards == nullptr || shards->type != JsonValue::Type::Array) {
+      error = path + ": manifest shards must be an array";
       return false;
     }
-    ShardEntry entry;
-    std::uint64_t bytes = 0;
-    std::uint64_t positions_value = 0;
-    std::uint64_t frames = 0;
-    std::string shard_id_text;
-    if (!get_string(item, "file", entry.file, error) ||
-        !get_string(item, "sha256", entry.sha256, error) ||
-        !get_uint(item, "bytes", bytes, error) ||
-        !get_uint(item, "positions", positions_value, error) ||
-        !get_uint(item, "frames", frames, error) ||
-        !get_string(item, "shard_id", shard_id_text, error) ||
-        !get_string(item, "model", entry.model, error)) {
-      error = path + ": " + error;
+    if (!parse_shard_array(*shards, model_hashes, shard_hashes, parsed.shards,
+                           total_positions, path, error)) {
       return false;
     }
-    if (!valid_manifest_relative_path(entry.file) ||
-        !valid_sha256_text(entry.sha256) || frames == 0 ||
-        frames > 0xFFFFFFFFu ||
-        !parse_hex_u64(shard_id_text, entry.shard_id) ||
-        !model_hashes.contains(entry.model) ||
-        !shard_hashes.insert(entry.sha256).second) {
-      error = path + ": invalid shard entry";
+  } else {
+    const JsonValue* pages = root.find("shard_pages");
+    if (pages == nullptr || pages->type != JsonValue::Type::Array) {
+      error = path + ": manifest shard_pages must be an array";
       return false;
     }
-    entry.bytes = bytes;
-    entry.positions = positions_value;
-    entry.frames = static_cast<std::uint32_t>(frames);
-    total_positions += entry.positions;
-    parsed.shards.push_back(std::move(entry));
+    const std::filesystem::path manifest_dir =
+        std::filesystem::path(path).parent_path();
+    for (const JsonValue& descriptor : pages->array) {
+      if (descriptor.type != JsonValue::Type::Object) {
+        error = path + ": shard page descriptor must be an object";
+        return false;
+      }
+      std::string page_file;
+      std::string page_sha;
+      std::uint64_t page_bytes = 0;
+      std::uint64_t page_shards = 0;
+      std::uint64_t page_positions = 0;
+      if (!get_string(descriptor, "file", page_file, error) ||
+          !get_string(descriptor, "sha256", page_sha, error) ||
+          !get_uint(descriptor, "bytes", page_bytes, error) ||
+          !get_uint(descriptor, "shards", page_shards, error) ||
+          !get_uint(descriptor, "positions", page_positions, error)) {
+        error = path + ": " + error;
+        return false;
+      }
+      if (!valid_manifest_relative_path(page_file) ||
+          !valid_sha256_text(page_sha) || page_bytes == 0 ||
+          page_shards == 0 || page_positions == 0) {
+        error = path + ": invalid shard page descriptor";
+        return false;
+      }
+      const std::filesystem::path page_path = manifest_dir / page_file;
+      std::ifstream page_input(page_path, std::ios::binary);
+      if (!page_input) {
+        error = path + ": cannot read shard page " + page_file;
+        return false;
+      }
+      std::string page_text((std::istreambuf_iterator<char>(page_input)),
+                            std::istreambuf_iterator<char>());
+      if (!page_input.good() && !page_input.eof()) {
+        error = path + ": failed while reading shard page " + page_file;
+        return false;
+      }
+      if (page_text.size() != page_bytes) {
+        error = path + ": shard page size mismatch for " + page_file;
+        return false;
+      }
+      const Sha256Digest digest = sha256(std::span<const std::uint8_t>(
+          reinterpret_cast<const std::uint8_t*>(page_text.data()),
+          page_text.size()));
+      if (to_hex(digest) != page_sha) {
+        error = path + ": shard page SHA-256 mismatch for " + page_file;
+        return false;
+      }
+      JsonValue page_root;
+      JsonParser page_parser(page_text);
+      if (!page_parser.parse(page_root, error)) {
+        error = page_file + ": " + error;
+        return false;
+      }
+      if (page_root.type != JsonValue::Type::Object) {
+        error = page_file + ": page root must be an object";
+        return false;
+      }
+      std::string page_format;
+      std::uint64_t page_version = 0;
+      std::uint64_t page_schema = 0;
+      std::uint64_t page_declared_positions = 0;
+      if (!get_string(page_root, "format", page_format, error) ||
+          !get_uint(page_root, "version", page_version, error) ||
+          !get_uint(page_root, "schema_id", page_schema, error) ||
+          !get_uint(page_root, "positions", page_declared_positions, error)) {
+        error = page_file + ": " + error;
+        return false;
+      }
+      if (page_format != "arsp-shard-page" || page_version != 1 ||
+          page_schema != parsed.schema_id ||
+          page_declared_positions != page_positions) {
+        error = page_file + ": invalid shard page header";
+        return false;
+      }
+      const JsonValue* page_shards_value = page_root.find("shards");
+      if (page_shards_value == nullptr ||
+          page_shards_value->type != JsonValue::Type::Array) {
+        error = page_file + ": page shards must be an array";
+        return false;
+      }
+      const std::size_t before = parsed.shards.size();
+      const std::uint64_t positions_before = total_positions;
+      if (!parse_shard_array(*page_shards_value, model_hashes, shard_hashes,
+                             parsed.shards, total_positions, page_file,
+                             error)) {
+        return false;
+      }
+      if (parsed.shards.size() - before != page_shards ||
+          total_positions - positions_before != page_positions) {
+        error = page_file + ": shard page count mismatch";
+        return false;
+      }
+    }
   }
   if (total_positions != parsed.positions) {
     error = path + ": manifest positions total does not match shards";
