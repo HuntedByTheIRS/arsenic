@@ -98,7 +98,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Fixed
 
-- The datagen test target now depends on the datagen binary it runs, so a clean test-only build finds `build/datagen/datagen` and the CI debug test step passes (`bb91f98`).
+- The datagen and ARSP CLI test targets now depend on the binaries they run, so clean test-only builds find `build/datagen/datagen` and `build/arsp/arsp` and the CI debug test step passes (`bb91f98`, `974bbdf`).
 - `arsenic-bullet` cosine learning-rate decay now steps every batch across the whole run instead of only between superbatches. The old schedule trained `--superbatches 1` at `final_lr` from the first batch: the 13.9M-position public dataset run reached loss 0.0579 and correlation 0.573, then 0.00363 and 0.973 after the fix. One-superbatch recipes in the Trioxide Test and contributor docs now train as written (`6cb969b`).
 - The NNUE trainer uses AdamW and defaults `--weight-decay` to 0, preventing the coupled L2 penalty from collapsing feature weights under the small WDL gradients at initialization; the previous default produced a constant-predictor network (`d09b6db`).
 - The NNUE build download sends `ArsenicNNUEBuild/1.0` as its User-Agent, so Cloudflare no longer rejects the manifest and network requests with HTTP 403 error 1010; the fetch errors include the underlying reason (`ae033d9`).
