@@ -33,9 +33,9 @@ def usage() -> None:
     print(
         """usage: tools/nnue/train_big.py [options]
 
-Generates HCE self-play data in ARSP chunks, converts straight to shuffled
-BulletFormat, trains a network, exports a TROXNNUE file, and inspects it.
-Existing data chunks, converted data, and a finished checkpoint are reused on rerun.
+Generates HCE self-play data in ARSP chunks, merges them into one ARSP dataset,
+trains a network directly from ARSP with the native loader, exports a TROXNNUE
+file, and inspects it. Existing chunks and a finished checkpoint are reused on rerun.
 
 Options:
   --games N               total self-play games (default 160000, about 4.8M positions)
@@ -531,29 +531,9 @@ def main() -> int:
         say(f"Merging {len(chunks_done)} ARSP chunks into {merged}")
         merge_arsp_datasets(chunks_done, merged)
 
-    shuf_data = out_dir / "merged.arsp.shuf.data"
-    if (
-        not shuf_data.is_file()
-        or shuf_data.stat().st_size == 0
-        or merged_manifest.stat().st_mtime > shuf_data.stat().st_mtime
-    ):
-        say("Converting ARSP shards directly to shuffled BulletFormat...")
-        run_checked(
-            [
-                ARSP,
-                "bullet",
-                "--dataset",
-                str(merged),
-                "--output",
-                str(shuf_data),
-                "--shuffle-seed",
-                "1",
-            ]
-        )
-
-    positions = shuf_data.stat().st_size // 32 if shuf_data.is_file() else 0
+    positions = arsp_positions(merged)
     if positions < 1:
-        return fail("error: shuffled dataset is empty")
+        return fail("error: merged ARSP dataset is empty")
     batches_per_superbatch = max(1, positions // batch_size)
     train_positions = batches_per_superbatch * batch_size * epochs
 
@@ -568,8 +548,8 @@ def main() -> int:
             f"epochs={epochs} total_training_positions={train_positions}"
         )
         train_args = [
-            "--data",
-            str(shuf_data),
+            "--arsp",
+            str(merged),
             "--out-dir",
             str(trainer_dir),
             "--net-id",
