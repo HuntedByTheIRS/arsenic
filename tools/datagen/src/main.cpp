@@ -33,6 +33,7 @@
 #include "trioxide/position.hpp"
 #include "trioxide/search.hpp"
 #include "trioxide/types.hpp"
+#include "trioxide/version.hpp"
 
 namespace {
 
@@ -67,7 +68,32 @@ struct Config {
   int resign_score = 0;
   int resign_plies = 3;
   bool help = false;
+  bool build_info = false;
 };
+
+void print_build_info(std::ostream& out) {
+#if defined(DEBUG)
+  constexpr const char* kMode = "debug";
+#elif defined(NDEBUG)
+  constexpr const char* kMode = "release";
+#else
+  constexpr const char* kMode = "unknown";
+#endif
+#if defined(TRIOXIDE_SANITIZERS)
+  constexpr bool kSanitizers = true;
+#else
+  constexpr bool kSanitizers = false;
+#endif
+#if defined(TRIOXIDE_NATIVE)
+  constexpr bool kNative = true;
+#else
+  constexpr bool kNative = false;
+#endif
+  out << "build_mode=" << kMode
+      << " sanitizers=" << (kSanitizers ? 1 : 0)
+      << " native=" << (kNative ? 1 : 0)
+      << " version=" << trioxide::util::kVersion << '\n';
+}
 
 void print_usage(std::ostream& out) {
   out << "usage: datagen --out PATH [options]\n"
@@ -111,6 +137,7 @@ void print_usage(std::ostream& out) {
       << "  --resign-plies N        consecutive losing plies before resigning (default 3)\n"
       << "  --filter-quiet          skip checks, captures, and promotions (default)\n"
       << "  --no-filter-quiet       keep all searched positions\n"
+      << "  --build-info            print the compiler mode and exit\n"
       << "  --help                  show this help\n"
       << "\n"
       << "Text lines are FEN | white-relative score | result. Binary files use\n"
@@ -181,6 +208,11 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
 
     if (argument == "--help" || argument == "-h") {
       config.help = true;
+      continue;
+    }
+    if (argument == "--build-info") {
+      if (!reject_inline()) return false;
+      config.build_info = true;
       continue;
     }
     if (argument == "--out") {
@@ -470,6 +502,10 @@ int main(int argc, char** argv) {
   }
   if (config.help) {
     print_usage(std::cout);
+    return 0;
+  }
+  if (config.build_info) {
+    print_build_info(std::cout);
     return 0;
   }
   if (!validate_config(config, error)) {

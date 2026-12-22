@@ -123,9 +123,15 @@ def main() -> int:
     def refresh_flags() -> None:
         nonlocal cxxflags, ldflags
         include = (ROOT / "libtrioxide" / "include").as_posix()
+        build_info_flags = ""
+        if use_sanitizers:
+            build_info_flags += " -DTRIOXIDE_SANITIZERS=1"
+        if use_native:
+            build_info_flags += " -DTRIOXIDE_NATIVE=1"
         cxxflags = (
             f"-std=c++23 -Wall -Wextra -Wpedantic -I{include} {mode_flags} "
-            f'{feature_flags} -DTRIOXIDE_VERSION=\\"{VERSION}\\" {extra_cxxflags}'
+            f"{feature_flags}{build_info_flags} "
+            f'-DTRIOXIDE_VERSION=\\"{VERSION}\\" {extra_cxxflags}'
         )
         ldflags = f"{feature_flags} {extra_ldflags}"
         os.environ["CXXFLAGS"] = cxxflags

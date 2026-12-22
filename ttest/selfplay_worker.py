@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.6"
+VERSION = "1.7"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -253,8 +253,42 @@ def priority_kwargs() -> dict[str, Any]:
     return {}
 
 
+def datagen_binary_build_info(binary: Path) -> dict[str, str] | None:
+    """Ask the binary how it was built; older binaries return None."""
+    try:
+        result = subprocess.run(
+            [str(binary), "--build-info"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    info: dict[str, str] = {}
+    for token in result.stdout.split():
+        key, separator, value = token.partition("=")
+        if separator:
+            info[key] = value
+    if "build_mode" not in info:
+        return None
+    return info
+
+
 def datagen_build_optimized(binary: Path) -> bool | None:
-    """Check the build tree that produced binary for debug or sanitizer flags."""
+    """Check whether binary itself was built as an optimized release build."""
+    info = datagen_binary_build_info(binary)
+    if info is not None:
+        mode = info.get("build_mode", "")
+        if mode == "debug":
+            return False
+        if mode == "release":
+            return info.get("sanitizers", "0") in ("0", "false", "")
+        return None
     build_ninja = binary.parent.parent / "build.ninja"
     try:
         text = build_ninja.read_text(encoding="utf-8", errors="replace")
@@ -264,6 +298,24 @@ def datagen_build_optimized(binary: Path) -> bool | None:
         if line.startswith("cxxflags ="):
             return " -O0" not in line and "-fsanitize" not in line
     return None
+
+
+def worker_datagen_copy(binary: Path, work_dir: Path) -> Path:
+    """Keep a private copy so test builds cannot replace the running binary."""
+    source = binary.resolve()
+    target = (work_dir / source.name).resolve()
+    if source == target:
+        return source
+    temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+    try:
+        shutil.copy2(source, temporary)
+        if os.name != "nt":
+            temporary.chmod(temporary.stat().st_mode | 0o111)
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def find_datagen(explicit: str, repo: str, nice: int) -> Path:
@@ -744,7 +796,10 @@ def run_worker(args: argparse.Namespace) -> int:
     workers = args.workers or max(1, cpu_count // 2)
     work_dir, _log_file, _pid_file, _pending_path = work_paths(args)
     work_dir.mkdir(parents=True, exist_ok=True)
-    datagen = find_datagen(args.datagen, args.repo, args.nice)
+    found_datagen = find_datagen(args.datagen, args.repo, args.nice)
+    datagen = worker_datagen_copy(found_datagen, work_dir)
+    if datagen != found_datagen:
+        log(f"running private datagen copy {datagen} from {found_datagen}")
     openings = find_openings(args.openings, args.repo, args.server, work_dir)
     cpu_model = detect_cpu_model()
     try:

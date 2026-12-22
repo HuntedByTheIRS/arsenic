@@ -2676,6 +2676,7 @@ class TTestCase(unittest.TestCase):
             selfplay_worker.validate_openings(bad)
 
     def test_selfplay_worker_detects_unoptimized_datagen_build(self) -> None:
+        import os
         from ttest import selfplay_worker
 
         work = self.data_dir / "worker-build"
@@ -2696,8 +2697,54 @@ class TTestCase(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertTrue(selfplay_worker.datagen_build_optimized(binary))
+        if os.name != "nt":
+            binary.write_text(
+                "#!/bin/sh\n"
+                'echo "build_mode=debug sanitizers=0 native=0"\n',
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            self.assertFalse(selfplay_worker.datagen_build_optimized(binary))
+            binary.write_text(
+                "#!/bin/sh\n"
+                'echo "build_mode=release sanitizers=1 native=1"\n',
+                encoding="utf-8",
+            )
+            self.assertFalse(selfplay_worker.datagen_build_optimized(binary))
+            binary.write_text(
+                "#!/bin/sh\n"
+                'echo "build_mode=release sanitizers=0 native=1"\n',
+                encoding="utf-8",
+            )
+            self.assertTrue(selfplay_worker.datagen_build_optimized(binary))
         ninja.unlink()
+        binary.write_bytes(b"")
+        if os.name != "nt":
+            binary.chmod(0o644)
         self.assertIsNone(selfplay_worker.datagen_build_optimized(binary))
+
+    def test_selfplay_worker_uses_private_datagen_copy(self) -> None:
+        import os
+        from ttest import selfplay_worker
+
+        work = self.data_dir / "worker-copy"
+        work.mkdir(parents=True)
+        source = work / "build" / "datagen" / "datagen"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"optimized-binary")
+        if os.name != "nt":
+            source.chmod(0o755)
+        worker_dir = work / "work"
+        worker_dir.mkdir()
+        copy = selfplay_worker.worker_datagen_copy(source, worker_dir)
+        self.assertEqual(copy, (worker_dir / source.name).resolve())
+        self.assertEqual(copy.read_bytes(), b"optimized-binary")
+        if os.name != "nt":
+            self.assertTrue(os.access(copy, os.X_OK))
+        source.write_bytes(b"debug-binary")
+        if os.name != "nt":
+            source.chmod(0o755)
+        self.assertEqual(copy.read_bytes(), b"optimized-binary")
 
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
