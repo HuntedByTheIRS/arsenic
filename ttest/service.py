@@ -2421,8 +2421,29 @@ class TTestService:
             and int(manifest.get("positions") or 0) == int(state.get("positions") or 0)
         ):
             return
+        existing_batches: set[int] = set()
+        if manifest is not None:
+            for entry in manifest.get("shards", []):
+                if not isinstance(entry, dict):
+                    continue
+                relative = str(entry.get("file") or "")
+                name = Path(relative).name
+                if not name.startswith("shard-") or not name.endswith(".arsp"):
+                    continue
+                stem = name[len("shard-") : -len(".arsp")]
+                batch_text, _, suffix = stem.partition("-")
+                if (
+                    len(batch_text) != 6
+                    or not batch_text.isdigit()
+                    or (suffix and not suffix.isdigit())
+                ):
+                    continue
+                if (root / "arsp" / relative).is_file():
+                    existing_batches.add(int(batch_text))
         for row in self.db.selfplay_shards():
             batch_id = int(row["id"])
+            if batch_id in existing_batches:
+                continue
             shard_path = root / str(row.get("shard_path") or "")
             if not row.get("shard_path") or not shard_path.is_file():
                 continue

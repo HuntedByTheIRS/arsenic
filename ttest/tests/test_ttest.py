@@ -2051,6 +2051,19 @@ class TTestCase(unittest.TestCase):
                 (self.config.selfplay_publish_dir / "arsp" /
                  arsp_manifest["shards"][1]["file"]).is_file()
             )
+            arsp_root = self.config.selfplay_publish_dir / "arsp"
+            existing_shard = arsp_root / arsp_manifest["shards"][0]["file"]
+            before_mtime = existing_shard.stat().st_mtime_ns
+            broken_manifest = dict(arsp_manifest)
+            broken_manifest["positions"] = 0
+            (arsp_root / "manifest.json").write_text(
+                json.dumps(broken_manifest), encoding="utf-8"
+            )
+            self.service._backfill_selfplay_arsp()
+            self.assertEqual(existing_shard.stat().st_mtime_ns, before_mtime)
+            (arsp_root / "manifest.json").write_text(
+                json.dumps(arsp_manifest), encoding="utf-8"
+            )
             import subprocess as _sp
             verify = _sp.run(
                 [
