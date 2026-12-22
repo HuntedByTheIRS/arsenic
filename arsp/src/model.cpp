@@ -9,6 +9,7 @@
 #include <numeric>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "arsp/binary.hpp"
@@ -30,8 +31,7 @@ void normalize_row(const std::uint64_t* counts, std::size_t alphabet,
   std::uint64_t sum = 0;
   for (std::size_t index = 0; index < alphabet; ++index) {
     const std::uint64_t raw = counts[index] + 1;
-    std::uint64_t scaled =
-        raw * kModelNormalizeTotal / raw_total;
+    std::uint64_t scaled = raw * kModelNormalizeTotal / raw_total;
     if (scaled < 1) {
       scaled = 1;
     }
@@ -66,10 +66,9 @@ void normalize_row(const std::uint64_t* counts, std::size_t alphabet,
   } else if (sum > kModelNormalizeTotal) {
     std::uint64_t excess = sum - kModelNormalizeTotal;
     while (excess > 0) {
-      std::size_t best = out[0] > 1 ? 0 : alphabet;
+      std::size_t best = alphabet;
       for (std::size_t index = 0; index < alphabet; ++index) {
-        if (out[index] > 1 &&
-            (best == alphabet || out[index] > out[best])) {
+        if (out[index] > 1 && (best == alphabet || out[index] > out[best])) {
           best = index;
         }
       }
@@ -102,7 +101,37 @@ std::uint64_t zigzag_value(std::int64_t residual) {
 
 }  // namespace
 
-ModelTrainer::ModelTrainer() = default;
+Model::Model(std::uint16_t schema) : schema_id(schema) {
+  if (!is_supported_schema(schema_id)) {
+    schema_id = kCurrentSchemaId;
+  }
+  n_freq.assign(kNEntries, 0);
+  occ_freq.assign(kOccupancyEntries, 0);
+  piece_freq.assign(kPieceEntries, 0);
+  castling_freq.assign(kCastlingEntries, 0);
+  ep_freq.assign(kEpEntries, 0);
+  score_freq.assign(score_symbols_for_schema(schema_id), 0);
+  result_freq.assign(
+      static_cast<std::size_t>(result_contexts_for_schema(schema_id)) *
+          kResultSymbols,
+      0);
+}
+
+ModelTrainer::ModelTrainer(std::uint16_t schema_id) : schema_id_(schema_id) {
+  if (!is_supported_schema(schema_id_)) {
+    schema_id_ = kCurrentSchemaId;
+  }
+  n_counts_.assign(kNEntries, 0);
+  occ_counts_.assign(kOccupancyEntries, 0);
+  piece_counts_.assign(kPieceEntries, 0);
+  castling_counts_.assign(kCastlingEntries, 0);
+  ep_counts_.assign(kEpEntries, 0);
+  score_counts_.assign(score_symbols_for_schema(schema_id_), 0);
+  result_counts_.assign(
+      static_cast<std::size_t>(result_contexts_for_schema(schema_id_)) *
+          kResultSymbols,
+      0);
+}
 
 void ModelTrainer::add(const Record& record) {
   std::uint64_t occupancy = 0;
@@ -139,6 +168,7 @@ void ModelTrainer::add(const Record& record) {
                     symbol];
     ++used[symbol];
   }
+  (void)used;
 
   const std::uint8_t feasible = feasible_castling_mask(record.board);
   if (feasible != 0) {
@@ -156,17 +186,23 @@ void ModelTrainer::add(const Record& record) {
     ++ep_counts_[static_cast<std::size_t>(ep_mask) * kEpSymbols + symbol];
   }
 
-  const std::int64_t material =
-      material_balance(record.board, material_);
-  const std::uint64_t z = zigzag_value(
-      static_cast<std::int64_t>(record.score) - material);
-  const std::uint32_t bit_length =
-      z == 0 ? 0 : static_cast<std::uint32_t>(std::bit_width(z));
-  ++score_counts_[bit_length];
+  if (record.has_score) {
+    const std::int64_t material =
+        material_balance(record.board, material_);
+    const std::uint64_t z = zigzag_value(
+        static_cast<std::int64_t>(record.score) - material);
+    const std::uint32_t bit_length =
+        z == 0 ? 0 : static_cast<std::uint32_t>(std::bit_width(z));
+    ++score_counts_[bit_length];
+  } else {
+    ++score_counts_[kMissingScoreSymbol];
+  }
 
-  const std::uint8_t bucket = score_bucket(record.score);
-  const std::uint32_t result_context =
-      piece_count * kResultBuckets + bucket;
+  const std::uint32_t buckets = result_buckets_for_schema(schema_id_);
+  const std::uint8_t bucket =
+      record.has_score ? score_bucket(record.score)
+                       : static_cast<std::uint8_t>(kResultBuckets);
+  const std::uint32_t result_context = piece_count * buckets + bucket;
   std::size_t result_symbol = 3;
   if (record.result_basis == 0) {
     result_symbol = 0;
@@ -180,7 +216,7 @@ void ModelTrainer::add(const Record& record) {
 }
 
 Model ModelTrainer::finish() const {
-  Model model;
+  Model model(schema_id_);
   model.material = material_;
   for (std::size_t context = 0; context < kOccupancyRows; ++context) {
     normalize_row(occ_counts_.data() + context * kOccupancySymbols,
@@ -201,9 +237,10 @@ Model ModelTrainer::finish() const {
     normalize_row(ep_counts_.data() + context * kEpSymbols, kEpSymbols,
                   model.ep_freq.data() + context * kEpSymbols);
   }
-  normalize_row(score_counts_.data(), kScoreSymbols,
+  normalize_row(score_counts_.data(), score_symbols_for_schema(schema_id_),
                 model.score_freq.data());
-  for (std::size_t context = 0; context < kResultContexts; ++context) {
+  const std::size_t result_contexts = result_contexts_for_schema(schema_id_);
+  for (std::size_t context = 0; context < result_contexts; ++context) {
     normalize_row(result_counts_.data() + context * kResultSymbols,
                   kResultSymbols,
                   model.result_freq.data() + context * kResultSymbols);
@@ -213,17 +250,18 @@ Model ModelTrainer::finish() const {
 }
 
 std::vector<std::uint8_t> serialize_model(const Model& model) {
+  const std::uint16_t schema = model.schema_id;
   Bytes out;
-  out.reserve(kModelFileBytes);
+  out.reserve(model_file_bytes(schema));
   append_bytes(out, kModelMagic);
-  append_u16(out, kModelVersion);
-  append_u16(out, kSchemaId);
+  append_u16(out, model_version_for_schema(schema));
+  append_u16(out, schema);
   append_u16(out, kModelNormalizeTotal);
   append_u16(out, 0);
   for (const std::uint16_t value : model.material) {
     append_u16(out, value);
   }
-  append_u32(out, static_cast<std::uint32_t>(kModelTableEntries));
+  append_u32(out, static_cast<std::uint32_t>(model_table_entries(schema)));
   append_u32(out, 0);
   while (out.size() < kModelHeaderBytes) {
     out.push_back(0);
@@ -254,19 +292,17 @@ std::vector<std::uint8_t> serialize_model(const Model& model) {
 
 bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
                  std::string& error) {
-  if (bytes.size() != kModelFileBytes) {
-    error = "model file size is " + std::to_string(bytes.size()) +
-            ", expected " + std::to_string(kModelFileBytes);
+  if (bytes.size() < kModelHeaderBytes) {
+    error = "model file is too short";
     return false;
   }
-  std::size_t offset = 0;
   for (std::size_t index = 0; index < kModelMagic.size(); ++index) {
     if (bytes[index] != kModelMagic[index]) {
       error = "model file has invalid magic";
       return false;
     }
   }
-  offset = kModelMagic.size();
+  std::size_t offset = kModelMagic.size();
   std::uint16_t version = 0;
   std::uint16_t schema = 0;
   std::uint16_t normalize = 0;
@@ -277,12 +313,17 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
     error = "model header is truncated";
     return false;
   }
-  if (version != kModelVersion) {
-    error = "unsupported model version " + std::to_string(version);
+  if (!is_supported_schema(schema)) {
+    error = "unsupported model schema " + std::to_string(schema);
     return false;
   }
-  if (schema != kSchemaId) {
-    error = "unsupported model schema " + std::to_string(schema);
+  if (version != model_version_for_schema(schema)) {
+    error = "model version does not match schema " + std::to_string(schema);
+    return false;
+  }
+  if (bytes.size() != model_file_bytes(schema)) {
+    error = "model file size is " + std::to_string(bytes.size()) +
+            ", expected " + std::to_string(model_file_bytes(schema));
     return false;
   }
   if (normalize != kModelNormalizeTotal || flags != 0) {
@@ -290,7 +331,7 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
     return false;
   }
 
-  Model parsed;
+  Model parsed(schema);
   std::uint32_t material_sum = 0;
   for (std::size_t index = 0; index < parsed.material.size(); ++index) {
     std::uint16_t value = 0;
@@ -312,7 +353,7 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
     error = "model table count is truncated";
     return false;
   }
-  if (table_entries != kModelTableEntries || reserved != 0) {
+  if (table_entries != model_table_entries(schema) || reserved != 0) {
     error = "invalid model table metadata";
     return false;
   }
@@ -344,6 +385,8 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
     return true;
   };
 
+  const std::size_t score_symbols = score_symbols_for_schema(schema);
+  const std::size_t result_contexts = result_contexts_for_schema(schema);
   if (!read_table(parsed.n_freq, 1, kNModelSymbols, "N") ||
       !read_table(parsed.occ_freq, kOccupancyRows, kOccupancySymbols,
                   "occupancy") ||
@@ -352,8 +395,8 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
       !read_table(parsed.castling_freq, kCastlingContexts, kCastlingSymbols,
                   "castling") ||
       !read_table(parsed.ep_freq, kEpContexts, kEpSymbols, "en passant") ||
-      !read_table(parsed.score_freq, 1, kScoreSymbols, "score") ||
-      !read_table(parsed.result_freq, kResultContexts, kResultSymbols,
+      !read_table(parsed.score_freq, 1, score_symbols, "score") ||
+      !read_table(parsed.result_freq, result_contexts, kResultSymbols,
                   "result")) {
     return false;
   }
@@ -372,12 +415,21 @@ bool load_model_file(const std::string& path, Model& model,
     error = "cannot read " + path;
     return false;
   }
-  std::vector<std::uint8_t> bytes(kModelFileBytes);
-  input.read(reinterpret_cast<char*>(bytes.data()),
-             static_cast<std::streamsize>(bytes.size()));
-  if (!input || input.peek() != std::char_traits<char>::eof()) {
-    error = path + ": model file has wrong size";
+  input.seekg(0, std::ios::end);
+  const std::streamoff size = input.tellg();
+  if (size < 0) {
+    error = "cannot size " + path;
     return false;
+  }
+  input.seekg(0, std::ios::beg);
+  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+  if (!bytes.empty()) {
+    input.read(reinterpret_cast<char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    if (!input) {
+      error = "failed while reading " + path;
+      return false;
+    }
   }
   return parse_model(bytes, model, error);
 }

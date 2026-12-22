@@ -176,7 +176,7 @@ void test_manifest_roundtrip(const fs::path& directory) {
   model_entry.file = "models/abc.arspm";
   model_entry.sha256 =
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-  model_entry.bytes = arsp::kModelFileBytes;
+  model_entry.bytes = arsp::model_file_bytes(arsp::kCurrentSchemaId);
   manifest.models.push_back(model_entry);
   arsp::ShardEntry shard_entry;
   shard_entry.file = "shards/shard-0000000000000001.arsp";

@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "arsp/format.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/position.hpp"
 #include "trioxide/types.hpp"
@@ -116,7 +117,7 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
                  ? cleaned.substr(start)
                  : cleaned.substr(start, bar - start));
     if (field_index >= fields.size()) {
-      error = "expected FEN | score | result";
+      error = "expected FEN | score | result or FEN | result";
       return false;
     }
     fields[field_index++] = field;
@@ -125,8 +126,8 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
     }
     start = bar + 1;
   }
-  if (field_index != 3) {
-    error = "expected FEN | score | result";
+  if (field_index < 2) {
+    error = "expected FEN | score | result or FEN | result";
     return false;
   }
 
@@ -137,13 +138,14 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
     return false;
   }
 
+  bool has_score = field_index == 3;
   std::int32_t score = 0;
-  if (!parse_score(fields[1], score)) {
+  if (has_score && !parse_score(fields[1], score)) {
     error = "invalid score";
     return false;
   }
   std::uint16_t basis = 5000;
-  if (!parse_result_basis(fields[2], basis)) {
+  if (!parse_result_basis(fields[field_index - 1], basis)) {
     error = "invalid result";
     return false;
   }
@@ -177,11 +179,13 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
       }
     }
     result.board = flipped;
-    if (score == std::numeric_limits<std::int32_t>::min()) {
-      error = "score cannot be negated in int32";
-      return false;
+    if (has_score) {
+      if (score == std::numeric_limits<std::int32_t>::min()) {
+        error = "score cannot be negated in int32";
+        return false;
+      }
+      score = -score;
     }
-    score = -score;
     basis = static_cast<std::uint16_t>(10000 - basis);
     castling = static_cast<std::uint8_t>(((castling & 0x3u) << 2) |
                                          ((castling & 0xCu) >> 2));
@@ -195,6 +199,7 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
     ep_file = -1;
   }
 
+  result.has_score = has_score;
   result.score = score;
   result.result_basis = basis;
   result.castling = castling;
@@ -204,6 +209,13 @@ bool parse_text_line(std::string_view line, Record& record, std::string& error) 
   }
   record = result;
   return true;
+}
+
+bool record_supported_by_schema(const Record& record, std::uint16_t schema_id) {
+  if (!is_supported_schema(schema_id)) {
+    return false;
+  }
+  return schema_id != kSchemaIdV1 || record.has_score;
 }
 
 std::string format_fen(const Record& record) {
@@ -255,8 +267,10 @@ std::string format_fen(const Record& record) {
 
 std::string format_text_line(const Record& record) {
   std::string line = format_fen(record);
-  line += " | ";
-  line += std::to_string(record.score);
+  if (record.has_score) {
+    line += " | ";
+    line += std::to_string(record.score);
+  }
   line += " | ";
   if (record.result_basis == 0) {
     line += "0-1";

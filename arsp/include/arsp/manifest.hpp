@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "arsp/format.hpp"
+
 namespace arsp {
 
 struct ModelEntry {
@@ -25,7 +27,7 @@ struct ShardEntry {
 struct DatasetManifest {
   std::string format = "arsp";
   std::uint16_t version = 1;
-  std::uint16_t schema_id = 1;
+  std::uint16_t schema_id = kCurrentSchemaId;
   std::vector<ModelEntry> models;
   std::vector<ShardEntry> shards;
   std::uint64_t positions = 0;

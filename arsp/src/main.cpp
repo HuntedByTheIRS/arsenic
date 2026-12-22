@@ -74,7 +74,7 @@ void print_usage(std::ostream& out) {
       << "  --model FILE            model for --shard\n"
       << "\n"
       << "model options:\n"
-      << "  train --input FILE --output FILE [--limit N]\n"
+      << "  train --input FILE --output FILE [--schema 1|2] [--limit N]\n"
       << "  inspect --model FILE\n";
 }
 
@@ -136,19 +136,21 @@ std::string format_hex_u64(std::uint64_t value) {
   return arsp::to_hex(bytes);
 }
 
-std::string default_model_path(const char* argv0) {
+std::string default_model_path(const char* argv0, std::uint16_t schema_id) {
   if (const char* env = std::getenv("ARSP_MODEL"); env != nullptr && *env != 0) {
     return env;
   }
+  const char* name =
+      schema_id == arsp::kSchemaIdV1 ? "default-v1.arspm" : "default-v2.arspm";
   std::vector<fs::path> candidates;
-  candidates.push_back(fs::path("arsp") / "models" / "default-v1.arspm");
+  candidates.push_back(fs::path("arsp") / "models" / name);
   std::error_code error;
   const fs::path exe = fs::weakly_canonical(fs::path(argv0), error);
   if (!error) {
     candidates.push_back(exe.parent_path().parent_path().parent_path() /
-                         "arsp" / "models" / "default-v1.arspm");
+                         "arsp" / "models" / name);
     candidates.push_back(exe.parent_path() / ".." / ".." / "arsp" / "models" /
-                         "default-v1.arspm");
+                         name);
   }
   for (const fs::path& candidate : candidates) {
     if (fs::is_regular_file(candidate, error)) {
@@ -223,6 +225,10 @@ bool load_dataset_model(const fs::path& dataset, const DatasetManifest& manifest
   }
   Model loaded;
   if (!arsp::load_model_file(model_path.string(), loaded, error)) {
+    return false;
+  }
+  if (loaded.schema_id != manifest.schema_id) {
+    error = model_path.string() + ": model schema does not match manifest";
     return false;
   }
   auto [iterator, inserted] = cache.emplace(model_sha, std::move(loaded));
@@ -355,7 +361,7 @@ bool prepare_dataset(PackState& state, std::string& error) {
     ModelEntry entry;
     entry.file = relative;
     entry.sha256 = state.model_hex;
-    entry.bytes = arsp::kModelFileBytes;
+    entry.bytes = arsp::model_file_bytes(state.model.schema_id);
     state.manifest.models.push_back(std::move(entry));
   }
   state.ready = true;
@@ -373,6 +379,7 @@ bool start_shard(PackState& state, std::string& error) {
   state.writer_temp += ".tmp";
   state.writer_relative = "shards/" + name;
   ShardHeader header;
+  header.schema_id = state.model.schema_id;
   header.nominal_frame_records = state.frame_records;
   header.shard_id = state.shard_id;
   header.model_sha256 = state.model_digest;
@@ -520,8 +527,19 @@ int command_pack(int argc, char** argv) {
     std::cerr << "error: pack needs --input FILE and --dataset DIR\n";
     return 1;
   }
+  const fs::path manifest_path = state.dataset / "manifest.json";
+  std::error_code ec;
+  const bool manifest_exists = fs::exists(manifest_path, ec);
+  if (manifest_exists) {
+    if (!arsp::load_manifest(manifest_path.string(), state.manifest, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+  }
+  const std::uint16_t desired_schema =
+      manifest_exists ? state.manifest.schema_id : arsp::kCurrentSchemaId;
   if (model_path.empty()) {
-    model_path = default_model_path(argv0);
+    model_path = default_model_path(argv0, desired_schema);
   }
   state.model_path = model_path;
   if (!load_model_file_with_digest(model_path, state.model, state.model_digest,
@@ -530,13 +548,14 @@ int command_pack(int argc, char** argv) {
     return 1;
   }
   state.model_hex = arsp::to_hex(state.model_digest);
-  const fs::path manifest_path = state.dataset / "manifest.json";
-  std::error_code ec;
-  if (fs::exists(manifest_path, ec)) {
-    if (!arsp::load_manifest(manifest_path.string(), state.manifest, error)) {
-      std::cerr << "error: " << error << '\n';
+  if (manifest_exists) {
+    if (state.manifest.schema_id != state.model.schema_id) {
+      std::cerr << "error: dataset uses schema " << state.manifest.schema_id
+                << " but model uses schema " << state.model.schema_id << '\n';
       return 1;
     }
+  } else {
+    state.manifest.schema_id = state.model.schema_id;
   }
 
   std::ifstream file_input;
@@ -565,6 +584,15 @@ int command_pack(int argc, char** argv) {
     Record record;
     if (!arsp::parse_text_line(cleaned, record, error)) {
       const std::string detail = error;
+      read_line_error(input_path, line_number, detail, error);
+      std::cerr << "error: " << error << '\n';
+      ok = false;
+      break;
+    }
+    if (!arsp::record_supported_by_schema(record, state.model.schema_id)) {
+      const std::string detail =
+          "missing score is not supported by schema " +
+          std::to_string(state.model.schema_id);
       read_line_error(input_path, line_number, detail, error);
       std::cerr << "error: " << error << '\n';
       ok = false;
@@ -759,6 +787,7 @@ int command_decode(int argc, char** argv) {
       if (reader.file_size() != entry.bytes ||
           reader.record_count() != entry.positions ||
           reader.frame_count() != entry.frames ||
+          reader.header().schema_id != manifest.schema_id ||
           arsp::to_hex(reader.header().model_sha256) != entry.model ||
           reader.header().shard_id != entry.shard_id) {
         std::cerr << "error: " << shard_file.string()
@@ -778,12 +807,16 @@ int command_decode(int argc, char** argv) {
       return 1;
     }
     if (model_path.empty()) {
-      model_path = default_model_path(argv0);
+      model_path = default_model_path(argv0, reader.header().schema_id);
     }
     Model model;
     Sha256Digest digest{};
     if (!load_model_file_with_digest(model_path, model, digest, error)) {
       std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    if (model.schema_id != reader.header().schema_id) {
+      std::cerr << "error: model schema does not match shard schema\n";
       return 1;
     }
     if (!check_model_digest(digest, reader.header().model_sha256,
@@ -1005,6 +1038,7 @@ int command_verify(int argc, char** argv) {
       Sha256Digest expected_model{};
       arsp::parse_hex(entry.model, expected_model);
       if (reader.header().shard_id != entry.shard_id ||
+          reader.header().schema_id != manifest.schema_id ||
           reader.header().model_sha256 != expected_model ||
           reader.record_count() != entry.positions ||
           reader.frame_count() != entry.frames) {
@@ -1034,12 +1068,16 @@ int command_verify(int argc, char** argv) {
     return 1;
   }
   if (model_path.empty()) {
-    model_path = default_model_path(argv0);
+    model_path = default_model_path(argv0, reader.header().schema_id);
   }
   Model model;
   Sha256Digest digest{};
   if (!load_model_file_with_digest(model_path, model, digest, error)) {
     std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  if (model.schema_id != reader.header().schema_id) {
+    std::cerr << "error: model schema does not match shard schema\n";
     return 1;
   }
   if (!check_model_digest(digest, reader.header().model_sha256, shard_path,
@@ -1068,6 +1106,7 @@ int command_model(int argc, char** argv) {
     std::string input_path;
     std::string output_path;
     std::uint64_t limit = 0;
+    std::uint16_t schema_id = arsp::kCurrentSchemaId;
     bool have_input = false;
     for (int index = 3; index < argc; ++index) {
       const std::string flag = argv[index];
@@ -1091,6 +1130,16 @@ int command_model(int argc, char** argv) {
           std::cerr << "error: invalid --limit value\n";
           return 1;
         }
+      } else if (flag == "--schema") {
+        std::uint64_t parsed_schema = 0;
+        if (!take_value(argc, argv, index, flag, value, error) ||
+            !parse_u64(value, parsed_schema) || parsed_schema > 0xFFFFu ||
+            !arsp::is_supported_schema(
+                static_cast<std::uint16_t>(parsed_schema))) {
+          std::cerr << "error: invalid --schema value\n";
+          return 1;
+        }
+        schema_id = static_cast<std::uint16_t>(parsed_schema);
       } else {
         std::cerr << "error: unknown model train option: " << flag << '\n';
         return 1;
@@ -1105,7 +1154,7 @@ int command_model(int argc, char** argv) {
       std::cerr << "error: cannot read " << input_path << '\n';
       return 1;
     }
-    arsp::ModelTrainer trainer;
+    arsp::ModelTrainer trainer(schema_id);
     std::string line;
     std::uint64_t line_number = 0;
     std::uint64_t records = 0;
@@ -1121,6 +1170,14 @@ int command_model(int argc, char** argv) {
       Record record;
       if (!arsp::parse_text_line(cleaned, record, error)) {
         const std::string detail = error;
+        read_line_error(input_path, line_number, detail, error);
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      if (!arsp::record_supported_by_schema(record, schema_id)) {
+        const std::string detail =
+            "missing score is not supported by schema " +
+            std::to_string(schema_id);
         read_line_error(input_path, line_number, detail, error);
         std::cerr << "error: " << error << '\n';
         return 1;
@@ -1150,9 +1207,10 @@ int command_model(int argc, char** argv) {
       std::cerr << "error: " << error << '\n';
       return 1;
     }
-    std::cout << "trained model " << output_path << " on " << records
-              << " positions, " << arsp::kModelFileBytes << " bytes, sha256 "
-              << arsp::to_hex(digest) << '\n';
+    std::cout << "trained model " << output_path << " (schema "
+              << static_cast<unsigned>(schema_id) << ") on " << records
+              << " positions, " << arsp::model_file_bytes(schema_id)
+              << " bytes, sha256 " << arsp::to_hex(digest) << '\n';
     return 0;
   }
   if (action == "inspect") {
@@ -1182,11 +1240,13 @@ int command_model(int argc, char** argv) {
       return 1;
     }
     std::cout << "model: " << model_path << '\n'
-              << "version: " << arsp::kModelVersion << '\n'
-              << "schema: " << arsp::kSchemaId << '\n'
+              << "version: "
+              << arsp::model_version_for_schema(model.schema_id) << '\n'
+              << "schema: " << model.schema_id << '\n'
               << "normalize_total: " << arsp::kModelNormalizeTotal << '\n'
-              << "table_entries: " << arsp::kModelTableEntries << '\n'
-              << "bytes: " << arsp::kModelFileBytes << '\n'
+              << "table_entries: " << arsp::model_table_entries(model.schema_id)
+              << '\n'
+              << "bytes: " << arsp::model_file_bytes(model.schema_id) << '\n'
               << "sha256: " << arsp::to_hex(digest) << '\n'
               << "material:";
     for (const std::uint16_t value : model.material) {

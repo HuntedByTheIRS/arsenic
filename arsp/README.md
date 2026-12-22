@@ -18,17 +18,17 @@ writes a new shard and updates a small manifest, and reading decodes one frame
 at a time with constant memory.
 
 Measured on 200,000 shuffled positions from
-`build/nnue/big/merged.txt` with `arsp/models/default-v1.arspm`, frame size
+`build/nnue/big/merged.txt` with `arsp/models/default-v2.arspm`, frame size
 16384:
 
-- 2,143,095 bytes total, 10.72 bytes per position.
+- 2,153,443 bytes total, 10.77 bytes per position.
 - Pack from text: 2.41 s, about 83,000 positions per second, including FEN
   parsing, canonicalization, and compression.
 - Decode to canonical text: 2.47 s, about 81,000 positions per second.
 - Verification with full SHA-256 and decode: 2.29 s.
 
-At 10.72 bytes per position, a billion positions is about 10.7 GB and three
-billion is about 32 GB. The model file adds 195,398 bytes once per dataset.
+At 10.8 bytes per position, a billion positions is about 10.8 GB and three
+billion is about 32 GB. The model file adds 195,664 bytes once per dataset.
 
 ## Build and test
 
@@ -71,18 +71,16 @@ footer, model file, and manifest entry are ready.
 
 ## Models
 
-The default model is `arsp/models/default-v1.arspm`, SHA-256
-`503cf78388a2ab499b86c617119a6e968fed21e61d04d29c63dd856d2964a17a`. It was
-trained with:
+Two models are committed. `arsp/models/default-v2.arspm` (schema 2, SHA-256
+`f16d10ee5dcc1a68a436532a94deeca3331dfb743087893ed312151170683854`) is the
+default for new datasets and handles both three-column and two-column records.
+It was trained on 487,508 sampled positions, with a quarter of them stripped
+to two-column form. `arsp/models/default-v1.arspm` (schema 1, SHA-256
+`503cf78388a2ab499b86c617119a6e968fed21e61d04d29c63dd856d2964a17a`) stays
+available for existing schema 1 datasets.
 
-```bash
-build/arsp/arsp model train --input sample.txt --output arsp/models/default-v1.arspm
-```
-
-on 487,323 positions sampled across `build/nnue/big/merged.txt` with the
-default material table. Train a new model on a sample of your corpus when the
-distribution changes, for example different search depths or a different
-evaluator:
+Train a new model on a sample of your corpus when the distribution changes (for
+example different search depths or a different evaluator):
 
 ```bash
 build/arsp/arsp model train --input build/nnue/selfplay.txt --output build/arsp-model.arspm --limit 500000
@@ -90,20 +88,26 @@ build/arsp/arsp model inspect --model build/arsp-model.arspm
 build/arsp/arsp pack --input data.txt --dataset build/arsp-data --model build/arsp-model.arspm
 ```
 
+Schema 2 accepts both `FEN | score | result` and `FEN | result` input lines.
+Missing scores are stored as such and decoded back to two-column lines. Use
+`model train --schema 1` when appending to an existing schema 1 dataset, which
+does not encode missing scores. A dataset keeps one schema id; appending a
+shard from a different schema is rejected.
+
 Shards reference their model by SHA-256, and a dataset can hold shards encoded
-with different models. `ARSP_MODEL` overrides the default model path; the CLI
-also looks for `arsp/models/default-v1.arspm` relative to the current directory
-or to the repository root above `build/arsp/`.
+with different models of the same schema. `ARSP_MODEL` overrides the default
+model path; the CLI also looks for the schema's default model relative to the
+current directory or to the repository root above `build/arsp/`.
 
 ## Canonical records
 
 ARSP records are evaluation keys, not reversible FENs. Black-to-move positions
-are color-swapped and rank-flipped to white to move, with score negated and
-result reflected. Halfmove and fullmove counters are dropped, castling rights
-that are not possible from the piece placement are cleared, and en passant is
-kept only when an adjacent pawn can capture. Decoding therefore emits
-positions with `w` to move and `0 1` counters. Feeding decoded text back into
-`pack` reproduces the same canonical records.
+are color-swapped and rank-flipped to white to move, with score and result
+reflected. Halfmove and fullmove counters are dropped, castling rights that are
+not possible from the piece placement are cleared, and en passant is kept only
+when an adjacent pawn can capture. Decoding therefore emits positions with `w`
+to move and `0 1` counters, keeping two-column records two-column. Feeding
+decoded text back into `pack` reproduces the same canonical records.
 
 ## Layout
 
@@ -115,7 +119,7 @@ arsp/
   include/arsp/       public headers
   src/                library sources and main.cpp
   tests/              core, container, and CLI tests
-  models/             default-v1.arspm
+  models/             default-v1.arspm and default-v2.arspm
 ```
 
 The library API is split by topic: `record` and `text` for canonicalization,

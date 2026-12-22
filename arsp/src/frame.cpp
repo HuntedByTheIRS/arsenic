@@ -15,6 +15,7 @@
 #include "arsp/format.hpp"
 #include "arsp/model.hpp"
 #include "arsp/record.hpp"
+#include "arsp/text.hpp"
 
 namespace arsp {
 
@@ -136,14 +137,20 @@ std::vector<std::uint8_t> encode_meta_column(
 std::vector<std::uint8_t> encode_score_column(
     std::span<const Record> records, const Model& model) {
   ArithmeticEncoder encoder;
+  const std::uint32_t symbols = score_symbols_for_schema(model.schema_id);
   for (const Record& record : records) {
+    if (!record.has_score) {
+      encode_symbol(encoder, model.score_row(), symbols, kMissingScoreSymbol,
+                    always_allowed);
+      continue;
+    }
     const std::int64_t material =
         material_balance(record.board, model.material);
     const std::uint64_t value = zigzag_value(
         static_cast<std::int64_t>(record.score) - material);
     const std::uint32_t bit_length =
         value == 0 ? 0 : static_cast<std::uint32_t>(std::bit_width(value));
-    encode_symbol(encoder, model.score_row(), kScoreSymbols, bit_length,
+    encode_symbol(encoder, model.score_row(), symbols, bit_length,
                   always_allowed);
     if (bit_length > 1) {
       const std::uint64_t low =
@@ -157,11 +164,14 @@ std::vector<std::uint8_t> encode_score_column(
 std::vector<std::uint8_t> encode_result_column(
     std::span<const Record> records, const Model& model) {
   ArithmeticEncoder encoder;
+  const std::uint32_t buckets = result_buckets_for_schema(model.schema_id);
   for (const Record& record : records) {
     const std::uint64_t occupancy = occupancy_of(record.board);
     const std::uint32_t pieces = popcount64(occupancy);
-    const std::uint8_t bucket = score_bucket(record.score);
-    const std::uint32_t context = pieces * kResultBuckets + bucket;
+    const std::uint8_t bucket =
+        record.has_score ? score_bucket(record.score)
+                         : static_cast<std::uint8_t>(kResultBuckets);
+    const std::uint32_t context = pieces * buckets + bucket;
     std::uint32_t symbol = 3;
     if (record.result_basis == 0) {
       symbol = 0;
@@ -261,6 +271,10 @@ bool encode_frame(std::span<const Record> records, const Model& model,
     error = "frame must contain at least one record";
     return false;
   }
+  if (!is_supported_schema(model.schema_id)) {
+    error = "unsupported model schema";
+    return false;
+  }
   if (records.size() > std::numeric_limits<std::uint32_t>::max()) {
     error = "frame record count is too large";
     return false;
@@ -269,6 +283,12 @@ bool encode_frame(std::span<const Record> records, const Model& model,
     std::string record_error;
     if (!validate_record(records[index], record_error)) {
       error = "record " + std::to_string(index) + ": " + record_error;
+      return false;
+    }
+    if (!record_supported_by_schema(records[index], model.schema_id)) {
+      error = "record " + std::to_string(index) +
+              ": missing score is not supported by schema " +
+              std::to_string(model.schema_id);
       return false;
     }
   }
@@ -418,10 +438,20 @@ bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
 
   {
     ArithmeticDecoder decoder(payloads[3]);
+    const std::uint32_t symbols = score_symbols_for_schema(model.schema_id);
     for (std::size_t index = 0; index < count; ++index) {
       Record& record = records[index];
       const std::uint32_t bit_length = decode_symbol(
-          decoder, model.score_row(), kScoreSymbols, always_allowed);
+          decoder, model.score_row(), symbols, always_allowed);
+      if (bit_length == kMissingScoreSymbol) {
+        if (model.schema_id != kSchemaIdV2) {
+          error = "missing score symbol in schema 1 frame";
+          return false;
+        }
+        record.has_score = false;
+        record.score = 0;
+        continue;
+      }
       if (bit_length > 33) {
         error = "decoded score bit length is out of range";
         return false;
@@ -441,17 +471,21 @@ bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
         error = "decoded score is outside int32";
         return false;
       }
+      record.has_score = true;
       record.score = static_cast<std::int32_t>(score);
     }
   }
 
   {
     ArithmeticDecoder decoder(payloads[4]);
+    const std::uint32_t buckets = result_buckets_for_schema(model.schema_id);
     for (std::size_t index = 0; index < count; ++index) {
       Record& record = records[index];
       const std::uint32_t pieces = piece_counts[index];
-      const std::uint8_t bucket = score_bucket(record.score);
-      const std::uint32_t context = pieces * kResultBuckets + bucket;
+      const std::uint8_t bucket =
+          record.has_score ? score_bucket(record.score)
+                           : static_cast<std::uint8_t>(kResultBuckets);
+      const std::uint32_t context = pieces * buckets + bucket;
       const std::uint32_t symbol =
           decode_symbol(decoder, model.result_row(context), kResultSymbols,
                         always_allowed);

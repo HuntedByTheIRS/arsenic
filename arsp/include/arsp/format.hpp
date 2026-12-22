@@ -1,13 +1,17 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
-#include <span>
 
 namespace arsp {
 
 inline constexpr std::uint16_t kFormatVersion = 1;
-inline constexpr std::uint16_t kSchemaId = 1;
-inline constexpr std::uint16_t kModelVersion = 1;
+inline constexpr std::uint16_t kSchemaIdV1 = 1;
+inline constexpr std::uint16_t kSchemaIdV2 = 2;
+inline constexpr std::uint16_t kCurrentSchemaId = kSchemaIdV2;
+inline constexpr std::uint16_t kModelVersionV1 = 1;
+inline constexpr std::uint16_t kModelVersionV2 = 2;
+inline constexpr std::uint16_t kCurrentModelVersion = kModelVersionV2;
 inline constexpr std::uint16_t kModelNormalizeTotal = 32768;
 
 inline constexpr std::size_t kShardHeaderBytes = 64;
@@ -25,11 +29,16 @@ inline constexpr std::uint32_t kCastlingContexts = 16;
 inline constexpr std::uint32_t kCastlingSymbols = 16;
 inline constexpr std::uint32_t kEpContexts = 256;
 inline constexpr std::uint32_t kEpSymbols = 9;
-inline constexpr std::uint32_t kScoreSymbols = 34;
+inline constexpr std::uint32_t kScoreSymbolsV1 = 34;
+inline constexpr std::uint32_t kMissingScoreSymbol = 34;
+inline constexpr std::uint32_t kScoreSymbolsV2 = 35;
 inline constexpr std::uint32_t kResultBuckets = 16;
-inline constexpr std::uint32_t kResultContexts =
-    kNModelSymbols * kResultBuckets;
+inline constexpr std::uint32_t kResultBucketsV2 = 17;
 inline constexpr std::uint32_t kResultSymbols = 4;
+inline constexpr std::uint32_t kResultContextsV1 =
+    kNModelSymbols * kResultBuckets;
+inline constexpr std::uint32_t kResultContextsV2 =
+    kNModelSymbols * kResultBucketsV2;
 
 inline constexpr std::uint32_t kOccupancyRows = 8 * kNModelSymbols;
 inline constexpr std::uint32_t kPieceRows = 64 * kNModelSymbols;
@@ -43,17 +52,51 @@ inline constexpr std::size_t kCastlingEntries =
     static_cast<std::size_t>(kCastlingContexts) * kCastlingSymbols;
 inline constexpr std::size_t kEpEntries =
     static_cast<std::size_t>(kEpContexts) * kEpSymbols;
-inline constexpr std::size_t kScoreEntries = kScoreSymbols;
-inline constexpr std::size_t kResultEntries =
-    static_cast<std::size_t>(kResultContexts) * kResultSymbols;
+inline constexpr std::size_t kScoreEntriesV1 = kScoreSymbolsV1;
+inline constexpr std::size_t kScoreEntriesV2 = kScoreSymbolsV2;
+inline constexpr std::size_t kResultEntriesV1 =
+    static_cast<std::size_t>(kResultContextsV1) * kResultSymbols;
+inline constexpr std::size_t kResultEntriesV2 =
+    static_cast<std::size_t>(kResultContextsV2) * kResultSymbols;
 
-inline constexpr std::size_t kModelTableEntries =
+inline constexpr std::size_t kModelTableEntriesV1 =
     kNEntries + kOccupancyEntries + kPieceEntries + kCastlingEntries +
-    kEpEntries + kScoreEntries + kResultEntries;
+    kEpEntries + kScoreEntriesV1 + kResultEntriesV1;
+inline constexpr std::size_t kModelTableEntriesV2 =
+    kNEntries + kOccupancyEntries + kPieceEntries + kCastlingEntries +
+    kEpEntries + kScoreEntriesV2 + kResultEntriesV2;
 
 inline constexpr std::size_t kModelHeaderBytes = 64;
-inline constexpr std::size_t kModelFileBytes =
-    kModelHeaderBytes + kModelTableEntries * sizeof(std::uint16_t);
+
+constexpr bool is_supported_schema(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1 || schema_id == kSchemaIdV2;
+}
+
+constexpr std::size_t model_table_entries(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1
+             ? kModelTableEntriesV1
+             : (schema_id == kSchemaIdV2 ? kModelTableEntriesV2 : 0);
+}
+
+constexpr std::size_t model_file_bytes(std::uint16_t schema_id) {
+  return kModelHeaderBytes + model_table_entries(schema_id) * 2;
+}
+
+constexpr std::uint16_t model_version_for_schema(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1 ? kModelVersionV1 : kModelVersionV2;
+}
+
+constexpr std::uint32_t score_symbols_for_schema(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1 ? kScoreSymbolsV1 : kScoreSymbolsV2;
+}
+
+constexpr std::uint32_t result_buckets_for_schema(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1 ? kResultBuckets : kResultBucketsV2;
+}
+
+constexpr std::uint32_t result_contexts_for_schema(std::uint16_t schema_id) {
+  return schema_id == kSchemaIdV1 ? kResultContextsV1 : kResultContextsV2;
+}
 
 enum class ColumnId : std::uint8_t {
   Occupancy = 1,

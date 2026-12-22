@@ -44,6 +44,7 @@ arsp::Record must_parse(std::string_view line) {
 void check_same_record(const arsp::Record& a, const arsp::Record& b,
                        std::string_view what) {
   check(a.board == b.board, std::string(what) + " board");
+  check(a.has_score == b.has_score, std::string(what) + " has_score");
   check(a.score == b.score, std::string(what) + " score");
   check(a.result_basis == b.result_basis, std::string(what) + " result");
   check(a.castling == b.castling, std::string(what) + " castling");
@@ -181,6 +182,21 @@ void test_text_canonicalization() {
       must_parse("4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 0 | 0.2500");
   check(decimal_flipped.result_basis == 7500, "decimal result reflects");
 
+  const arsp::Record two_column =
+      must_parse("4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 0.2500");
+  check(!two_column.has_score, "two-column record has no score");
+  check(two_column.result_basis == 7500, "two-column result reflects");
+  check(arsp::format_text_line(two_column) ==
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | 0.7500",
+        "two-column text output");
+  check_same_record(two_column,
+                    must_parse(arsp::format_text_line(two_column)),
+                    "two-column idempotence");
+  check(arsp::record_supported_by_schema(two_column, arsp::kSchemaIdV2),
+        "schema 2 supports missing score");
+  check(!arsp::record_supported_by_schema(two_column, arsp::kSchemaIdV1),
+        "schema 1 rejects missing score");
+
   arsp::Record bad;
   std::string error;
   check(!arsp::parse_text_line("not a position | 1 | 1-0", bad, error),
@@ -192,7 +208,7 @@ void test_text_canonicalization() {
 }
 
 std::vector<arsp::Record> sample_records() {
-  const std::array<std::string_view, 13> lines = {
+  const std::array<std::string_view, 14> lines = {
       "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0",
       "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 | -15 | 0-1",
       "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 | 120 | 1/2-1/2",
@@ -206,6 +222,7 @@ std::vector<arsp::Record> sample_records() {
       "8/8/8/8/8/8/8/4K1k1 w - - 0 1 | 0 | 1/2-1/2",
       "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 | 30 | 1/2-1/2",
       "8/8/8/8/8/8/8/4K1k1 w - - 0 1 | 32767 | 1-0",
+      "8/8/8/8/8/8/4P3/4K1k1 w - - 0 1 | 0.7500",
   };
   std::vector<arsp::Record> records;
   for (const std::string_view line : lines) {
@@ -221,13 +238,16 @@ void test_model_and_frame_roundtrip() {
     trainer.add(record);
   }
   arsp::Model model = trainer.finish();
+  check(model.schema_id == arsp::kCurrentSchemaId, "model schema id");
   const std::vector<std::uint8_t> serialized = arsp::serialize_model(model);
-  check(serialized.size() == arsp::kModelFileBytes, "serialized model size");
+  check(serialized.size() == arsp::model_file_bytes(arsp::kCurrentSchemaId),
+        "serialized model size");
   arsp::Model parsed;
   std::string error;
   check(arsp::parse_model(serialized, parsed, error),
         "parse serialized model: " + error);
   check(parsed.material == model.material, "model material roundtrip");
+  check(parsed.schema_id == model.schema_id, "model schema roundtrip");
 
   arsp::EncodedFrame frame;
   const bool encoded = arsp::encode_frame(records, model, frame, error);
@@ -245,6 +265,37 @@ void test_model_and_frame_roundtrip() {
   std::string ignored;
   check(arsp::encode_frame({}, model, frame, ignored) == false,
         "empty frame rejected");
+
+  // Schema 1 models keep the old table layout and reject missing scores.
+  std::vector<arsp::Record> scored;
+  for (const arsp::Record& record : records) {
+    if (record.has_score) {
+      scored.push_back(record);
+    }
+  }
+  arsp::ModelTrainer legacy_trainer(arsp::kSchemaIdV1);
+  for (const arsp::Record& record : scored) {
+    legacy_trainer.add(record);
+  }
+  const arsp::Model legacy_model = legacy_trainer.finish();
+  const std::vector<std::uint8_t> legacy_bytes =
+      arsp::serialize_model(legacy_model);
+  check(legacy_bytes.size() == 195398, "legacy model file size");
+  check(arsp::parse_model(legacy_bytes, parsed, error),
+        "parse legacy model: " + error);
+  check(parsed.schema_id == arsp::kSchemaIdV1, "legacy schema roundtrip");
+  check(!arsp::encode_frame(records, legacy_model, frame, error),
+        "schema 1 rejects missing score frame");
+  check(arsp::encode_frame(scored, legacy_model, frame, error),
+        "schema 1 encodes scored frame: " + error);
+  check(arsp::decode_frame(frame.bytes, parsed, decoded, error),
+        "schema 1 decodes scored frame: " + error);
+  check(decoded.size() == scored.size(), "schema 1 record count");
+  for (std::size_t index = 0; index < scored.size() && index < decoded.size();
+       ++index) {
+    check_same_record(scored[index], decoded[index],
+                      "schema 1 record " + std::to_string(index));
+  }
 }
 
 }  // namespace

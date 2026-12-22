@@ -21,6 +21,7 @@ using Board = std::array<std::uint8_t, kBoardSquares>;
 // a file 0..7 with a candidate capture.
 struct Record {
   Board board{};
+  bool has_score = true;
   std::int32_t score = 0;
   std::uint16_t result_basis = 5000;
   std::uint8_t castling = 0;

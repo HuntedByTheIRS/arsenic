@@ -81,8 +81,10 @@ int main(int argc, char** argv) {
         << "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 | 30 | 1/2-1/2\n"
         << "8/8/8/8/8/8/4P3/4K1k1 w - - 0 1 | 50 | 1-0\n"
         << "8/8/8/8/8/8/4p3/4K1k1 w - - 0 1 | -40 | 0-1\n"
-        << "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1 | 5 | 1-0\n";
+        << "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1 | 5 | 1-0\n"
+        << "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | 0.2500\n";
   }
+  constexpr std::size_t kInputRecords = 9;
 
   const fs::path model = directory / "model.arspm";
   const fs::path dataset = directory / "dataset";
@@ -94,7 +96,8 @@ int main(int argc, char** argv) {
   check(run_command(cli_q + " model train --input " + input_q +
                     " --output " + model_q) == 0,
         "cli model train");
-  check(fs::file_size(model, error) == arsp::kModelFileBytes,
+  check(fs::file_size(model, error) ==
+            arsp::model_file_bytes(arsp::kCurrentSchemaId),
         "cli model file size");
 
   check(run_command(cli_q + " pack --input " + input_q + " --dataset " +
@@ -107,8 +110,8 @@ int main(int argc, char** argv) {
                             manifest_error),
         "cli manifest after pack: " + manifest_error);
   check(manifest.shards.size() == 1, "cli first pack shard count");
-  check(manifest.positions == 8, "cli first pack positions");
-  check(manifest.shards.size() == 1 && manifest.shards[0].frames == 4,
+  check(manifest.positions == kInputRecords, "cli first pack positions");
+  check(manifest.shards.size() == 1 && manifest.shards[0].frames == 5,
         "cli frame count");
   const std::string first_shard = manifest.shards[0].file;
   const std::string first_sha = manifest.shards[0].sha256;
@@ -121,7 +124,7 @@ int main(int argc, char** argv) {
                             manifest_error),
         "cli manifest after append: " + manifest_error);
   check(manifest.shards.size() == 2, "cli append shard count");
-  check(manifest.positions == 16, "cli append positions");
+  check(manifest.positions == kInputRecords * 2, "cli append positions");
   check(manifest.shards[0].file == first_shard &&
             manifest.shards[0].sha256 == first_sha,
         "cli append leaves old shard untouched");
@@ -135,12 +138,15 @@ int main(int argc, char** argv) {
   check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
                     quote(decoded)) == 0,
         "cli decode");
-  check(count_lines(decoded) == 16, "cli decode line count");
+  check(count_lines(decoded) == kInputRecords * 2, "cli decode line count");
   const fs::path limited = directory / "limited.txt";
   check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
                     quote(limited) + " --limit 3") == 0,
         "cli decode limit");
   check(count_lines(limited) == 3, "cli decode limit count");
+  check(run_command(cli_q + " model train --schema 1 --input " + input_q +
+                    " --output " + quote(directory / "legacy.arspm")) != 0,
+        "cli schema 1 model rejects two-column input");
 
   const fs::path shard_file = dataset / manifest.shards[1].file;
   check(run_command(cli_q + " inspect --shard " + quote(shard_file)) == 0,

@@ -15,7 +15,7 @@ namespace arsp {
 
 struct ShardHeader {
   std::uint16_t version = kFormatVersion;
-  std::uint16_t schema_id = kSchemaId;
+  std::uint16_t schema_id = kCurrentSchemaId;
   std::uint16_t flags = 0;
   std::uint32_t nominal_frame_records = kDefaultFrameRecords;
   std::uint64_t shard_id = 0;

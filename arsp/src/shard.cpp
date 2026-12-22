@@ -93,7 +93,7 @@ bool parse_shard_header(std::span<const std::uint8_t> bytes,
     return false;
   }
   if (header_bytes != kShardHeaderBytes ||
-      parsed.schema_id != kSchemaId || parsed.flags != 0) {
+      !is_supported_schema(parsed.schema_id) || parsed.flags != 0) {
     error = "invalid shard header fields";
     return false;
   }
@@ -133,9 +133,9 @@ bool ShardWriter::open(const std::string& path, const ShardHeader& header,
     error = "shard writer is already open";
     return false;
   }
-  if (header.version != kFormatVersion || header.schema_id != kSchemaId ||
-      header.flags != 0 || header.shard_id == 0 ||
-      header.nominal_frame_records == 0) {
+  if (header.version != kFormatVersion ||
+      !is_supported_schema(header.schema_id) || header.flags != 0 ||
+      header.shard_id == 0 || header.nominal_frame_records == 0) {
     error = "invalid shard header";
     return false;
   }
@@ -164,6 +164,10 @@ bool ShardWriter::write_frame(std::span<const Record> records,
                               const Model& model, std::string& error) {
   if (!open_ || finished_) {
     error = "shard writer is not open";
+    return false;
+  }
+  if (model.schema_id != header_.schema_id) {
+    error = "model schema does not match shard schema";
     return false;
   }
   EncodedFrame frame;
@@ -346,6 +350,10 @@ bool ShardReader::read_frame(std::uint32_t index, const Model& model,
                              std::string& error) {
   if (index >= directory_.size()) {
     error = "frame index is out of range";
+    return false;
+  }
+  if (model.schema_id != header_.schema_id) {
+    error = "model schema does not match shard schema";
     return false;
   }
   const FrameDirectoryEntry& entry = directory_[index];

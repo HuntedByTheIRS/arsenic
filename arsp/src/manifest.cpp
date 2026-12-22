@@ -475,7 +475,8 @@ bool load_manifest(const std::string& path, DatasetManifest& manifest,
     return false;
   }
   if (parsed.format != "arsp" || version != kFormatVersion ||
-      schema != kSchemaId) {
+      schema > 0xFFFFu ||
+      !is_supported_schema(static_cast<std::uint16_t>(schema))) {
     error = path + ": unsupported manifest format or version";
     return false;
   }
@@ -506,7 +507,8 @@ bool load_manifest(const std::string& path, DatasetManifest& manifest,
       return false;
     }
     if (!valid_manifest_relative_path(entry.file) ||
-        !valid_sha256_text(entry.sha256) || bytes != kModelFileBytes) {
+        !valid_sha256_text(entry.sha256) ||
+        bytes != model_file_bytes(parsed.schema_id)) {
       error = path + ": invalid model entry";
       return false;
     }
