@@ -136,11 +136,11 @@ BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
   --arsp build/nnue/public-selfplay.arsp \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 24 \
+  --hidden 512 --superbatches 10 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400</code></div>
-        <p>The native ARSP loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Tune it with <code>--arsp-threads</code>, <code>--arsp-prefetch</code>, <code>--arsp-shuffle</code>, <code>--arsp-chunk</code>, and <code>--arsp-seed</code>; no <code>arsenic-bullet shuffle</code> pass or text intermediate is needed. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data. With the 13.9M-position public dataset, 24 superbatches (about 333M training positions) improved held-out loss through the run and beat the embedded network by +68.6 Elo over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
+        <p>The native ARSP loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Tune it with <code>--arsp-threads</code>, <code>--arsp-prefetch</code>, <code>--arsp-shuffle</code>, <code>--arsp-chunk</code>, and <code>--arsp-seed</code>; no <code>arsenic-bullet shuffle</code> pass or text intermediate is needed. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data and chooses superbatches for about 330M training positions (10 on the 32.4M snapshot, 24 on the 13.9M v488 dataset). The v488 24-epoch network beat the previous embedded network by +68.6 Elo over 200 depth-6 games; its old 20,000-position validation set shared 82% of board keys with v488, so filter fresh validation rows by normalized board key. A 10-superbatch snapshot 811 run scored 74.86 cp MAE on fresh disjoint positions against 78.87 for that network and won 61.5% (+81.4 Elo) over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
       </div>
     </div>
     <div class="step">
@@ -148,7 +148,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
       <div class="step-body">
         <h2>Export the TROXNNUE v4 network</h2>
         <div class="code-copy"><code>~/.venvs/nnue/bin/python tools/nnue/bullet_export.py \
-  build/nnue/bullet/my-net-24/quantised.bin \
+  build/nnue/bullet/my-net-10/quantised.bin \
   build/nnue/my-net.nnue \
   --hidden 512 --buckets 8 --eval-scale 400</code></div>
         <p>Use the same hidden size, buckets, and eval scale as the training run. The export writes a checksummed TROXNNUE v4 file with dual-perspective SCReLU evaluation and eight material output buckets.</p>
