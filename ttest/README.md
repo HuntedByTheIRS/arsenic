@@ -78,7 +78,7 @@ Configuration comes from environment variables and CLI flags. The important vari
 - `TTEST_DATA_DIR`: SQLite database, PGNs, build artifacts, and worktrees (default `/opt/ttest/data`).
 - `TTEST_REPO`, `TTEST_REPO_URL`: local clone and remote for ref resolution and builds.
 - `TTEST_PUBLIC_URL`: public base URL used in links and worker downloads.
-- `TTEST_GITHUB_REPO`, `TTEST_GITHUB_LABEL`, `TTEST_GITHUB_TOKEN`, `TTEST_GITHUB_WEBHOOK_SECRET`: GitHub integration.
+- `TTEST_GITHUB_REPO`, `TTEST_GITHUB_REF`, `TTEST_GITHUB_LABEL`, `TTEST_GITHUB_TOKEN`, `TTEST_GITHUB_WEBHOOK_SECRET`: GitHub integration. Worker script links use raw GitHub URLs from `TTEST_GITHUB_REPO` and `TTEST_GITHUB_REF` (default `main`).
 - `TTEST_AUTO_PROMOTE`: merge passing PR tests automatically when set to 1.
 - `TTEST_AUTO_APPROVE_USERS`, `TTEST_AUTO_APPROVE_WORKERS`: skip approval queues when set to 1.
 - `TTEST_BUILD_IMAGE`: Docker image used for isolated commit builds. The image runs with no network and only the worktree mounted.
@@ -89,11 +89,11 @@ Configuration comes from environment variables and CLI flags. The important vari
 
 ## Worker setup
 
-Workers need Python 3 only. Download both scripts from the server or use the repository copies:
+Workers need Python 3 only. Download both scripts from their raw GitHub URLs:
 
 ```bash
-curl -O https://ttest.spectoria.dev/worker/worker.py
-curl -O https://ttest.spectoria.dev/worker/match.py
+curl -O https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/worker.py
+curl -O https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/tools/match.py
 python3 worker.py --server https://ttest.spectoria.dev --key YOUR_WORKER_KEY --name my-machine
 ```
 
@@ -150,7 +150,7 @@ The server serves the official network from the `arsenic-nnue` root (`arsenic.nn
 
 ## Distributed self-play dataset
 
-Trioxide Test hosts a continuously growing public position dataset at `/selfplay` and `/selfplay/manifest.json`. Contributors download `selfplay_worker.py` from `/worker/selfplay_worker.py`, run it on their own hardware, and upload the resulting `FEN | score | result` lines. The worker claims a unique deterministic seed through `POST /api/selfplay/claim` using an account worker key, downloads `openings_random.txt` from `/worker/openings_random.txt` (or uses a local text file or Polyglot `.bin` book from `--openings` or `ARSENIC_OPENINGS`), runs `datagen` with the server recipe (handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening), compresses the output, and submits it to `POST /api/selfplay/submit`.
+Trioxide Test hosts a continuously growing public position dataset at `/selfplay` and `/selfplay/manifest.json`. Contributors download `selfplay_worker.py` from its raw GitHub URL (`https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/selfplay_worker.py`), run it on their own hardware, and upload the resulting `FEN | score | result` lines. The worker claims a unique deterministic seed through `POST /api/selfplay/claim` using an account worker key, downloads `openings_random.txt` from `/worker/openings_random.txt` (or uses a local text file or Polyglot `.bin` book from `--openings` or `ARSENIC_OPENINGS`), runs `datagen` with the server recipe (handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening), compresses the output, and submits it to `POST /api/selfplay/submit`.
 
 The worker is built for unattended background operation: `--background` validates the server and key before detaching, keeps the key in the environment instead of child argv, logs to `WORKDIR/selfplay.log` (rotated at 5 MiB with one backup), and daemonizes with a per-work-dir lock file. `--status` shows the pid, pending batch age, generated or temporary output size, log modification age, and the last log lines; `--stop` terminates the worker process tree, including a running datagen child. It builds `build/datagen/datagen` from the checkout when missing or when `build/build.ninja` shows a debug (`-O0`) or sanitizer build, with bounded build jobs, retries server network errors and datagen crashes with backoff, keeps a `pending.json` record and generated output so an interrupted generation or upload resumes on the next start, downloads the canonical server `openings_random.txt` on every start (falling back to the cached copy only if the download fails), uses half the CPU cores at POSIX nice 10 by default, and keeps running indefinitely until stopped. Override `--workers` and `--nice` for other machines. Version 1.4 validates flag ranges, treats non-429 4xx claim responses as fatal, stops after three consecutive rejected submissions, logs datagen progress lines into the worker log, reports the last datagen output in the 30-second heartbeat, restarts generation after 10 minutes without datagen output, and passes the server recipe's skip, random-opening, and controlled move-randomness settings to datagen. Version 1.5 accepts a local Polyglot `.bin` book through `--openings` or `ARSENIC_OPENINGS`, checks that its size is a non-zero multiple of 16 bytes, and forwards `--book-plies N` to datagen when set. Version 1.6 checks `build/build.ninja` and rebuilds `build/datagen/datagen` with `--release --native` when it was produced by a debug (`-O0`) or sanitizer build, and warns when an explicitly passed `--datagen` binary is unoptimized.
 
@@ -160,7 +160,7 @@ Contributor prerequisites and reboot persistence:
 # First run: Python 3, git, Ninja, a C++23 compiler, and network access.
 git clone https://github.com/HuntedByTheIRS/arsenic.git
 cd arsenic
-curl -fsSL https://ttest.spectoria.dev/worker/selfplay_worker.py -o selfplay_worker.py
+curl -fsSL https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/selfplay_worker.py -o selfplay_worker.py
 export TTEST_WORKER_KEY='YOUR_WORKER_KEY'
 python3 selfplay_worker.py --server https://ttest.spectoria.dev --background
 ```
@@ -265,6 +265,6 @@ The suite covers registration and admin approval, login and logout, CSRF checks,
 
 The thinkpad server runs the package from `/opt/ttest/app` with a virtualenv at `/opt/ttest/venv` and data in `/opt/ttest/data`. The systemd unit is `ttest.service`. The public hostname is `https://ttest.spectoria.dev`, routed through Cloudflare Tunnel and Caddy to `100.96.107.18:8180`. The self-play dataset lives on the fileserver at `/mnt/storage/files/arsenic-dataset` (shards under `shards/`, plus `manifest.json`, `arsenic-selfplay.txt.gz`, and `arsenic-selfplay.data.gz`), served at `https://files.spectoria.dev/arsenic-dataset`; set `TTEST_SELFPLAY_PUBLISH_DIR` and `TTEST_SELFPLAY_PUBLIC_URL` if the mount or URL changes.
 
-Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`, and copy `tools/openings_random.txt` to `/opt/ttest/app/tools/openings_random.txt` so `/worker/openings_random.txt` serves the self-play openings. The public helper downloads resolve `tools/nnue/arsenic_nnue.py` and `tools/nnue/requirements.txt` relative to the `ttest` package parent, so missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. The NNUE page shows the Bullet training workflow; contributors build the Rust trainer from the checkout.
+TTest pages, README commands, and `manifest.json` point worker scripts at raw GitHub URLs for `TTEST_GITHUB_REPO` and `TTEST_GITHUB_REF` (default `https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main`), so script updates take effect with a push instead of a redeploy. Copy both `ttest/` and `tools/nnue/` to `/opt/ttest/app`, and copy `tools/openings_random.txt` to `/opt/ttest/app/tools/openings_random.txt` so `/worker/openings_random.txt` serves the self-play openings. Legacy `/worker/...` script routes still serve local copies from the app tree; missing `tools/nnue` makes `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt` return 404. The NNUE page shows the Bullet training workflow; contributors build the Rust trainer from the checkout.
 
 The GitHub webhook points at `/github/webhook`, verifies `X-Hub-Signature-256`, ignores other repositories, starts tests for PRs carrying the configured label, cancels stale tests when a PR updates or closes, and reports commit statuses and comments when a GitHub token is configured.

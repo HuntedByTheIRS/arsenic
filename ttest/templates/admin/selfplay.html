@@ -47,7 +47,7 @@
   <div class="form-actions">
     <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Combined dataset .txt.gz</a>
     <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
-    <a class="btn btn-sm" href="{{ url_for('selfplay.download_worker_script') }}">selfplay_worker.py</a>
+    <a class="btn btn-sm" href="{{ config.raw_github_url('ttest/selfplay_worker.py') }}">selfplay_worker.py</a>
     <a class="btn btn-sm" href="{{ url_for('selfplay.download_openings') }}">openings_random.txt</a>
   </div>
   <dl class="config-list" style="margin-top: 0.9rem">

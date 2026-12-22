@@ -1755,6 +1755,10 @@ class TTestCase(unittest.TestCase):
         page = self.client.get("/nnue")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Validation loss", page.data)
+        self.assertIn(
+            b"https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/tools/nnue/arsenic_nnue.py",
+            page.data,
+        )
         self.assertIn(b"python3 build.py net", page.data)
         self.assertIn(b"public-selfplay.arsp", page.data)
         self.assertEqual(page.data.count(b"Train on the public dataset"), 1)
@@ -1845,6 +1849,10 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Public position dataset", page.data)
         self.assertIn(b"Download worker script", page.data)
+        self.assertIn(
+            b"https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/selfplay_worker.py",
+            page.data,
+        )
         self.assertIn(b"python3 build.py net", page.data)
         script = self.client.get("/worker/selfplay_worker.py")
         self.assertEqual(script.status_code, 200)
@@ -1854,6 +1862,10 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(openings.status_code, 200)
         self.assertTrue(openings.data.strip())
         manifest = self.client.get("/selfplay/manifest.json").get_json()
+        self.assertEqual(
+            manifest["worker_script_url"],
+            "https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/selfplay_worker.py",
+        )
         self.assertEqual(manifest["format"], "ARSELFPLAY")
         self.assertEqual(manifest["positions"], 0)
         self.assertEqual(manifest["shards_count"], 0)
@@ -2705,6 +2717,10 @@ class TTestCase(unittest.TestCase):
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):
             response = self.client.get(path)
             self.assertEqual(response.status_code, 200, path)
+        response = self.client.get("/worker")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/ttest/worker.py", response.data)
+        self.assertIn(b"https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/tools/match.py", response.data)
         worker, headers, admin = self.make_worker_ready("builder")
         response = self.client.get("/workers")
         self.assertIn(b"builder", response.data)

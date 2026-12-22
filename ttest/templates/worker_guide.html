@@ -30,8 +30,8 @@
       <h2>Download the worker files</h2>
       <p>Each machine needs Python 3. The worker uses only the standard library. To contribute NNUE self-play positions instead, see the <a href="{{ url_for('selfplay.page') }}">self-play page</a> and its worker script.</p>
       <div class="code-copy"><code>mkdir -p ~/ttest-worker && cd ~/ttest-worker
-curl -O {{ base_url }}/worker/worker.py
-curl -O {{ base_url }}/worker/match.py</code></div>
+curl -O {{ config.raw_github_url('ttest/worker.py') }}
+curl -O {{ config.raw_github_url('tools/match.py') }}</code></div>
       <p class="muted">On Windows, create the directory with <code>New-Item -ItemType Directory</code>, download with <code>Invoke-WebRequest</code>, and run <code>python worker.py</code> in the next step.</p>
     </div>
   </section>

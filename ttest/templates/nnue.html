@@ -13,9 +13,7 @@
     <p class="muted">Train Arsenic's evaluation network offline with Bullet on self-play data and submit the finished file for review. Published networks are served from <a href="{{ view.public_url }}">{{ view.public_url }}</a>; the current release manifest is <a href="{{ view.public_url }}/manifest.json">{{ view.public_url }}/manifest.json</a>.</p>
   </div>
   <div class="page-actions">
-    {% if view.trainer_available %}
-    <a class="btn btn-primary" href="{{ url_for('nnue.download_offline_nnue_helper') }}">Download offline helper</a>
-    {% endif %}
+    <a class="btn btn-primary" href="{{ config.raw_github_url('tools/nnue/arsenic_nnue.py') }}">Download offline helper</a>
     {% if current_user %}
     <a class="btn" href="{{ url_for('account.account') }}">Get a worker key</a>
     {% else %}
@@ -27,9 +25,7 @@
 {% if current_user and current_user.status != 'active' %}
 <div class="alert alert-error">Your account is {{ current_user.status }}. An administrator must approve it before you can submit a network.</div>
 {% endif %}
-{% if not view.trainer_available %}
-<div class="alert alert-error">Offline helper downloads are unavailable because the server is missing <code>tools/nnue</code> assets. Use the copies from the Arsenic checkout.</div>
-{% endif %}
+
 
 <section class="stat-grid">
   <div class="stat-card">
@@ -119,7 +115,7 @@
         <h2>Install the Python helper dependencies</h2>
         <div class="code-copy"><code>python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt</code></div>
-        <p>The Python requirements are only NumPy for export, inspection, and submission. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are served at <code>/worker/arsenic_nnue.py</code> and <code>/worker/nnue_requirements.txt</code>. Training itself uses the Rust <code>arsenic-bullet</code> binary, and <code>python3 build.py net</code> needs only Python 3 with the standard library. On Windows, run <code>python</code> in place of <code>python3</code> and use <code>~/.venvs/nnue/Scripts/python.exe</code> in place of <code>~/.venvs/nnue/bin/python</code>.</p>
+        <p>The Python requirements are only NumPy for export, inspection, and submission. Standalone copies of <code>arsenic_nnue.py</code> and its requirements are available at <a href="{{ config.raw_github_url('tools/nnue/arsenic_nnue.py') }}">{{ config.raw_github_url('tools/nnue/arsenic_nnue.py') }}</a> and <a href="{{ config.raw_github_url('tools/nnue/requirements.txt') }}">{{ config.raw_github_url('tools/nnue/requirements.txt') }}</a>. Training itself uses the Rust <code>arsenic-bullet</code> binary, and <code>python3 build.py net</code> needs only Python 3 with the standard library. On Windows, run <code>python</code> in place of <code>python3</code> and use <code>~/.venvs/nnue/Scripts/python.exe</code> in place of <code>~/.venvs/nnue/bin/python</code>.</p>
       </div>
     </div>
     <div class="step">

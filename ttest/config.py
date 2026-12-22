@@ -61,6 +61,7 @@ class Config:
     github_secret: str = ""
     github_token: str = ""
     github_repo: str = "HuntedByTheIRS/arsenic"
+    github_ref: str = "main"
     github_label: str = "ttest"
     auto_promote: bool = True
     merge_method: str = "merge"
@@ -113,6 +114,11 @@ class Config:
         if self.auto_build_targets:
             return tuple(validate_target(item) for item in self.auto_build_targets)
         return (host_target(),)
+
+    def raw_github_url(self, path: str) -> str:
+        repo = self.github_repo.strip("/")
+        ref = self.github_ref.strip("/") or "main"
+        return f"https://raw.githubusercontent.com/{repo}/{ref}/{path.lstrip('/')}"
 
     @property
     def nnue_potential_dir(self) -> Path:
@@ -177,6 +183,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--github-repo",
         default=env.get("TTEST_GITHUB_REPO", "HuntedByTheIRS/arsenic"),
+    )
+    parser.add_argument(
+        "--github-ref",
+        default=env.get("TTEST_GITHUB_REF", "main"),
     )
     parser.add_argument(
         "--github-label", default=env.get("TTEST_GITHUB_LABEL", "ttest")
@@ -311,6 +321,7 @@ def config_from_env(argv: list[str] | None = None) -> Config:
         github_secret=env.get("TTEST_GITHUB_WEBHOOK_SECRET", ""),
         github_token=env.get("TTEST_GITHUB_TOKEN", ""),
         github_repo=args.github_repo,
+        github_ref=args.github_ref,
         github_label=args.github_label,
         auto_promote=(
             not args.no_auto_promote

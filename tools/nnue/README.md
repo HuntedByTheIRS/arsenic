@@ -25,7 +25,7 @@ Build the Bullet trainer. The crate pins Bullet revision `d8a6bee2654fa47c2ac826
 (cd tools/nnue/bullet && cargo build --release)
 ```
 
-`--no-default-features` builds without CUDA and is enough for the `convert` subcommand. The standalone helper scripts are also served by Trioxide Test at `/worker/arsenic_nnue.py` and `/worker/nnue_requirements.txt`.
+`--no-default-features` builds without CUDA and is enough for the `convert` subcommand. Standalone copies of the helper and its requirements are available at the raw GitHub URLs `https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/tools/nnue/arsenic_nnue.py` and `https://raw.githubusercontent.com/HuntedByTheIRS/arsenic/main/tools/nnue/requirements.txt`.
 
 ## Generating self-play data
 

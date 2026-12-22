@@ -10,9 +10,7 @@
     <p class="muted">Contributors generate labeled self-play positions on their own machines and upload them here. The server validates, deduplicates, combines every contribution into one live dataset, and publishes the updated manifest immediately. Use the dataset for offline NNUE training or download the worker script to add more positions from your hardware.</p>
   </div>
   <div class="page-actions">
-    {% if view.worker_available %}
-    <a class="btn btn-primary" href="{{ url_for('selfplay.download_worker_script') }}">Download worker script</a>
-    {% endif %}
+    <a class="btn btn-primary" href="{{ config.raw_github_url('ttest/selfplay_worker.py') }}">Download worker script</a>
     {% if current_user %}
     <a class="btn" href="{{ url_for('account.account') }}">Get a worker key</a>
     {% else %}
@@ -23,9 +21,6 @@
 
 {% if current_user and current_user.status != 'active' %}
 <div class="alert alert-error">Your account is {{ current_user.status }}. An administrator must approve it before your worker key can claim or upload self-play batches.</div>
-{% endif %}
-{% if not view.worker_available %}
-<div class="alert alert-error">The self-play worker script is unavailable because the server is missing <code>ttest/selfplay_worker.py</code>.</div>
 {% endif %}
 {% if not view.openings_available %}
 <div class="alert alert-error">The server is missing the <code>openings_random.txt</code> download.</div>
@@ -120,7 +115,7 @@ tools/nnue/bullet/target/release/arsenic-bullet \
         <h2>Turn it on and leave it running</h2>
         <div class="code-copy"><code id="cmd-worker-start">git clone https://github.com/HuntedByTheIRS/arsenic.git
 cd arsenic
-curl -fsSL {{ config.public_url }}/worker/selfplay_worker.py -o selfplay_worker.py
+curl -fsSL {{ config.raw_github_url('ttest/selfplay_worker.py') }} -o selfplay_worker.py
 export TTEST_WORKER_KEY='YOUR_WORKER_KEY'
 python3 selfplay_worker.py \
   --server {{ config.public_url }} \

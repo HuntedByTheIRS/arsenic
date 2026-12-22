@@ -2547,7 +2547,9 @@ class TTestService:
                 for entry in arsp_models if isinstance(entry, dict)
             ],
             "manifest_url": f"{publish_url}/manifest.json",
-            "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
+            "worker_script_url": self.config.raw_github_url(
+                "ttest/selfplay_worker.py"
+            ),
             "openings_url": f"{public_url}/worker/openings_random.txt",
             "dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["sha256"]) for entry in shard_entries).encode("ascii")
