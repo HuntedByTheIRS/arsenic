@@ -22,18 +22,21 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.3"
+VERSION = "1.4"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
+DATAGEN_STALL_SECONDS = 600.0
 _LOG_FILE: Path | None = None
 _LOG_HANDLE: Any = None
+_LOG_LOCK = threading.Lock()
 
 
 class WorkerError(RuntimeError):
@@ -67,18 +70,19 @@ def log(message: str) -> None:
     global _LOG_HANDLE
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     line = f"[selfplay {stamp}] {message}\n"
-    if _LOG_HANDLE is not None and _LOG_FILE is not None:
-        try:
-            _LOG_HANDLE.write(line)
-            _LOG_HANDLE.flush()
-            if _LOG_HANDLE.tell() >= MAX_LOG_BYTES:
-                _LOG_HANDLE.close()
-                _rotate_log(_LOG_FILE)
-                _LOG_HANDLE = _LOG_FILE.open("a", encoding="utf-8", buffering=1)
-            return
-        except OSError:
-            pass
-    print(line, end="", flush=True)
+    with _LOG_LOCK:
+        if _LOG_HANDLE is not None and _LOG_FILE is not None:
+            try:
+                _LOG_HANDLE.write(line)
+                _LOG_HANDLE.flush()
+                if _LOG_HANDLE.tell() >= MAX_LOG_BYTES:
+                    _LOG_HANDLE.close()
+                    _rotate_log(_LOG_FILE)
+                    _LOG_HANDLE = _LOG_FILE.open("a", encoding="utf-8", buffering=1)
+                return
+            except OSError:
+                pass
+        print(line, end="", flush=True)
 
 
 def detect_cpu_model() -> str:
@@ -425,29 +429,81 @@ def run_datagen(
     command: list[str], nice: int, temporary: Path, batch_id: int = 0
 ) -> int:
     del nice
-    process = subprocess.Popen(command, **priority_kwargs())
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        **priority_kwargs(),
+    )
     started = time.monotonic()
+    progress: dict[str, Any] = {"last": started, "line": ""}
+
+    def pump_output() -> None:
+        if process.stdout is None:
+            return
+        try:
+            for raw_line in process.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                progress["last"] = time.monotonic()
+                progress["line"] = line
+                log(line)
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=pump_output, daemon=True)
+    reader.start()
     last_report = started
-    try:
-        while True:
-            try:
-                return process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                now = time.monotonic()
-                if now - last_report >= 30.0:
-                    size = temporary.stat().st_size if temporary.is_file() else 0
-                    log(
-                        f"batch #{batch_id}: still generating after "
-                        f"{now - started:.0f}s ({size} bytes written)"
-                    )
-                    last_report = now
-    except KeyboardInterrupt:
+
+    def stop_process() -> None:
         process.terminate()
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        reader.join(timeout=2)
+
+    try:
+        while True:
+            try:
+                returncode = process.wait(timeout=5.0)
+                reader.join(timeout=2)
+                return returncode
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+                if now - last_report >= 30.0:
+                    if progress["line"]:
+                        log(
+                            f"batch #{batch_id}: still generating after "
+                            f"{now - started:.0f}s (last datagen output "
+                            f"{now - progress['last']:.0f}s ago: "
+                            f"{progress['line']})"
+                        )
+                    else:
+                        log(
+                            f"batch #{batch_id}: still generating after "
+                            f"{now - started:.0f}s (waiting for datagen output)"
+                        )
+                    last_report = now
+                if now - progress["last"] >= DATAGEN_STALL_SECONDS:
+                    stalled = now - progress["last"]
+                    log(
+                        f"batch #{batch_id}: datagen produced no output for "
+                        f"{stalled:.0f}s; restarting generation"
+                    )
+                    stop_process()
+                    temporary.unlink(missing_ok=True)
+                    raise WorkerError(
+                        500, f"datagen stalled for {stalled:.0f}s without output"
+                    )
+    except KeyboardInterrupt:
+        stop_process()
         temporary.unlink(missing_ok=True)
         raise
 
