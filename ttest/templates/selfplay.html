@@ -38,7 +38,7 @@
   <div class="stat-card">
     <div class="stat-label">Unique positions</div>
     <div class="stat-value">{{ "{:,}".format(manifest.positions) }}</div>
-    <div class="stat-note">{{ "{:,}".format(manifest.bytes) }} bytes of text</div>
+    <div class="stat-note">{{ "{:,}".format(manifest.bytes) }} compressed ARSP bytes</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Shards</div>
@@ -58,24 +58,19 @@
       <h2>Download the dataset</h2>
       <span class="tag tag-accent">live</span>
     </div>
-    <p class="muted small">The downloads stream every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer; the ARSP dataset holds compressed immutable shards (about 11 bytes per position) with a shared model file. The manifest lists dataset totals, the current recipe, paged shard indexes, and contributor totals for incremental downloads.</p>
+    <p class="muted small">The dataset is stored and served as compressed immutable ARSP shards with a shared model file. Download the ARSP manifest to list the paged shards, sizes, and SHA-256 hashes for incremental downloads.</p>
     <div class="code-copy">
-      <code>{{ manifest.download_url }}</code>
-    </div>
-    <div class="code-copy">
-      <code>{{ manifest.binary_download_url }}</code>
+      <code>{{ manifest.arsp_manifest_url }}</code>
     </div>
     <div class="form-actions">
-      <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Download .txt.gz</a>
-      <a class="btn btn-sm" href="{{ url_for('selfplay.download_binary_dataset') }}">Download .data.gz</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_arsp_manifest') }}">ARSP manifest</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
-      <a class="btn btn-sm" href="{{ manifest.download_url }}" target="_blank" rel="noopener">Direct dataset URL</a>
+      <a class="btn btn-sm" href="{{ manifest.arsp_manifest_url }}" target="_blank" rel="noopener">Direct ARSP manifest URL</a>
     </div>
     <dl class="config-list" style="margin-top: 0.9rem">
-      <dt>Format</dt><dd><code>FEN | score | result</code> gzip text, 32-byte BulletFormat gzip binary, or compressed ARSP dataset directory</dd>
+      <dt>Format</dt><dd>compressed ARSP dataset directory</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}</dd>
-      <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
+      <dt>Dataset manifest SHA-256</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
       <dt>Openings</dt><dd><a href="{{ manifest.openings_url }}">openings_random.txt</a></dd>
     </dl>
   </section>
@@ -85,7 +80,7 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Download the public dataset as a compressed ARSP directory with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Train directly from <code>build/nnue/public-selfplay.arsp</code> with <code>arsenic-bullet --arsp</code>; the loader decodes frames asynchronously with prefetching and a bounded shuffle buffer. Set <code>NET_FORMAT=bullet</code> for one 32-byte BulletFormat file or <code>NET_FORMAT=text</code> for plain text lines for <code>bullet_data.py</code>.</p>
+    <p>Download the public dataset as a compressed ARSP directory with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Train directly from <code>build/nnue/public-selfplay.arsp</code> with <code>arsenic-bullet --arsp</code>; the loader decodes frames asynchronously with prefetching and a bounded shuffle buffer.</p>
     <p class="muted small">Requires an Arsenic checkout, Python 3 for the download, and the Rust trainer built with <code>cargo build --release</code> in <code>tools/nnue/bullet</code>. Export, inspection, and submission use the Python packages from <code>tools/nnue/requirements.txt</code> in <code>~/.venvs/nnue</code>.</p>
     <div class="code-copy"><code id="cmd-train">python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \
@@ -173,7 +168,7 @@ python3 selfplay_worker.py --stop</code><button type="button" class="btn btn-sm"
       <tbody>
         {% for batch in view.batches[:25] %}
         <tr>
-          <td class="mono">{% if batch.added %}<a href="{{ url_for('selfplay.download_shard', batch_id=batch.id) }}">#{{ batch.id }}</a> / <a href="{{ url_for('selfplay.download_binary_shard', batch_id=batch.id) }}">data</a>{% else %}#{{ batch.id }}{% endif %}</td>
+          <td class="mono">{% if batch.added %}<a href="{{ url_for('selfplay.download_arsp_shard', name='shard-%06d.arsp' % batch.id) }}">#{{ batch.id }}</a>{% else %}#{{ batch.id }}{% endif %}</td>
           <td>{{ batch.username }}</td>
           <td class="mono">{{ batch.seed }}</td>
           <td>{{ batch.games }}</td>

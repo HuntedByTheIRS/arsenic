@@ -1631,6 +1631,19 @@ class Database:
                 (str(error)[:1000], now, batch_id),
             )
 
+    def update_selfplay_batch_shard(
+        self,
+        batch_id: int,
+        shard_path: str,
+        shard_sha256: str,
+    ) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "UPDATE selfplay_batches SET shard_path = ?, shard_sha256 = ?, "
+                "binary_path = '', binary_sha256 = '', binary_bytes = 0 WHERE id = ?",
+                (shard_path, shard_sha256, batch_id),
+            )
+
     def update_selfplay_shard_binary(
         self,
         batch_id: int,

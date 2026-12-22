@@ -45,15 +45,15 @@
     <span class="muted small">{{ view.dataset_dir }}</span>
   </div>
   <div class="form-actions">
-    <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Combined dataset .txt.gz</a>
+    <a class="btn btn-sm" href="{{ url_for('selfplay.download_arsp_manifest') }}">ARSP manifest</a>
     <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
     <a class="btn btn-sm" href="{{ config.raw_github_url('ttest/selfplay_worker.py') }}">selfplay_worker.py</a>
     <a class="btn btn-sm" href="{{ url_for('selfplay.download_openings') }}">openings_random.txt</a>
   </div>
   <dl class="config-list" style="margin-top: 0.9rem">
-    <dt>Download URL</dt><dd><a href="{{ manifest.download_url }}" target="_blank" rel="noopener">{{ manifest.download_url }}</a></dd>
+    <dt>ARSP manifest URL</dt><dd><a href="{{ manifest.arsp_manifest_url }}" target="_blank" rel="noopener">{{ manifest.arsp_manifest_url }}</a></dd>
     <dt>Public URL</dt><dd><a href="{{ view.publish_url }}" target="_blank" rel="noopener">{{ view.publish_url }}</a></dd>
-    <dt>Shard list hash</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
+    <dt>Dataset manifest SHA-256</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
     <dt>Recipe</dt><dd>depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}, {{ manifest.recipe.eval }} eval</dd>
     <dt>Upload limit</dt><dd>{{ view.upload_limit }} compressed bytes</dd>
   </dl>

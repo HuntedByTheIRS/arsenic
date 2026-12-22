@@ -26,13 +26,9 @@ def download_positions(root: Path, build_dir: Path) -> int:
     fmt = os.environ.get("NET_FORMAT") or "arsp"
     if fmt == "arsp":
         default_out = build_dir / "nnue" / "public-selfplay.arsp"
-    elif fmt == "bullet":
-        default_out = build_dir / "nnue" / "public-selfplay.data"
-    elif fmt == "text":
-        default_out = build_dir / "nnue" / "public-selfplay.txt"
     else:
         print(
-            f"error: NET_FORMAT must be arsp, bullet, or text, got: {fmt}",
+            f"error: NET_FORMAT must be arsp, got: {fmt}",
             file=sys.stderr,
         )
         return 1

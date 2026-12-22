@@ -80,8 +80,8 @@ class TTestService:
         self._selfplay_lock = threading.Lock()
         try:
             self._migrate_selfplay_arsp_manifest()
-            self._backfill_selfplay_binary()
             self._backfill_selfplay_arsp()
+            self._migrate_selfplay_to_arsp_only()
             self._write_selfplay_publish()
         except OSError as error:
             self.note(f"selfplay publish init skipped: {error}")
@@ -2396,10 +2396,10 @@ class TTestService:
 
     def _write_selfplay_arsp_batch(
         self, batch_id: int, lines: list[str]
-    ) -> bool:
+    ) -> dict[str, Any] | None:
         binary = self._selfplay_arsp_binary()
         if binary is None or not lines:
-            return False
+            return None
         root = self._selfplay_root()
         arsp_root = root / "arsp"
         temporary = root / f".arsp-batch-{batch_id}.tmp.{os.getpid()}"
@@ -2497,8 +2497,22 @@ class TTestService:
                         last_page = list(
                             json.loads(last_path.read_text(encoding="utf-8")).get("shards", [])
                         )
+                replaced: dict[str, Any] | None = None
+                for existing in last_page:
+                    if existing.get("file") == shard_entry.get("file"):
+                        replaced = existing
+                        last_page[last_page.index(existing)] = shard_entry
+                        break
                 if pages and len(last_page) < SELFPLAY_INDEX_PAGE_SIZE:
-                    last_page.append(shard_entry)
+                    if replaced is None:
+                        last_page.append(shard_entry)
+                    pages[-1] = self._write_arsp_page(
+                        last_path,
+                        str(last_descriptor.get("file") or ""),
+                        schema_id,
+                        last_page,
+                    )
+                elif replaced is not None:
                     pages[-1] = self._write_arsp_page(
                         last_path,
                         str(last_descriptor.get("file") or ""),
@@ -2516,6 +2530,10 @@ class TTestService:
                             [shard_entry],
                         )
                     )
+                if replaced is not None:
+                    manifest["shard_bytes"] = int(manifest.get("shard_bytes") or 0) - int(
+                        replaced.get("bytes") or 0
+                    )
                 manifest["shard_bytes"] = int(manifest.get("shard_bytes") or 0) + int(
                     shard_entry.get("bytes") or 0
                 )
@@ -2524,9 +2542,49 @@ class TTestService:
                 if isinstance(descriptor, dict)
             )
             self._write_json_atomic(arsp_root / "manifest.json", manifest)
-            return True
+            if not appended:
+                return None
+            first = appended[0]
+            return {
+                "file": str(first.get("file") or ""),
+                "sha256": str(first.get("sha256") or ""),
+                "bytes": sum(int(entry.get("bytes") or 0) for entry in appended),
+                "positions": sum(int(entry.get("positions") or 0) for entry in appended),
+                "shards": len(appended),
+            }
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
+
+    def _selfplay_arsp_shard_map(
+        self, manifest: dict[str, Any] | None
+    ) -> dict[str, dict[str, Any]]:
+        if not manifest:
+            return {}
+        arsp_root = self._selfplay_root() / "arsp"
+        items: list[dict[str, Any]] = []
+        if int(manifest.get("version") or 0) == 1:
+            items = [
+                entry for entry in manifest.get("shards", []) if isinstance(entry, dict)
+            ]
+        else:
+            for descriptor in manifest.get("shard_pages", []):
+                if not isinstance(descriptor, dict):
+                    continue
+                page_path = arsp_root / str(descriptor.get("file") or "")
+                if not page_path.is_file():
+                    continue
+                try:
+                    page = json.loads(page_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                raw_shards = page.get("shards") if isinstance(page, dict) else None
+                if isinstance(raw_shards, list):
+                    items.extend(entry for entry in raw_shards if isinstance(entry, dict))
+        return {
+            str(entry.get("file") or ""): entry
+            for entry in items
+            if entry.get("file")
+        }
 
     def _backfill_selfplay_arsp(self) -> None:
         if self._selfplay_arsp_binary() is None:
@@ -2540,25 +2598,28 @@ class TTestService:
         ):
             return
         existing_batches: set[int] = set()
-        shards_dir = root / "arsp" / "shards"
-        if shards_dir.is_dir():
-            for shard_file in shards_dir.glob("shard-*.arsp"):
-                name = shard_file.name
-                stem = name[len("shard-") : -len(".arsp")]
-                batch_text, _, suffix = stem.partition("-")
-                if (
-                    len(batch_text) != 6
-                    or not batch_text.isdigit()
-                    or (suffix and not suffix.isdigit())
-                ):
-                    continue
-                existing_batches.add(int(batch_text))
+        for relative in self._selfplay_arsp_shard_map(manifest):
+            name = Path(relative).name
+            if not name.startswith("shard-") or not name.endswith(".arsp"):
+                continue
+            stem = name[len("shard-") : -len(".arsp")]
+            batch_text, _, suffix = stem.partition("-")
+            if (
+                len(batch_text) != 6
+                or not batch_text.isdigit()
+                or (suffix and not suffix.isdigit())
+            ):
+                continue
+            existing_batches.add(int(batch_text))
         for row in self.db.selfplay_shards():
             batch_id = int(row["id"])
             if batch_id in existing_batches:
                 continue
-            shard_path = root / str(row.get("shard_path") or "")
-            if not row.get("shard_path") or not shard_path.is_file():
+            legacy_relative = str(row.get("shard_path") or "")
+            if not legacy_relative.endswith(".txt.gz"):
+                continue
+            shard_path = root / legacy_relative
+            if not legacy_relative or not shard_path.is_file():
                 continue
             try:
                 with gzip.open(shard_path, "rt", encoding="utf-8") as archive:
@@ -2572,48 +2633,92 @@ class TTestService:
                     f"selfplay ARSP backfill skipped for shard {batch_id}: {error}"
                 )
 
-    def _write_legacy_shard_pages(
-        self, shard_entries: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        root = self.config.selfplay_publish_dir
-        index_dir = root / "index" / "legacy"
-        index_dir.mkdir(parents=True, exist_ok=True)
-        publish_url = self.config.selfplay_public_url.rstrip("/")
-        descriptors: list[dict[str, Any]] = []
-        for page_index, start in enumerate(
-            range(0, len(shard_entries), SELFPLAY_INDEX_PAGE_SIZE), 1
-        ):
-            chunk = shard_entries[start : start + SELFPLAY_INDEX_PAGE_SIZE]
-            positions = sum(int(entry.get("positions") or 0) for entry in chunk)
-            payload = {
-                "format": "ars-selfplay-shard-page",
-                "version": 1,
-                "page": page_index,
-                "shards": chunk,
-                "positions": positions,
-            }
-            name = f"shard-page-{page_index:06d}.json"
-            path = index_dir / name
-            text = json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
-            data = text.encode("utf-8")
-            if not path.is_file() or path.read_text(encoding="utf-8") != text:
-                temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
-                temporary.write_text(text, encoding="utf-8")
-                os.replace(temporary, path)
-            relative = f"index/legacy/{name}"
-            descriptors.append({
-                "file": relative,
-                "url": f"{publish_url}/{relative}",
-                "sha256": hashlib.sha256(data).hexdigest(),
-                "bytes": len(data),
-                "shards": len(chunk),
-                "positions": positions,
-            })
-        keep = {Path(entry["file"]).name for entry in descriptors}
-        for stale in index_dir.glob("shard-page-*.json"):
-            if stale.name not in keep:
-                stale.unlink(missing_ok=True)
-        return descriptors
+    def _migrate_selfplay_to_arsp_only(self) -> None:
+        root = self._selfplay_root()
+        legacy_shards = root / "shards"
+        has_legacy = (
+            (legacy_shards.is_dir() and any(legacy_shards.glob("shard-*.txt.gz")))
+            or (legacy_shards.is_dir() and any(legacy_shards.glob("shard-*.data.gz")))
+            or (root / "index" / "legacy").is_dir()
+            or (root / "arsenic-selfplay.txt.gz").is_file()
+            or (root / "arsenic-selfplay.data.gz").is_file()
+        )
+        rows = self.db.selfplay_shards()
+        needs_db_update = any(
+            int(row.get("positions") or 0) > 0
+            and not str(row.get("shard_path") or "").startswith("arsp/")
+            for row in rows
+        )
+        if not has_legacy and not needs_db_update:
+            return
+        manifest = self._migrate_selfplay_arsp_manifest()
+        if manifest is None:
+            return
+        arsp_by_batch: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+        for relative, entry in self._selfplay_arsp_shard_map(manifest).items():
+            name = Path(relative).name
+            if not name.startswith("shard-") or not name.endswith(".arsp"):
+                continue
+            stem = name[len("shard-") : -len(".arsp")]
+            batch_text, _, suffix = stem.partition("-")
+            if (
+                len(batch_text) != 6
+                or not batch_text.isdigit()
+                or (suffix and not suffix.isdigit())
+            ):
+                continue
+            arsp_by_batch.setdefault(int(batch_text), []).append((relative, entry))
+        pending = [
+            int(row["id"])
+            for row in rows
+            if int(row.get("positions") or 0) > 0 and int(row["id"]) not in arsp_by_batch
+        ]
+        if pending:
+            self.note(
+                "selfplay ARSP migration kept legacy files: missing ARSP shards for "
+                f"batches {pending[:5]}"
+            )
+            return
+        for row in rows:
+            batch_id = int(row["id"])
+            if int(row.get("positions") or 0) <= 0:
+                continue
+            entries = arsp_by_batch.get(batch_id)
+            if not entries:
+                continue
+            relative, entry = entries[0]
+            db_path = f"arsp/{relative}"
+            if (
+                str(row.get("shard_path") or "") != db_path
+                or row.get("binary_path")
+                or row.get("binary_sha256")
+                or int(row.get("binary_bytes") or 0)
+            ):
+                self.db.update_selfplay_batch_shard(
+                    batch_id, db_path, str(entry.get("sha256") or "")
+                )
+        if has_legacy:
+            if legacy_shards.is_dir():
+                for pattern in ("shard-*.txt.gz", "shard-*.data.gz"):
+                    for path in legacy_shards.glob(pattern):
+                        path.unlink(missing_ok=True)
+                try:
+                    legacy_shards.rmdir()
+                except OSError:
+                    pass
+            legacy_index = root / "index" / "legacy"
+            if legacy_index.is_dir():
+                shutil.rmtree(legacy_index, ignore_errors=True)
+            index_root = root / "index"
+            if index_root.is_dir():
+                try:
+                    index_root.rmdir()
+                except OSError:
+                    pass
+            for name in ("arsenic-selfplay.txt.gz", "arsenic-selfplay.data.gz"):
+                path = root / name
+                if path.is_file():
+                    path.unlink(missing_ok=True)
 
     def _write_contributors_file(self, entries: list[dict[str, Any]]) -> str:
         root = self.config.selfplay_publish_dir
@@ -2635,24 +2740,9 @@ class TTestService:
         self, snapshot: dict[str, Any]
     ) -> dict[str, Any]:
         state = snapshot["state"]
-        shards = snapshot["shards"]
         contributors = snapshot["contributors"]
         public_url = self.config.public_url.rstrip("/")
         publish_url = self.config.selfplay_public_url.rstrip("/")
-        shard_entries: list[dict[str, Any]] = []
-        for row in shards:
-            shard_entries.append({
-                "id": int(row["id"]),
-                "positions": int(row["positions"]),
-                "bytes": int(row["bytes"]),
-                "sha256": row["shard_sha256"],
-                "binary_sha256": row.get("binary_sha256") or "",
-                "binary_bytes": int(row.get("binary_bytes") or 0),
-            })
-        binary_entries = [
-            entry for entry in shard_entries if entry["binary_sha256"]
-        ]
-        legacy_pages = self._write_legacy_shard_pages(shard_entries)
         contributor_entries = [
             {
                 "username": row["username"],
@@ -2695,27 +2785,22 @@ class TTestService:
             )
             arsp_bytes = sum(int(entry.get("bytes") or 0) for entry in arsp_shards)
             arsp_shards_count = len(arsp_shards)
+        arsp_manifest_path = self._selfplay_root() / "arsp" / "manifest.json"
+        dataset_sha256 = (
+            sha256_file(arsp_manifest_path) if arsp_manifest_path.is_file() else ""
+        )
         return {
             "format": "ARSELFPLAY",
-            "format_version": 2,
+            "format_version": 3,
             "version": int(state["version"]),
-            "positions": int(state["positions"]),
-            "bytes": int(state["bytes"]),
-            "shards_count": int(state["shards"]),
+            "positions": arsp_positions if arsp_manifest else int(state["positions"]),
+            "bytes": arsp_bytes if arsp_manifest else int(state["bytes"]),
+            "shards_count": arsp_shards_count if arsp_manifest else int(state["shards"]),
             "batches": int(state["batches"]),
             "games": int(state["games"]),
             "duplicates": int(state["duplicates"]),
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
-            "download_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
-            "binary_format": selfplay.BULLET_FORMAT,
-            "binary_record_bytes": selfplay.BULLET_RECORD_BYTES,
-            "binary_download_url": f"{public_url}/selfplay/arsenic-selfplay.data.gz",
-            "binary_bytes": sum(entry["binary_bytes"] for entry in binary_entries),
-            "binary_shards_count": len(binary_entries),
-            "binary_dataset_sha256": hashlib.sha256(
-                "\n".join(str(entry["binary_sha256"]) for entry in binary_entries).encode("ascii")
-            ).hexdigest() if binary_entries else "",
             "arsp_format": "arsp",
             "arsp_format_version": int(arsp_manifest.get("version") or 1) if arsp_manifest else 1,
             "arsp_schema_id": int(arsp_manifest.get("schema_id") or 0) if arsp_manifest else 0,
@@ -2737,15 +2822,11 @@ class TTestService:
                 "ttest/selfplay_worker.py"
             ),
             "openings_url": f"{public_url}/worker/openings_random.txt",
-            "dataset_sha256": hashlib.sha256(
-                "\n".join(str(entry["sha256"]) for entry in shard_entries).encode("ascii")
-            ).hexdigest() if shard_entries else "",
+            "dataset_sha256": dataset_sha256,
             "recipe": self.selfplay_recipe(),
             "contributors_total": int(snapshot.get("contributor_count") or 0),
             "contributors": contributor_entries[:20],
             "contributors_url": contributors_url,
-            "shards_base_url": publish_url,
-            "legacy_shard_pages": legacy_pages,
         }
 
     def selfplay_state_view(self) -> dict[str, Any]:
@@ -2825,8 +2906,7 @@ class TTestService:
             ),
             "submit_url": f"{public_url}/api/selfplay/submit",
             "manifest_url": f"{public_url}/selfplay/manifest.json",
-            "dataset_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
-            "binary_dataset_url": f"{public_url}/selfplay/arsenic-selfplay.data.gz",
+            "arsp_manifest_url": f"{public_url}/selfplay/arsp/manifest.json",
             "openings_url": f"{public_url}/worker/openings_random.txt",
             "dataset": {
                 "version": int(state["version"]),
@@ -2935,40 +3015,26 @@ class TTestService:
                 added = len(new_items)
                 duplicates = positions - added
                 shard_relative = ""
-                shard_path: Path | None = None
                 raw_bytes = 0
                 shard_sha = ""
-                binary_relative = ""
-                binary_path: Path | None = None
-                binary_bytes = 0
-                binary_sha = ""
                 normalized_lines: list[str] = []
                 recipe_json = json.dumps(recipe, sort_keys=True, separators=(",", ":"))
                 openings_path = self.config.selfplay_openings_path
                 openings_sha = sha256_file(openings_path) if openings_path.is_file() else ""
                 if new_items:
                     normalized_lines = [item[1] for item in new_items]
-                    estimated_bytes = (
-                        sum(len(line.encode("utf-8")) + 1 for line in normalized_lines)
-                        + len(normalized_lines) * selfplay.BULLET_RECORD_BYTES
+                    raw_bytes = sum(
+                        len(line.encode("utf-8")) + 1 for line in normalized_lines
                     )
+                    estimated_bytes = raw_bytes + len(normalized_lines) * 32
                     self._ensure_selfplay_publish_space(estimated_bytes)
-                    shard_relative = f"shards/shard-{batch_id:06d}.txt.gz"
-                    shard_path = self.config.selfplay_publish_dir / shard_relative
-                    raw_bytes = selfplay.write_shard_gzip(
-                        shard_path, normalized_lines
+                    published = self._write_selfplay_arsp_batch(
+                        batch_id, normalized_lines
                     )
-                    shard_sha = sha256_file(shard_path)
-                    try:
-                        binary_relative = f"shards/shard-{batch_id:06d}.data.gz"
-                        binary_path = self.config.selfplay_publish_dir / binary_relative
-                        binary_bytes = selfplay.write_bullet_shard_gzip(
-                            binary_path, normalized_lines
-                        )
-                        binary_sha = sha256_file(binary_path)
-                    except Exception:
-                        shard_path.unlink(missing_ok=True)
-                        raise
+                    if published is None:
+                        raise OSError("ARSP self-play publisher is unavailable")
+                    shard_relative = f"arsp/{published['file']}"
+                    shard_sha = str(published["sha256"])
                 try:
                     state = self.db.accept_selfplay_batch(
                         batch_id=batch_id,
@@ -2979,9 +3045,6 @@ class TTestService:
                         raw_bytes=raw_bytes,
                         shard_path=shard_relative,
                         shard_sha256=shard_sha,
-                        binary_path=binary_relative,
-                        binary_sha256=binary_sha,
-                        binary_bytes=binary_bytes,
                         recipe_json=recipe_json,
                         openings_sha256=openings_sha,
                         worker_version=worker_version or str(batch.get("worker_version") or ""),
@@ -2993,18 +3056,7 @@ class TTestService:
                         now=now,
                     )
                 except Exception:
-                    if shard_path is not None:
-                        shard_path.unlink(missing_ok=True)
-                    if binary_path is not None:
-                        binary_path.unlink(missing_ok=True)
                     raise
-                if normalized_lines:
-                    try:
-                        self._write_selfplay_arsp_batch(batch_id, normalized_lines)
-                    except Exception as error:  # noqa: BLE001
-                        self.note(
-                            f"selfplay ARSP publish skipped for batch {batch_id}: {error}"
-                        )
                 try:
                     self._write_selfplay_publish()
                 except Exception as error:  # noqa: BLE001
@@ -3059,43 +3111,12 @@ class TTestService:
         root = self.config.selfplay_publish_dir
         root.mkdir(parents=True, exist_ok=True)
         snapshot = self.db.selfplay_snapshot()
-        missing: list[str] = []
-        for row in snapshot["shards"]:
-            if not (root / row["shard_path"]).is_file():
-                missing.append(str(row["shard_path"]))
-        if missing:
-            raise OSError(
-                "refusing to publish manifest while shard files are missing: "
-                + ", ".join(missing[:5])
-            )
         manifest = self._manifest_from_snapshot(snapshot)
         manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
         manifest_tmp.write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         os.replace(manifest_tmp, root / "manifest.json")
-
-    def _backfill_selfplay_binary(self) -> None:
-        """Generate compact binary shards for older text-only shard rows."""
-        root = self.config.selfplay_publish_dir
-        for row in self.db.selfplay_shards():
-            if row.get("binary_path"):
-                continue
-            shard_path = root / row["shard_path"]
-            if not shard_path.is_file():
-                continue
-            binary_relative = f"shards/shard-{int(row['id']):06d}.data.gz"
-            binary_path = root / binary_relative
-            try:
-                with gzip.open(shard_path, "rt", encoding="utf-8") as archive:
-                    lines = [line for line in archive.read().splitlines() if line.strip()]
-                binary_bytes = selfplay.write_bullet_shard_gzip(binary_path, lines)
-                self.db.update_selfplay_shard_binary(
-                    int(row["id"]), binary_relative, sha256_file(binary_path),
-                    binary_bytes,
-                )
-            except Exception as error:
-                self.note(f"selfplay binary backfill skipped for shard {row['id']}: {error}")
 
     def selfplay_arsp_path(self, relative: str) -> Path | None:
         relative_path = Path(relative)
@@ -3104,49 +3125,6 @@ class TTestService:
         path = self.config.selfplay_publish_dir / "arsp" / relative_path
         return path if path.is_file() else None
 
-    def selfplay_legacy_index_path(self, name: str) -> Path | None:
-        if "/" in name or "\\" in name or ".." in name:
-            return None
-        path = self.config.selfplay_publish_dir / "index" / "legacy" / name
-        return path if path.is_file() else None
-
     def selfplay_contributors_path(self) -> Path | None:
         path = self.config.selfplay_publish_dir / "contributors.json"
-        return path if path.is_file() else None
-
-    def selfplay_shard_paths(self) -> list[Path]:
-        paths: list[Path] = []
-        for row in self.db.selfplay_shards():
-            path = self.config.selfplay_publish_dir / row["shard_path"]
-            if path.is_file():
-                paths.append(path)
-        return paths
-
-    def selfplay_shard_path(self, batch_id: int) -> Path | None:
-        batch = self.db.selfplay_batch_by_id(batch_id)
-        if batch is None or batch["status"] != "accepted" or not batch["shard_path"]:
-            return None
-        path = self.config.selfplay_publish_dir / batch["shard_path"]
-        return path if path.is_file() else None
-
-    def selfplay_binary_shard_paths(self) -> list[Path]:
-        paths: list[Path] = []
-        for row in self.db.selfplay_shards():
-            binary_path = str(row.get("binary_path") or "")
-            if not binary_path:
-                continue
-            path = self.config.selfplay_publish_dir / binary_path
-            if path.is_file():
-                paths.append(path)
-        return paths
-
-    def selfplay_binary_shard_path(self, batch_id: int) -> Path | None:
-        batch = self.db.selfplay_batch_by_id(batch_id)
-        if (
-            batch is None
-            or batch["status"] != "accepted"
-            or not (batch.get("binary_path") or "")
-        ):
-            return None
-        path = self.config.selfplay_publish_dir / batch["binary_path"]
         return path if path.is_file() else None

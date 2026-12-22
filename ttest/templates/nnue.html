@@ -88,7 +88,7 @@
     <p>Download the compressed public self-play dataset with <code>python3 build.py net</code>, train a TROXNNUE v4 network directly from ARSP with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets, and the trainer's ARSP loader decodes frames asynchronously with a bounded shuffle buffer.</p>
     <dl class="config-list">
       <dt>Requirements</dt><dd>Python 3 for <code>python3 build.py net</code> and the helper, Rust and Cargo with the CUDA toolkit for Bullet training, NumPy for export, inspection, and submission, and a built Arsenic binary for testing</dd>
-      <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> with a manifest; rerunning it appends only new shards. Set <code>NET_FORMAT=bullet</code> for one BulletFormat file or <code>NET_FORMAT=text</code> for FEN lines. Local <code>datagen</code> remains available for extra positions.</dd>
+      <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> with a manifest; rerunning it appends only new shards. ARSP is the only stored and downloaded format. Local <code>datagen</code> remains available for extra positions.</dd>
       <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases. Track status on your account page.</dd>
     </dl>
   </section>
@@ -122,7 +122,7 @@
       <div class="step-num">3</div>
       <div class="step-body">
         <h2>Download the public ARSP dataset</h2>
-        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as a compressed ARSP directory at <code>build/nnue/public-selfplay.arsp</code>, verifies each shard and model SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_FORMAT=bullet</code> for one monolithic 32-byte BulletFormat file, <code>NET_FORMAT=text</code> for FEN lines, or <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path.</p>
+        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as a compressed ARSP directory at <code>build/nnue/public-selfplay.arsp</code>, verifies each shard and model SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path. ARSP is the only stored and downloaded format; convert locally with <code>arsp bullet</code> or <code>arsp decode</code> for legacy files.</p>
         <div class="code-copy"><code>python3 build.py net</code></div>
         <p class="muted small">For extra local positions, build <code>datagen</code> and run it with the tuned recipe (depth 4 play, depth 6 labels, handcrafted evaluator, 32 positions per game), writing ARSP with <code>--format arsp --out build/nnue/selfplay.arsp</code>. Contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
       </div>

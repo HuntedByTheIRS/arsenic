@@ -1871,9 +1871,8 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["shards_count"], 0)
         self.assertEqual(manifest["recipe"]["label_depth"], 6)
         self.assertEqual(manifest["recipe"]["random_move_permille"], 20)
-        empty = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
-        self.assertEqual(empty.status_code, 200)
-        self.assertEqual(gzip.decompress(empty.data), b"")
+        self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.txt.gz").status_code, 404)
+        self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.data.gz").status_code, 404)
 
         response = self.client.post("/api/selfplay/claim", json={})
         self.assertEqual(response.status_code, 401)
@@ -2003,158 +2002,104 @@ class TTestCase(unittest.TestCase):
         manifest = self.client.get("/selfplay/manifest.json").get_json()
         self.assertEqual(manifest["positions"], 3)
         self.assertEqual(manifest["shards_count"], 2)
-        self.assertEqual(manifest["format_version"], 2)
+        self.assertEqual(manifest["format_version"], 3)
+        self.assertEqual(manifest["bytes"], manifest["arsp_bytes"])
         self.assertNotIn("shards", manifest)
-        self.assertEqual(len(manifest["legacy_shard_pages"]), 1)
+        self.assertNotIn("legacy_shard_pages", manifest)
+        self.assertNotIn("download_url", manifest)
+        self.assertNotIn("binary_download_url", manifest)
+        self.assertNotIn("binary_format", manifest)
         self.assertEqual(len(manifest["dataset_sha256"]), 64)
-        self.assertEqual(manifest["binary_format"], "bullet-chessboard-v1")
-        self.assertEqual(manifest["binary_record_bytes"], 32)
-        self.assertEqual(manifest["binary_bytes"], 3 * 32)
-        self.assertEqual(manifest["binary_shards_count"], 2)
-        self.assertEqual(len(manifest["binary_dataset_sha256"]), 64)
         self.assertNotIn("publish_dir", manifest)
         self.assertEqual(manifest["contributors_total"], 1)
         self.assertEqual(
             self.client.get("/selfplay/contributors.json").status_code,
             200,
         )
+        self.assertEqual(manifest["arsp_format"], "arsp")
+        self.assertEqual(manifest["arsp_schema_id"], 2)
+        self.assertEqual(manifest["arsp_positions"], 3)
+        self.assertEqual(manifest["arsp_shards_count"], 2)
         self.assertEqual(
-            manifest["binary_download_url"],
-            "http://testserver/selfplay/arsenic-selfplay.data.gz",
+            manifest["arsp_manifest_url"],
+            "https://files.example/arsenic-dataset/arsp/manifest.json",
         )
+        arsp_manifest = self.client.get("/selfplay/arsp/manifest.json").get_json()
+        self.assertEqual(arsp_manifest["format"], "arsp")
+        self.assertEqual(arsp_manifest["version"], 2)
+        self.assertEqual(arsp_manifest["positions"], 3)
+        self.assertNotIn("shards", arsp_manifest)
+        self.assertEqual(len(arsp_manifest["shard_pages"]), 1)
+        arsp_page = self.client.get(
+            "/selfplay/arsp/index/shard-page-000001.json"
+        ).get_json()
+        arsp_shards = arsp_page["shards"]
+        self.assertEqual(len(arsp_shards), 2)
+        self.assertEqual(arsp_shards[0]["file"], "shards/shard-000001.arsp")
         self.assertEqual(
-            manifest["download_url"],
-            "http://testserver/selfplay/arsenic-selfplay.txt.gz",
+            self.client.get("/selfplay/arsp/shards/shard-000001.arsp").status_code,
+            200,
         )
-        self.assertNotIn("combined_sha256", manifest)
-        self.assertNotIn("combined_size", manifest)
-        self.assertNotIn("binary_combined_sha256", manifest)
-        self.assertNotIn("binary_combined_size", manifest)
+        arsp_model = arsp_manifest["models"][0]
         self.assertEqual(
-            manifest["shards_base_url"],
-            "https://files.example/arsenic-dataset",
+            self.client.get(
+                f"/selfplay/arsp/models/{arsp_model['file'].split('/')[-1]}"
+            ).status_code,
+            200,
         )
-        legacy_page_response = self.client.get(
-            "/selfplay/legacy/index/shard-page-000001.json"
+        self.assertTrue(
+            (self.config.selfplay_publish_dir / "arsp" / "manifest.json").is_file()
         )
-        self.assertEqual(legacy_page_response.status_code, 200)
-        legacy_page = legacy_page_response.get_json()
-        legacy_shards = legacy_page["shards"]
-        self.assertEqual(len(legacy_shards), 2)
-        self.assertEqual(legacy_shards[0]["id"], 1)
-        self.assertEqual(legacy_shards[0]["positions"], 2)
-        self.assertEqual(len(legacy_shards[0]["sha256"]), 64)
-        self.assertEqual(len(legacy_shards[0]["binary_sha256"]), 64)
-        self.assertEqual(legacy_shards[0]["binary_bytes"], 2 * 32)
-        self.assertNotIn("url", legacy_shards[0])
-        if self.service._selfplay_arsp_binary() is not None:
-            self.assertEqual(manifest["arsp_format"], "arsp")
-            self.assertEqual(manifest["arsp_schema_id"], 2)
-            self.assertEqual(manifest["arsp_positions"], 3)
-            self.assertEqual(manifest["arsp_shards_count"], 2)
-            self.assertEqual(
-                manifest["arsp_manifest_url"],
-                "https://files.example/arsenic-dataset/arsp/manifest.json",
-            )
-            arsp_manifest = self.client.get("/selfplay/arsp/manifest.json").get_json()
-            self.assertEqual(arsp_manifest["format"], "arsp")
-            self.assertEqual(arsp_manifest["version"], 2)
-            self.assertEqual(arsp_manifest["positions"], 3)
-            self.assertNotIn("shards", arsp_manifest)
-            self.assertEqual(len(arsp_manifest["shard_pages"]), 1)
-            arsp_page = self.client.get(
-                "/selfplay/arsp/index/shard-page-000001.json"
-            ).get_json()
-            arsp_shards = arsp_page["shards"]
-            self.assertEqual(len(arsp_shards), 2)
-            self.assertEqual(arsp_shards[0]["file"], "shards/shard-000001.arsp")
-            self.assertEqual(
-                self.client.get("/selfplay/arsp/shards/shard-000001.arsp").status_code,
-                200,
-            )
-            arsp_model = arsp_manifest["models"][0]
-            self.assertEqual(
-                self.client.get(
-                    f"/selfplay/arsp/models/{arsp_model['file'].split('/')[-1]}"
-                ).status_code,
-                200,
-            )
-            self.assertTrue(
-                (self.config.selfplay_publish_dir / "arsp" / "manifest.json").is_file()
-            )
-            self.assertTrue(
-                (self.config.selfplay_publish_dir / "arsp" / arsp_shards[1]["file"]).is_file()
-            )
-            arsp_root = self.config.selfplay_publish_dir / "arsp"
-            existing_shard = arsp_root / arsp_shards[0]["file"]
-            before_mtime = existing_shard.stat().st_mtime_ns
-            broken_manifest = dict(arsp_manifest)
-            broken_manifest["positions"] = 0
-            (arsp_root / "manifest.json").write_text(
-                json.dumps(broken_manifest), encoding="utf-8"
-            )
-            self.service._backfill_selfplay_arsp()
-            self.assertEqual(existing_shard.stat().st_mtime_ns, before_mtime)
-            (arsp_root / "manifest.json").write_text(
-                json.dumps(arsp_manifest), encoding="utf-8"
-            )
-            import subprocess as _sp
-            verify = _sp.run(
-                [
-                    str(self.service._selfplay_arsp_binary()),
-                    "verify",
-                    "--dataset",
-                    str(self.config.selfplay_publish_dir / "arsp"),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
-            self.assertIn("verified", verify.stdout)
+        self.assertTrue(
+            (self.config.selfplay_publish_dir / "arsp" / arsp_shards[1]["file"]).is_file()
+        )
+        arsp_root = self.config.selfplay_publish_dir / "arsp"
+        existing_shard = arsp_root / arsp_shards[0]["file"]
+        before_mtime = existing_shard.stat().st_mtime_ns
+        broken_manifest = dict(arsp_manifest)
+        broken_manifest["positions"] = 0
+        (arsp_root / "manifest.json").write_text(
+            json.dumps(broken_manifest), encoding="utf-8"
+        )
+        self.service._backfill_selfplay_arsp()
+        self.assertEqual(existing_shard.stat().st_mtime_ns, before_mtime)
+        (arsp_root / "manifest.json").write_text(
+            json.dumps(arsp_manifest), encoding="utf-8"
+        )
+        import subprocess as _sp
+        verify = _sp.run(
+            [
+                str(self.service._selfplay_arsp_binary()),
+                "verify",
+                "--dataset",
+                str(self.config.selfplay_publish_dir / "arsp"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+        self.assertIn("verified", verify.stdout)
         published = self.config.selfplay_publish_dir
         saved_manifest = json.loads((published / "manifest.json").read_text())
         self.assertEqual(saved_manifest["positions"], 3)
         self.assertEqual(saved_manifest["version"], 2)
         self.assertFalse((published / "arsenic-selfplay.txt.gz").exists())
         self.assertFalse((published / "arsenic-selfplay.data.gz").exists())
-        self.assertTrue((published / "shards" / "shard-000001.txt.gz").is_file())
-        self.assertTrue((published / "shards" / "shard-000001.data.gz").is_file())
-        combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
-        self.assertEqual(combined.status_code, 200)
-        self.assertEqual(combined.headers["X-Dataset-Version"], "2")
-        downloaded = gzip.decompress(combined.data).decode().splitlines()
-        self.assertEqual(len(downloaded), 3)
-        self.assertEqual(downloaded[0], lines[0])
-        self.assertEqual(downloaded[1], lines[1])
-        self.assertEqual(downloaded[2], third_line)
-        shard = self.client.get(f"/selfplay/shards/{batch_id}.txt.gz")
-        self.assertEqual(shard.status_code, 200)
-        self.assertEqual(
-            gzip.decompress(shard.data).decode().splitlines(), lines
-        )
-        self.assertEqual(self.client.get("/selfplay/shards/9999.txt.gz").status_code, 404)
-        from ttest import selfplay as selfplay_module
-        expected_binary = b"".join(
-            selfplay_module.encode_bullet_record(line)
-            for line in [lines[0], lines[1], third_line]
-        )
-        combined_binary = self.client.get("/selfplay/arsenic-selfplay.data.gz")
-        self.assertEqual(combined_binary.status_code, 200)
-        self.assertEqual(combined_binary.headers["X-Dataset-Version"], "2")
-        self.assertEqual(gzip.decompress(combined_binary.data), expected_binary)
-        binary_shard = self.client.get(f"/selfplay/shards/{batch_id}.data.gz")
-        self.assertEqual(binary_shard.status_code, 200)
-        self.assertEqual(
-            gzip.decompress(binary_shard.data),
-            b"".join(selfplay_module.encode_bullet_record(line) for line in lines),
-        )
-        self.assertEqual(self.client.get("/selfplay/shards/9999.data.gz").status_code, 404)
+        self.assertFalse((published / "shards").exists())
+        self.assertFalse((published / "index" / "legacy").exists())
+        self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.txt.gz").status_code, 404)
+        self.assertEqual(self.client.get(f"/selfplay/shards/{batch_id}.txt.gz").status_code, 404)
+        self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.data.gz").status_code, 404)
+        self.assertEqual(self.client.get(f"/selfplay/shards/{batch_id}.data.gz").status_code, 404)
 
         admin_page = admin.get("/admin/selfplay")
         self.assertEqual(admin_page.status_code, 200)
         self.assertIn(b"Self-play dataset", admin_page.data)
         self.assertIn(b"contributor", admin_page.data)
+        public_page = self.client.get("/selfplay")
+        self.assertEqual(public_page.status_code, 200)
+        self.assertIn(b"/selfplay/arsp/shards/shard-000001.arsp", public_page.data)
 
         account_client = self.app.test_client()
         self.login(account_client, "contributor")
@@ -2219,27 +2164,6 @@ class TTestCase(unittest.TestCase):
             page = json.loads(first_page.read_text(encoding="utf-8"))
             self.assertEqual(page["format"], "arsp-shard-page")
             self.assertEqual(page["positions"], 3)
-
-        legacy_entries = [
-            {
-                "id": index,
-                "positions": index,
-                "bytes": 10 * index,
-                "sha256": f"{index:064x}",
-                "binary_sha256": "",
-                "binary_bytes": 0,
-            }
-            for index in range(1, 4)
-        ]
-        with mock.patch.object(service_module, "SELFPLAY_INDEX_PAGE_SIZE", 2):
-            descriptors = self.service._write_legacy_shard_pages(legacy_entries)
-            self.assertEqual(len(descriptors), 2)
-            self.assertEqual(
-                [descriptor["shards"] for descriptor in descriptors], [2, 1]
-            )
-            self.assertEqual(
-                [descriptor["positions"] for descriptor in descriptors], [3, 3]
-            )
 
     def test_selfplay_validation_claims_and_retry_semantics(self) -> None:
         import base64
@@ -2337,7 +2261,9 @@ class TTestCase(unittest.TestCase):
         claim = self.client.post(
             "/api/selfplay/claim", json={"games": 1}, headers=headers
         ).get_json()
-        with mock.patch.object(sp, "write_shard_gzip", side_effect=OSError("disk full")):
+        with mock.patch.object(
+            self.service, "_write_selfplay_arsp_batch", side_effect=OSError("disk full")
+        ):
             with self.assertRaises(OSError):
                 self.service.submit_selfplay_batch(
                     {
@@ -2358,8 +2284,14 @@ class TTestCase(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(submitted.status_code, 201, submitted.get_data(as_text=True))
-        shard = self.config.selfplay_publish_dir / "shards" / f"shard-{claim['batch_id']:06d}.txt.gz"
+        shard = (
+            self.config.selfplay_publish_dir
+            / "arsp"
+            / "shards"
+            / f"shard-{claim['batch_id']:06d}.arsp"
+        )
         self.assertTrue(shard.is_file())
+        self.assertFalse((self.config.selfplay_publish_dir / "shards").exists())
 
         self.config.selfplay_claim_ttl = 60
         claimed_ids = []
@@ -2386,17 +2318,11 @@ class TTestCase(unittest.TestCase):
         assert expired is not None
         self.assertEqual(expired["status"], "expired")
 
-        shard.unlink()
-        with self.assertRaises(OSError):
-            self.service._write_selfplay_publish()
-
     def test_selfplay_incremental_shards_and_binary_download_helper(self) -> None:
         import gzip
         import http.server
         import subprocess
         import threading
-
-        from ttest import selfplay as sp
 
         all_lines = [
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0",
@@ -2408,33 +2334,6 @@ class TTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             work = Path(tmpdir)
             files: dict[str, bytes] = {}
-            entries: list[dict[str, Any]] = []
-            for batch_id, lines in enumerate(shard_lines, 1):
-                text_rel = f"shards/shard-{batch_id:06d}.txt.gz"
-                binary_rel = f"shards/shard-{batch_id:06d}.data.gz"
-                text_path = work / text_rel
-                binary_path = work / binary_rel
-                sp.write_shard_gzip(text_path, lines)
-                sp.write_bullet_shard_gzip(binary_path, lines)
-                text_blob = text_path.read_bytes()
-                binary_blob = binary_path.read_bytes()
-                files["/" + text_rel] = text_blob
-                files["/" + binary_rel] = binary_blob
-                entries.append({
-                    "id": batch_id,
-                    "positions": len(lines),
-                    "bytes": sum(len((line + "\n").encode()) for line in lines),
-                    "sha256": hashlib.sha256(text_blob).hexdigest(),
-                    "binary_sha256": hashlib.sha256(binary_blob).hexdigest(),
-                    "binary_bytes": len(lines) * 32,
-                    "text_path": "/" + text_rel,
-                    "binary_path": "/" + binary_rel,
-                })
-            all_binary = b"".join(sp.encode_bullet_record(line) for line in all_lines)
-            files["/arsenic-selfplay.data.gz"] = gzip.compress(all_binary, mtime=0)
-            files["/arsenic-selfplay.txt.gz"] = gzip.compress(
-                "".join(line + "\n" for line in all_lines).encode(), mtime=0
-            )
             arsp_model = b"ARSPMODEL-TEST"
             arsp_model_sha = hashlib.sha256(arsp_model).hexdigest()
             arsp_model_rel = f"models/{arsp_model_sha}.arspm"
@@ -2497,76 +2396,27 @@ class TTestCase(unittest.TestCase):
 
             base_url = ""
 
-            def make_legacy_page(count: int) -> bytes:
-                selected = entries[:count]
-                payload = {
-                    "format": "ars-selfplay-shard-page",
-                    "version": 1,
-                    "page": 1,
-                    "shards": [
-                        {
-                            "id": item["id"],
-                            "positions": item["positions"],
-                            "bytes": item["bytes"],
-                            "sha256": item["sha256"],
-                            "binary_sha256": item["binary_sha256"],
-                            "binary_bytes": item["binary_bytes"],
-                        }
-                        for item in selected
-                    ],
-                    "positions": sum(item["positions"] for item in selected),
-                }
-                return (
-                    json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
-                ).encode()
-
             def make_manifest(count: int) -> dict[str, Any]:
-                selected = entries[:count]
-                text_bytes = sum(item["bytes"] for item in selected)
-                binary_bytes = sum(item["binary_bytes"] for item in selected)
+                selected = arsp_entries[:count]
                 positions = sum(item["positions"] for item in selected)
-                pages: list[dict[str, Any]] = []
-                if count:
-                    blob = make_legacy_page(count)
-                    pages.append({
-                        "file": "index/legacy/shard-page-000001.json",
-                        "url": base_url + "/index/legacy/shard-page-000001.json",
-                        "sha256": hashlib.sha256(blob).hexdigest(),
-                        "bytes": len(blob),
-                        "shards": count,
-                        "positions": positions,
-                    })
+                arsp_bytes = sum(item["bytes"] for item in selected)
                 return {
                     "format": "ARSELFPLAY",
-                    "format_version": 2,
+                    "format_version": 3,
                     "version": count,
                     "positions": positions,
-                    "bytes": text_bytes,
+                    "bytes": arsp_bytes,
                     "shards_count": count,
                     "batches": count,
                     "games": count,
                     "duplicates": 0,
                     "created_at": 1.0,
                     "updated_at": 2.0,
-                    "binary_format": "bullet-chessboard-v1",
-                    "binary_record_bytes": 32,
-                    "binary_bytes": binary_bytes,
-                    "binary_shards_count": count,
-                    "binary_dataset_sha256": hashlib.sha256(
-                        "\n".join(item["binary_sha256"] for item in selected).encode()
-                    ).hexdigest(),
-                    "dataset_sha256": hashlib.sha256(
-                        "\n".join(item["sha256"] for item in selected).encode()
-                    ).hexdigest(),
                     "arsp_format": "arsp",
                     "arsp_format_version": 2,
                     "arsp_schema_id": 2,
-                    "arsp_positions": sum(
-                        item["positions"] for item in arsp_entries[:count]
-                    ),
-                    "arsp_bytes": sum(
-                        item["bytes"] for item in arsp_entries[:count]
-                    ),
+                    "arsp_positions": positions,
+                    "arsp_bytes": arsp_bytes,
                     "arsp_shards_count": count,
                     "arsp_manifest_url": base_url + "/arsp/manifest.json",
                     "arsp_models": [
@@ -2577,8 +2427,6 @@ class TTestCase(unittest.TestCase):
                             "url": base_url + "/arsp/" + arsp_model_rel,
                         }
                     ],
-                    "shards_base_url": base_url,
-                    "legacy_shard_pages": pages,
                 }
 
             current_manifest: dict[str, Any] = {}
@@ -2592,8 +2440,6 @@ class TTestCase(unittest.TestCase):
                         blob = json.dumps(current_manifest).encode()
                     elif self.path == "/arsp/manifest.json":
                         blob = json.dumps(make_arsp_manifest(count)).encode()
-                    elif self.path == "/index/legacy/shard-page-000001.json":
-                        blob = make_legacy_page(count)
                     elif self.path == "/arsp/index/shard-page-000001.json":
                         blob = make_arsp_page(count)
                     else:
@@ -2625,90 +2471,6 @@ class TTestCase(unittest.TestCase):
                 return result
 
             try:
-                out_text = work / "public.txt"
-                state_text = work / "public.state.json"
-                saved_manifest = work / "manifest.json"
-                current_manifest = make_manifest(1)
-                result = run_helper(
-                    "--format", "text", "--incremental", "--out", str(out_text),
-                    "--state", str(state_text), "--manifest", str(saved_manifest),
-                )
-                self.assertEqual(out_text.read_text().splitlines(), all_lines[:2])
-                state = json.loads(state_text.read_text())
-                self.assertEqual(len(state["shards"]), 1)
-                self.assertEqual(state["version"], 1)
-                self.assertEqual(json.loads(saved_manifest.read_text())["version"], 1)
-                self.assertIn("/shards/shard-000001.txt.gz", requests)
-                self.assertNotIn("/shards/shard-000002.txt.gz", requests)
-
-                current_manifest = make_manifest(2)
-                requests.clear()
-                result = run_helper(
-                    "--format", "text", "--incremental", "--out", str(out_text),
-                    "--state", str(state_text)
-                )
-                self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
-                self.assertIn("appended 1 new shards", result.stdout)
-                self.assertIn("/shards/shard-000002.txt.gz", requests)
-                self.assertNotIn("/shards/shard-000001.txt.gz", requests)
-                self.assertEqual(len(json.loads(state_text.read_text())["shards"]), 2)
-
-                requests.clear()
-                result = run_helper(
-                    "--format", "text", "--incremental", "--out", str(out_text),
-                    "--state", str(state_text)
-                )
-                self.assertIn("already up to date", result.stdout)
-                self.assertFalse(any(path.startswith("/shards/") for path in requests))
-
-                with out_text.open("ab") as handle:
-                    handle.write(b"partial leftover")
-                run_helper(
-                    "--format", "text", "--incremental", "--out", str(out_text),
-                    "--state", str(state_text)
-                )
-                self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
-
-                out_binary = work / "public.data"
-                state_binary = work / "public-binary.state.json"
-                current_manifest = make_manifest(2)
-                requests.clear()
-                run_helper(
-                    "--format", "bullet", "--incremental",
-                    "--out", str(out_binary), "--state", str(state_binary),
-                )
-                expected_two = b"".join(
-                    sp.encode_bullet_record(line) for line in all_lines[:3]
-                )
-                self.assertEqual(out_binary.read_bytes(), expected_two)
-                self.assertIn("/shards/shard-000001.data.gz", requests)
-                self.assertIn("/shards/shard-000002.data.gz", requests)
-                self.assertNotIn("/shards/shard-000001.txt.gz", requests)
-                binary_state = json.loads(state_binary.read_text())
-                self.assertEqual(binary_state["format"], "bullet")
-                self.assertEqual(len(binary_state["shards"]), 2)
-
-                current_manifest = make_manifest(3)
-                requests.clear()
-                result = run_helper(
-                    "--format", "bullet", "--incremental",
-                    "--out", str(out_binary), "--state", str(state_binary),
-                )
-                expected_three = b"".join(
-                    sp.encode_bullet_record(line) for line in all_lines
-                )
-                self.assertEqual(out_binary.read_bytes(), expected_three)
-                self.assertIn("appended 1 new shards", result.stdout)
-                self.assertIn("/shards/shard-000003.data.gz", requests)
-                self.assertNotIn("/shards/shard-000001.data.gz", requests)
-
-                full_binary = work / "full.data"
-                requests.clear()
-                run_helper("--format", "bullet", "--out", str(full_binary))
-                self.assertEqual(full_binary.read_bytes(), expected_three)
-                self.assertIn("/shards/shard-000001.data.gz", requests)
-                self.assertNotIn("/arsenic-selfplay.data.gz", requests)
-
                 out_arsp = work / "public.arsp"
                 state_arsp = work / "public-arsp.state.json"
                 saved_arsp_manifest = work / "arsp-top-manifest.json"
@@ -2783,6 +2545,85 @@ class TTestCase(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_selfplay_arsp_only_migration_removes_legacy_files(self) -> None:
+        import time
+
+        from ttest.auth import token_hash
+
+        user = self.make_user("legacy_migrate")
+        self.db.create_worker_token(user["id"], "legacy", token_hash("legacy-key"), 1.0)
+        now = time.time()
+        batch = self.db.claim_selfplay_batch(int(user["id"]), "legacy_migrate", 1, now)
+        batch_id = int(batch["id"])
+        self.db.accept_selfplay_batch(
+            batch_id=batch_id,
+            keys=["legacy-key-1"],
+            positions=1,
+            added=1,
+            duplicates=0,
+            raw_bytes=10,
+            shard_path="shards/shard-000001.txt.gz",
+            shard_sha256="legacy-sha",
+            games=1,
+            duration_ms=0,
+            worker_name="w",
+            worker_threads=1,
+            cpu_model="",
+            now=now,
+        )
+        root = self.config.selfplay_publish_dir
+        legacy_shard = root / "shards" / "shard-000001.txt.gz"
+        legacy_shard.parent.mkdir(parents=True, exist_ok=True)
+        legacy_shard.write_bytes(b"legacy")
+        combined = root / "arsenic-selfplay.txt.gz"
+        combined.write_bytes(b"combined")
+        legacy_index = root / "index" / "legacy"
+        legacy_index.mkdir(parents=True, exist_ok=True)
+        (legacy_index / "shard-page-000001.json").write_text("{}", encoding="utf-8")
+
+        # Without an ARSP manifest the migration keeps the legacy files.
+        self.service._migrate_selfplay_to_arsp_only()
+        self.assertTrue(legacy_shard.is_file())
+
+        model_sha = "a" * 64
+        arsp_root = root / "arsp"
+        arsp_shard = arsp_root / "shards" / f"shard-{batch_id:06d}.arsp"
+        arsp_shard.parent.mkdir(parents=True, exist_ok=True)
+        arsp_shard.write_bytes(b"arsp")
+        entry = {
+            "file": f"shards/shard-{batch_id:06d}.arsp",
+            "sha256": "b" * 64,
+            "bytes": 4,
+            "positions": 1,
+            "frames": 1,
+            "shard_id": f"{batch_id:016x}",
+            "model": model_sha,
+        }
+        pages = self.service._write_arsp_shard_pages([entry], 2)
+        (arsp_root / "manifest.json").write_text(
+            json.dumps({
+                "format": "arsp",
+                "version": 2,
+                "schema_id": 2,
+                "models": [],
+                "shard_pages": pages,
+                "positions": 1,
+                "shard_bytes": 4,
+            }),
+            encoding="utf-8",
+        )
+        self.service._migrate_selfplay_to_arsp_only()
+        self.assertFalse(legacy_shard.exists())
+        self.assertFalse(combined.exists())
+        self.assertFalse(legacy_index.exists())
+        row = self.db.selfplay_batch_by_id(batch_id)
+        assert row is not None
+        self.assertEqual(row["shard_path"], f"arsp/shards/shard-{batch_id:06d}.arsp")
+        self.assertEqual(row["shard_sha256"], "b" * 64)
+        self.assertEqual(row["binary_path"], "")
+        self.assertEqual(int(row["binary_bytes"]), 0)
+        self.assertTrue(arsp_shard.is_file())
 
     def test_selfplay_worker_opening_book_detection(self) -> None:
         from ttest import selfplay_worker

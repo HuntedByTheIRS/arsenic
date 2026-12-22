@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import gzip
+import hashlib
 import json
 from typing import Any
 
 from flask import (
     Blueprint, Response, abort, current_app, jsonify, render_template, request,
-    send_file, stream_with_context,
+    send_file,
 )
 
 from ..service import ServiceError
@@ -47,34 +47,6 @@ def download_manifest():
     return _manifest_response(service().selfplay_manifest())
 
 
-@bp.get("/selfplay/arsenic-selfplay.txt.gz")
-def download_dataset():
-    svc = service()
-    state = svc.db.get_selfplay_state()
-    version = int(state["version"])
-    paths = svc.selfplay_shard_paths()
-    if len(paths) != int(state["shards"]):
-        abort(503, description="dataset shards are temporarily unavailable")
-    def generate():
-        if not paths:
-            yield gzip.compress(b"", mtime=0)
-            return
-        for path in paths:
-            with path.open("rb") as handle:
-                while True:
-                    block = handle.read(1024 * 1024)
-                    if not block:
-                        break
-                    yield block
-    response = Response(stream_with_context(generate()), mimetype="application/gzip")
-    response.headers["Content-Disposition"] = (
-        'attachment; filename="arsenic-selfplay.txt.gz"'
-    )
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Dataset-Version"] = str(version)
-    return response
-
-
 @bp.get("/selfplay/arsp/manifest.json")
 def download_arsp_manifest():
     path = service().selfplay_arsp_path("manifest.json")
@@ -93,19 +65,6 @@ def download_arsp_index(name: str):
     if "/" in name or "\\" in name:
         abort(404)
     path = service().selfplay_arsp_path(f"index/{name}")
-    if path is None:
-        abort(404)
-    return send_file(
-        path,
-        mimetype="application/json",
-        as_attachment=False,
-        max_age=0,
-    )
-
-
-@bp.get("/selfplay/legacy/index/<name>")
-def download_legacy_index(name: str):
-    path = service().selfplay_legacy_index_path(name)
     if path is None:
         abort(404)
     return send_file(
@@ -161,62 +120,6 @@ def download_arsp_model(name: str):
     )
 
 
-@bp.get("/selfplay/shards/<int:batch_id>.txt.gz")
-def download_shard(batch_id: int):
-    path = service().selfplay_shard_path(batch_id)
-    if path is None:
-        abort(404)
-    return send_file(
-        path,
-        mimetype="application/gzip",
-        as_attachment=True,
-        download_name=f"selfplay-shard-{batch_id}.txt.gz",
-        max_age=0,
-    )
-
-
-@bp.get("/selfplay/arsenic-selfplay.data.gz")
-def download_binary_dataset():
-    svc = service()
-    state = svc.db.get_selfplay_state()
-    version = int(state["version"])
-    paths = svc.selfplay_binary_shard_paths()
-    if len(paths) != int(state["shards"]):
-        abort(503, description="dataset binary shards are temporarily unavailable")
-    def generate():
-        if not paths:
-            yield gzip.compress(b"", mtime=0)
-            return
-        for path in paths:
-            with path.open("rb") as handle:
-                while True:
-                    block = handle.read(1024 * 1024)
-                    if not block:
-                        break
-                    yield block
-    response = Response(stream_with_context(generate()), mimetype="application/gzip")
-    response.headers["Content-Disposition"] = (
-        'attachment; filename="arsenic-selfplay.data.gz"'
-    )
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Dataset-Version"] = str(version)
-    return response
-
-
-@bp.get("/selfplay/shards/<int:batch_id>.data.gz")
-def download_binary_shard(batch_id: int):
-    path = service().selfplay_binary_shard_path(batch_id)
-    if path is None:
-        abort(404)
-    return send_file(
-        path,
-        mimetype="application/gzip",
-        as_attachment=True,
-        download_name=f"selfplay-shard-{batch_id}.data.gz",
-        max_age=0,
-    )
-
-
 @bp.get("/worker/selfplay_worker.py")
 def download_worker_script():
     source = service().config.selfplay_worker_script
@@ -261,8 +164,8 @@ def api_status() -> Any:
                 "duplicates": manifest["duplicates"],
                 "updated_at": manifest["updated_at"],
             },
-            "download_url": manifest["download_url"],
             "manifest_url": manifest["manifest_url"],
+            "arsp_manifest_url": manifest["arsp_manifest_url"],
             "openings_url": manifest["openings_url"],
             "recipe": manifest["recipe"],
         }
