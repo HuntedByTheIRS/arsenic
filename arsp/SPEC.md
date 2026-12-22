@@ -28,16 +28,18 @@ All multi-byte integers are little-endian unless stated otherwise.
 
 ## Canonical record
 
-A record contains a position key and its labels. Input lines follow the
-existing datagen text form:
+A record contains a position key, an optional score label, and a result label.
+Input lines are either:
 
 ```
 FEN | score | result
+FEN | result
 ```
 
-The FEN must have at least four fields. The score is a signed 32-bit integer
-in white-relative centipawns. The result is white-relative: `1-0`, `0-1`,
-`1/2-1/2`, `draw`, or a decimal in `[0, 1]`.
+The FEN must have at least four fields. When present, the score is a signed
+32-bit integer in white-relative centipawns. Two-column input has no score.
+The result is white-relative: `1-0`, `0-1`, `1/2-1/2`, `draw`, or a decimal in
+`[0, 1]`.
 
 ### Normalization
 
@@ -45,10 +47,10 @@ in white-relative centipawns. The result is white-relative: `1-0`, `0-1`,
    square. Halfmove and fullmove fields are ignored.
 2. If the side to move is black, transform the board by swapping piece colors
    and flipping ranks (`square(file, rank)` moves to `square(file, 7 - rank)`).
-   Negate the score. Reflect the result value (`1 - value`). Castling rights
-   swap sides: white kingside becomes black kingside, white queenside becomes
-   black queenside, and the reverse. The en passant file is unchanged. After
-   this step the canonical side to move is white.
+   Negate the score when present. Reflect the result value (`1 - value`).
+   Castling rights swap sides: white kingside becomes black kingside, white
+   queenside becomes black queenside, and the reverse. The en passant file is
+   unchanged. After this step the canonical side to move is white.
 3. Compute the feasible castling mask from the canonical board:
    - bit 0 (`K`, value 1): white king on e1 and white rook on h1;
    - bit 1 (`Q`, value 2): white king on e1 and white rook on a1;
@@ -68,8 +70,9 @@ in white-relative centipawns. The result is white-relative: `1-0`, `0-1`,
    `7`. It never carries a rank.
 
 The canonical record is not a reversible FEN. Decoding produces a position
-with white to move, canonical score, canonical result, feasible castling
-rights, a candidate en passant file if present, and `0 1` counters.
+with white to move, the canonical score when it was present, canonical result,
+feasible castling rights, a candidate en passant file if present, and `0 1`
+counters. Two-column input decodes as two-column text without a score.
 
 ### Board codes
 
@@ -114,7 +117,7 @@ the file.
 | 0 | 4 | magic `ARSP` |
 | 4 | 2 | format version, `1` |
 | 6 | 2 | header bytes, `64` |
-| 8 | 2 | schema id, `1` |
+| 8 | 2 | schema id, `1` or `2` |
 | 10 | 2 | flags, `0` |
 | 12 | 4 | nominal frame record count |
 | 16 | 8 | shard id (opaque, nonzero) |
@@ -122,7 +125,8 @@ the file.
 | 56 | 8 | reserved, `0` |
 
 The nominal frame record count is informational. A reader must use the record
-count stored in each frame directory entry and frame header.
+count stored in each frame directory entry and frame header. The shard schema
+id must equal the schema id of the referenced model file.
 
 ### Frame
 
@@ -146,7 +150,8 @@ Each column descriptor is:
 | 2 | 2 | reserved, `0` |
 | 4 | 4 | stored payload bytes |
 
-Schema 1 has exactly five columns, written and stored in this order:
+Schemas 1 and 2 both have exactly five columns, written and stored in this
+order:
 
 | Column id | Name | Codec id |
 |---:|---|---:|
@@ -211,12 +216,12 @@ of its complete bytes.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | magic `ARSM` |
-| 4 | 2 | model version, `1` |
-| 6 | 2 | schema id, `1` |
+| 4 | 2 | model version, `1` for schema 1, `2` for schema 2 |
+| 6 | 2 | schema id, `1` or `2` |
 | 8 | 2 | normalization total, `32768` |
 | 10 | 2 | flags, `0` |
 | 12 | 12 | six `uint16` material values for pawn, knight, bishop, rook, queen, king |
-| 24 | 4 | table entry count, `97667` |
+| 24 | 4 | table entry count, `97667` for schema 1, `97800` for schema 2 |
 | 28 | 4 | reserved, `0` |
 | 32 | 32 | reserved, all zero |
 
@@ -226,7 +231,8 @@ within 33 zigzag bits.
 
 ### Frequency tables
 
-After the header come `97667` `uint16` frequencies in this fixed order:
+Schema 1 uses model version 1 and `97667` `uint16` frequencies in this fixed
+order:
 
 | Table | Rows | Symbols per row | Entry count |
 |---|---:|---:|---:|
@@ -238,8 +244,22 @@ After the header come `97667` `uint16` frequencies in this fixed order:
 | score | 1 | 34 | 34 |
 | result | `33 * 16 = 528` | 4 | 2112 |
 
+Schema 2 uses model version 2 and `97800` `uint16` frequencies in this fixed
+order:
+
+| Table | Rows | Symbols per row | Entry count |
+|---|---:|---:|---:|
+| N | 1 | 33 | 33 |
+| occupancy | `8 * 33 = 264` | 256 | 67584 |
+| pieces | `64 * 33 = 2112` | 12 | 25344 |
+| castling | 16 | 16 | 256 |
+| en passant | 256 | 9 | 2304 |
+| score | 1 | 35 | 35 |
+| result | `33 * 17 = 561` | 4 | 2244 |
+
 Every row must sum exactly to `32768`, and every frequency must be at least
-`1`. The model file size is exactly `64 + 97667 * 2 = 195398` bytes.
+`1`. A schema 1 model file is exactly `64 + 97667 * 2 = 195398` bytes. A
+schema 2 model file is exactly `64 + 97800 * 2 = 195664` bytes.
 
 ## Static arithmetic codec
 
@@ -357,25 +377,33 @@ For each record, after the board is known:
 1. Compute `material`, the sum over occupied squares of white piece values
    minus black piece values from the model's material table. The king value
    is included in the table and is normally zero.
-2. Let `residual = score - material` in 64-bit signed arithmetic. Map it to an
-   unsigned zigzag value `z`: `2 * residual` when nonnegative, otherwise
-   `-2 * residual - 1`.
-3. Let `k` be the bit length of `z` (`0` when `z == 0`), in `0..33`. Encode `k`
+2. In schema 1 a score is always present. In schema 2 the score may be absent:
+   encode symbol `34` with the score row and emit no further score symbols.
+3. For a present score, let `residual = score - material` in 64-bit signed
+   arithmetic. Map it to an unsigned zigzag value `z`: `2 * residual` when
+   nonnegative, otherwise `-2 * residual - 1`.
+4. Let `k` be the bit length of `z` (`0` when `z == 0`), in `0..33`. Encode `k`
    with the score row, symbol `0..33`.
-4. When `k > 0`, encode the low `k - 1` bits of `z`, most significant bit
+5. When `k > 0`, encode the low `k - 1` bits of `z`, most significant bit
    first, using uniform raw bits. The leading one bit is implicit.
 
 The decoder reconstructs `z`, unzigzags it, adds `material`, and rejects a
-score outside the signed 32-bit range or a `k` outside `0..33`.
+score outside the signed 32-bit range or a `k` outside `0..33`. Schema 1
+always has a score, while schema 2 decodes symbol `34` as an absent score and
+leaves no score on the record.
 
 #### Column 5, result
 
-For each record, after the score is known, compute the score bucket as
-`clamp(floor(score / 128), -8, 7) + 8`, in `0..15`, using floor division for
-negative scores. Context row is `N * 16 + score_bucket`. Encode the result
-symbol: `0` loss, `1` draw, `2` win, `3` probability, using the result table.
-When the symbol is `3`, encode the basis point value `1..9999` as a 16-bit
-uniform raw value. The decoder rejects an escape value outside `1..9999`.
+For each record, after the score is known, compute the result context. For
+schema 1 the score is always present: let `bucket` be
+`clamp(floor(score / 128), -8, 7) + 8` in `0..15`, and use context row
+`N * 16 + bucket`. For schema 2 the bucket is computed the same way when a
+score is present, or is `16` when the score is absent; the context row is
+`N * 17 + bucket` in `0..560`. Use floor division for negative scores. Encode
+the result symbol: `0` loss, `1` draw, `2` win, `3` probability, using the
+result table. When the symbol is `3`, encode the basis point value `1..9999`
+as a 16-bit uniform raw value. The decoder rejects an escape value outside
+`1..9999`.
 
 ## Dataset manifest
 
@@ -386,12 +414,12 @@ Paths are relative to the dataset directory and use `/` separators.
 {
   "format": "arsp",
   "version": 1,
-  "schema_id": 1,
+  "schema_id": 2,
   "models": [
     {
       "file": "models/<sha256>.arspm",
       "sha256": "<64 lowercase hex>",
-      "bytes": 195398
+      "bytes": 195664
     }
   ],
   "shards": [
@@ -411,10 +439,13 @@ Paths are relative to the dataset directory and use `/` separators.
 
 Rules:
 
-- `format` is `arsp`, `version` is `1`, and `schema_id` is `1`.
+- `format` is `arsp`, `version` is `1`, and `schema_id` is `1` or `2`.
+- A manifest has one schema id, and every model and shard it names uses that
+  schema. Model `bytes` is `195398` for schema 1 and `195664` for schema 2.
+  Appending shards with a different schema requires a new dataset.
 - Every shard names a model sha256 present in `models`. A dataset may hold
-  shards produced with more than one model; appending with a new model adds a
-  model entry and leaves old shards untouched.
+  shards produced with more than one model of the same schema; appending with a
+  new model adds a model entry and leaves old shards untouched.
 - Shard files are content-addressed by sha256 in the manifest. When merging
   two manifests, shard entries with the same sha256 refer to the same sealed
   file and are included once.
@@ -451,8 +482,10 @@ decompressed copy of the dataset.
 
 ## Versioning
 
-Version 1 defines format version 1, schema 1, model version 1, and codec 1.
-Readers reject any unknown version, schema, codec id, or nonzero reserved
+Format version 1 defines schema 1 (model version 1), schema 2 (model version
+2), and codec 1. Schema 2 adds optional missing scores for two-column input.
+New writers use schema 2; readers support both schemas. Readers reject any
+unknown format version, schema, model version, codec id, or nonzero reserved
 field. Adding a codec, column, schema field, or container field requires a
 specification change and a version or schema bump. The frame descriptor's
 reserved fields exist so that a future codec can piggyback on the same frame
