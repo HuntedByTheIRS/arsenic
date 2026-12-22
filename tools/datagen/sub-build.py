@@ -75,7 +75,7 @@ def main() -> int:
                 f"{arsp_lib} {lib}"
             )
             print("  extraflags =")
-            print(f"build run-datagen-{name}: run {tbin}")
+            print(f"build run-datagen-{name}: run {tbin} | {binary}")
             datagen_test_deps.append(f"run-datagen-{name}")
 
     if not datagen_test_deps:
