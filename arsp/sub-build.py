@@ -64,7 +64,7 @@ def main() -> int:
             print(f"  extraflags = {extraflags}")
             print(f"build {test_binary}: link {obj} {library} {libtrioxide}")
             print("  extraflags =")
-            print(f"build run-arsp-{name}: run {test_binary}")
+            print(f"build run-arsp-{name}: run {test_binary} | {binary}")
             check_objs.append(chk)
             test_deps.append(f"run-arsp-{name}")
 
