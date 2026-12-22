@@ -335,9 +335,10 @@ For each record, after the board is known:
 
 1. Compute the feasible castling mask `feasible` from the board. If
    `feasible` is zero, encode nothing and set castling to zero. Otherwise let
-   `k = popcount(feasible)` and build the symbol by walking bits `0..3`: for
-   each feasible bit, append the corresponding bit of the record's castling
-   field as the next bit of the symbol. Allowed symbols are
+   `k = popcount(feasible)` and build the symbol by walking bits `0..3` in
+   increasing order and keeping only feasible bits. The first kept bit is
+   symbol bit 0, the next is symbol bit 1, and so on; a kept bit contributes
+   the matching bit of the record's castling field. Allowed symbols are
    `0 .. (1 << k) - 1`. Encode with context row `feasible` in the castling
    table.
 2. Compute the en passant candidate mask `mask`. If `mask` is zero, encode
