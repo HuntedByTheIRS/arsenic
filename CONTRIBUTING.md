@@ -65,7 +65,7 @@ AGENTS.md                notes for automated agents
 
 ## NNUE training and Trioxide Test
 
-`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, `tools/nnue/validate.py` checks a network on held-out text data, and `tools/nnue/arsenic_nnue.py` downloads the public dataset, inspects networks, and submits them to Trioxide Test. A contribution path from a fresh checkout using the monolithic public dataset:
+`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, `tools/nnue/validate.py` checks a network on held-out text data, and `tools/nnue/arsenic_nnue.py` downloads the public dataset, inspects networks, and submits them to Trioxide Test. A contribution path from a fresh checkout using the ARSP public dataset:
 
 ```bash
 python3 build.py --release --native arsenic
@@ -73,13 +73,10 @@ python3 -m venv ~/.venvs/nnue
 ~/.venvs/nnue/bin/pip install -r tools/nnue/requirements.txt
 (cd tools/nnue/bullet && cargo build --release)
 python3 build.py net
-tools/nnue/bullet/target/release/arsenic-bullet shuffle \
-  --input build/nnue/public-selfplay.data \
-  --output build/nnue/public-selfplay.shuf.data --seed 1
-POSITIONS=$(( $(wc -c < build/nnue/public-selfplay.shuf.data) / 32 ))
+POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.arsp/manifest.json'))['positions'])")
 BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/public-selfplay.shuf.data --out-dir build/nnue/bullet \
+  --arsp build/nnue/public-selfplay.arsp --out-dir build/nnue/bullet \
   --net-id v4_512 --hidden 512 --superbatches 24 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 400
@@ -88,11 +85,11 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --hidden 512 --buckets 8 --eval-scale 400
 ```
 
-`python3 build.py net` downloads the public self-play dataset into one monolithic BulletFormat file at `build/nnue/public-selfplay.data` with `build/nnue/public-selfplay.manifest.json` and a state file, fetching only new shards on later runs with 32 parallel download threads; it needs only Python 3 with the standard library. Set `NET_JOBS` for a different thread count, `NET_FORMAT=text` for FEN text lines, or `NET_SERVER` and `NET_OUT` for another server or path.
+`python3 build.py net` downloads the public self-play dataset as compressed ARSP shards at `build/nnue/public-selfplay.arsp` with `build/nnue/public-selfplay.manifest.json` and a state file, fetching only new shards on later runs with 32 parallel download threads; it needs only Python 3 with the standard library. The trainer loader decodes frames asynchronously, prefetches them through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Set `NET_JOBS` for a different thread count, `NET_FORMAT=bullet` for one monolithic BulletFormat file, `NET_FORMAT=text` for FEN text lines, or `NET_SERVER` and `NET_OUT` for another server or path.
 
-The examples use the tuned recipe: keep `--wdl 0.0` with `--eval-scale 400`, shuffle the data, and use 24 superbatches on the current 13.9M-position public dataset. Validation on a disjoint 20,000-position set kept improving through 24 epochs, and the resulting 512-hidden network beat the embedded network by +68.6 Elo over 200 depth-6 games. Smaller pools peak around 10M to 20M training positions, so check held-out loss when the dataset changes. The public dataset uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening; local `datagen` remains available for extra positions. Check a candidate with `validate.py` on held-out deep labels, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and tuning tables, and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
+The examples use the tuned recipe: keep `--wdl 0.0` with `--eval-scale 400` and use 24 superbatches on the current public dataset. Validation on a disjoint 20,000-position set kept improving through 24 epochs on the 13.9M-position dataset, and the resulting 512-hidden network beat the embedded network by +68.6 Elo over 200 depth-6 games. Smaller pools peak around 10M to 20M training positions, so check held-out loss when the dataset changes. The public dataset uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening; local `datagen` remains available for extra positions. Check a candidate with `validate.py` on held-out deep labels, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and tuning tables, and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
 
-You can also contribute self-play positions from your own machine: create an account at [Trioxide Test](https://ttest.spectoria.dev), open the [self-play page](https://ttest.spectoria.dev/selfplay), and run `selfplay_worker.py` in the background with a worker key exported as `TTEST_WORKER_KEY`. The public dataset grows from those contributions and can be downloaded incrementally in text or compact BulletFormat binary form.
+You can also contribute self-play positions from your own machine: create an account at [Trioxide Test](https://ttest.spectoria.dev), open the [self-play page](https://ttest.spectoria.dev/selfplay), and run `selfplay_worker.py` in the background with a worker key exported as `TTEST_WORKER_KEY`. The public dataset grows from those contributions and can be downloaded incrementally as ARSP, text, or compact BulletFormat binary data.
 
 ## Build system rules
 

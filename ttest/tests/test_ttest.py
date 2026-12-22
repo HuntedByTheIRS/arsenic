@@ -1756,7 +1756,7 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Validation loss", page.data)
         self.assertIn(b"python3 build.py net", page.data)
-        self.assertIn(b"public-selfplay.data", page.data)
+        self.assertIn(b"public-selfplay.arsp", page.data)
         self.assertEqual(page.data.count(b"Train on the public dataset"), 1)
         self.assertIn(b"0.111000", page.data)
         manifest_response = self.client.get("/nnue/manifest.json")
@@ -2498,7 +2498,7 @@ class TTestCase(unittest.TestCase):
                 saved_manifest = work / "manifest.json"
                 current_manifest = make_manifest(1)
                 result = run_helper(
-                    "--incremental", "--out", str(out_text),
+                    "--format", "text", "--incremental", "--out", str(out_text),
                     "--state", str(state_text), "--manifest", str(saved_manifest),
                 )
                 self.assertEqual(out_text.read_text().splitlines(), all_lines[:2])
@@ -2512,7 +2512,8 @@ class TTestCase(unittest.TestCase):
                 current_manifest = make_manifest(2)
                 requests.clear()
                 result = run_helper(
-                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                    "--format", "text", "--incremental", "--out", str(out_text),
+                    "--state", str(state_text)
                 )
                 self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
                 self.assertIn("appended 1 new shards", result.stdout)
@@ -2522,7 +2523,8 @@ class TTestCase(unittest.TestCase):
 
                 requests.clear()
                 result = run_helper(
-                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                    "--format", "text", "--incremental", "--out", str(out_text),
+                    "--state", str(state_text)
                 )
                 self.assertIn("already up to date", result.stdout)
                 self.assertFalse(any(path.startswith("/shards/") for path in requests))
@@ -2530,7 +2532,8 @@ class TTestCase(unittest.TestCase):
                 with out_text.open("ab") as handle:
                     handle.write(b"partial leftover")
                 run_helper(
-                    "--incremental", "--out", str(out_text), "--state", str(state_text)
+                    "--format", "text", "--incremental", "--out", str(out_text),
+                    "--state", str(state_text)
                 )
                 self.assertEqual(out_text.read_text().splitlines(), all_lines[:3])
 
@@ -2638,6 +2641,12 @@ class TTestCase(unittest.TestCase):
                 self.assertFalse(
                     any(path.startswith("/arsp/shards/") for path in requests)
                 )
+                default_arsp = work / "default.arsp"
+                requests.clear()
+                result = run_helper("--out", str(default_arsp))
+                self.assertTrue((default_arsp / "manifest.json").is_file())
+                self.assertIn("/arsp/manifest.json", requests)
+                self.assertIn("/arsp/shards/shard-000001.arsp", requests)
             finally:
                 server.shutdown()
                 server.server_close()

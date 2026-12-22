@@ -914,9 +914,9 @@ def build_dataset_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument(
         "--format",
-        choices=("text", "bullet", "arsp"),
-        default="text",
-        help="text: FEN | score | result lines; bullet: 32-byte BulletFormat records; arsp: compressed ARSP dataset directory",
+        choices=("arsp", "bullet", "text"),
+        default="arsp",
+        help="arsp: compressed ARSP dataset directory (default); bullet: 32-byte BulletFormat records; text: FEN | score | result lines",
     )
     parser.add_argument(
         "--incremental",
@@ -1460,7 +1460,7 @@ def _download_arsp_file(
 def _download_arsp_dataset(
     server: str, manifest: dict[str, Any], args: argparse.Namespace
 ) -> tuple[int, int]:
-    expected_top_positions = int(manifest.get("positions") or 0)
+    expected_arsp_positions = int(manifest.get("arsp_positions") or 0)
     manifest_urls: list[str] = []
     declared_url = str(manifest.get("arsp_manifest_url") or "")
     if declared_url.startswith(("http://", "https://")):
@@ -1473,7 +1473,7 @@ def _download_arsp_dataset(
             manifest_urls, args.timeout
         )
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
-        if expected_top_positions == 0 and args.allow_empty:
+        if expected_arsp_positions == 0 and args.allow_empty:
             arsp_manifest = {
                 "format": "arsp",
                 "version": 1,
@@ -1488,9 +1488,9 @@ def _download_arsp_dataset(
     models, shards, positions = _prepare_arsp_manifest(
         server, manifest, arsp_manifest_url, arsp_manifest
     )
-    if expected_top_positions and positions != expected_top_positions:
+    if expected_arsp_positions and positions != expected_arsp_positions:
         raise ValueError(
-            f"ARSP manifest has {positions} positions, expected {expected_top_positions}"
+            f"ARSP manifest has {positions} positions, expected {expected_arsp_positions}"
         )
     out_dir: Path = args.out
     state_path = args.state or out_dir.with_name(out_dir.name + ".state.json")

@@ -89,10 +89,10 @@
       <h2>Offline workflow</h2>
       <span class="muted small">Bullet trainer</span>
     </div>
-    <p>Download the monolithic public self-play dataset with <code>python3 build.py net</code>, shuffle it, train a TROXNNUE v4 network with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets.</p>
+    <p>Download the compressed public self-play dataset with <code>python3 build.py net</code>, train a TROXNNUE v4 network directly from ARSP with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets, and the trainer's ARSP loader decodes frames asynchronously with a bounded shuffle buffer.</p>
     <dl class="config-list">
       <dt>Requirements</dt><dd>Python 3 for <code>python3 build.py net</code> and the helper, Rust and Cargo with the CUDA toolkit for Bullet training, NumPy for export, inspection, and submission, and a built Arsenic binary for testing</dd>
-      <dt>Data</dt><dd><code>python3 build.py net</code> downloads the public dataset into one monolithic BulletFormat file at <code>build/nnue/public-selfplay.data</code> with a manifest; rerunning it appends only new shards. <code>NET_FORMAT=arsp</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> instead. Local <code>datagen</code> remains available for extra positions.</dd>
+      <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> with a manifest; rerunning it appends only new shards. Set <code>NET_FORMAT=bullet</code> for one BulletFormat file or <code>NET_FORMAT=text</code> for FEN lines. Local <code>datagen</code> remains available for extra positions.</dd>
       <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases. Track status on your account page.</dd>
     </dl>
   </section>
@@ -125,29 +125,26 @@
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
-        <h2>Download the monolithic public dataset</h2>
-        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as one monolithic 32-byte BulletFormat file at <code>build/nnue/public-selfplay.data</code>, verifies each shard's SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_FORMAT=text</code> for FEN lines, <code>NET_FORMAT=arsp</code> for compressed ARSP shards, or <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path.</p>
+        <h2>Download the public ARSP dataset</h2>
+        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as a compressed ARSP directory at <code>build/nnue/public-selfplay.arsp</code>, verifies each shard and model SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_FORMAT=bullet</code> for one monolithic 32-byte BulletFormat file, <code>NET_FORMAT=text</code> for FEN lines, or <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path.</p>
         <div class="code-copy"><code>python3 build.py net</code></div>
-        <p class="muted small">For extra local positions, build <code>datagen</code> and run it with the tuned recipe (depth 4 play, depth 6 labels, handcrafted evaluator, 32 positions per game), then pass the text through <code>bullet_data.py</code> and <code>arsenic-bullet convert</code>. Contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
+        <p class="muted small">For extra local positions, build <code>datagen</code> and run it with the tuned recipe (depth 4 play, depth 6 labels, handcrafted evaluator, 32 positions per game), writing ARSP with <code>--format arsp --out build/nnue/selfplay.arsp</code>. Contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">4</div>
       <div class="step-body">
-        <h2>Shuffle and train with Bullet</h2>
-        <div class="code-copy"><code>tools/nnue/bullet/target/release/arsenic-bullet shuffle \
-  --input build/nnue/public-selfplay.data \
-  --output build/nnue/public-selfplay.shuf.data --seed 1
-POSITIONS=$(( $(wc -c &lt; build/nnue/public-selfplay.shuf.data) / 32 ))
+        <h2>Train directly from ARSP with Bullet</h2>
+        <div class="code-copy"><code>POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.arsp/manifest.json'))['positions'])")
 BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/public-selfplay.shuf.data \
+  --arsp build/nnue/public-selfplay.arsp \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 24 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400</code></div>
-        <p>The public file is already 32-byte BulletFormat data, so shuffle it directly without <code>bullet_data.py</code> or <code>convert</code>. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data. With the current 13.9M-position public dataset, 24 superbatches (about 333M training positions) improved held-out loss through the run and beat the embedded network by +68.6 Elo over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
+        <p>The native ARSP loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Tune it with <code>--arsp-threads</code>, <code>--arsp-prefetch</code>, <code>--arsp-shuffle</code>, <code>--arsp-chunk</code>, and <code>--arsp-seed</code>; no <code>arsenic-bullet shuffle</code> pass or text intermediate is needed. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data. With the 13.9M-position public dataset, 24 superbatches (about 333M training positions) improved held-out loss through the run and beat the embedded network by +68.6 Elo over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
       </div>
     </div>
     <div class="step">

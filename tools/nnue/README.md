@@ -40,7 +40,7 @@ build/datagen/datagen --out build/nnue/selfplay.txt \
 
 It supports startpos or `--openings`, depth and node budgets, quiet filtering, deduplication, append merging, and text, binary, or ARSP output. Pass `--format arsp --out build/nnue/selfplay.arsp` to write compressed shards directly; the writer streams records into frames, seals shards as they fill, and appends new shards without rewriting old ones. `--frame-records`, `--shard-bytes`, `--dedup none|frame|shard`, and `--model FILE` tune the ARSP dataset. Pass `--random-move-permille N` to replace a searched play move with a uniformly random legal move with probability N/1000 for position diversity while labels still use the deeper search; the default 0 keeps output byte-identical. The server recipe uses the committed 4096-line openings suite with `--random-plies 8` and `--random-move-permille 20`. See `tools/README.md` for the full option list and binary format.
 
-`tools/nnue/train_big.py` generates ARSP chunks, hardlinks their shards into `merged.arsp`, and converts the merged dataset straight to shuffled BulletFormat with `arsp bullet`. Existing text chunks under `data/chunk-*.txt` are packed into ARSP on the next run, and the old merge, `bullet_data.py`, and `arsenic-bullet shuffle` steps are no longer used.
+`tools/nnue/train_big.py` generates ARSP chunks, hardlinks their shards into `merged.arsp`, and trains directly from that directory with the native `--arsp` loader. Existing text chunks under `data/chunk-*.txt` are packed into ARSP on the next run.
 
 Label quality and volume drive network strength more than width. The generator can play games with one search budget and relabel the sampled positions with a deeper one: `--label-depth N` and `--label-nodes N` re-search each sampled position for its label, and `--label-interval K` keeps one position every K plies. Play moves still use `--depth` and `--nodes`, so cheap shallow games can supply positions labeled with a much stronger search. `--net FILE` loads a TROXNNUE network for `--eval nnue` instead of the embedded one, and `--eval handcrafted` uses the classical evaluator. The embedded v1 network is much weaker than the handcrafted evaluation, which won all 200 games of a depth-7 match against it, so generate self-play data with `--eval handcrafted` until a trained network is stronger.
 
@@ -81,29 +81,25 @@ build/arsp/arsp bullet --dataset build/nnue/selfplay.arsp \
 
 ## Training with Bullet
 
-Convert the data to Bullet's binary format, shuffle it, then train the v4 network:
+Pack labeled positions into ARSP, then train the v4 network directly from the dataset:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py selfplay \
   --engine build/arsenic/arsenic \
   --out build/nnue/selfplay.txt \
   --games 500 --depth 6 --positions-per-game 64 --write-scores
-~/.venvs/nnue/bin/python tools/nnue/bullet_data.py \
-  build/nnue/selfplay.txt build/nnue/selfplay.bullet.txt
-tools/nnue/bullet/target/release/arsenic-bullet convert \
-  --input build/nnue/selfplay.bullet.txt \
-  --output build/nnue/selfplay.data
-tools/nnue/bullet/target/release/arsenic-bullet shuffle \
-  --input build/nnue/selfplay.data \
-  --output build/nnue/selfplay.shuf.data --seed 1
+build/arsp/arsp pack --input build/nnue/selfplay.txt \
+  --dataset build/nnue/selfplay.arsp
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --data build/nnue/selfplay.shuf.data \
+  --arsp build/nnue/selfplay.arsp \
   --out-dir build/nnue/bullet --net-id v4_512 \
   --hidden 512 --superbatches 50 \
   --batch-size 16384 --batches-per-superbatch 6 \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400
 ```
+
+The native ARSP loader decodes frames asynchronously in worker threads, prefetches frames through bounded channels, and passes records through a bounded shuffle buffer. `--arsp-threads N` sets decode workers (default: `--threads`), `--arsp-prefetch N` bounds queued frame jobs and decoded frames (default: 32), `--arsp-shuffle N` sets the shuffle buffer size in positions (default: 1,000,000), `--arsp-chunk N` sets the emitted chunk size (default: 65,536), and `--arsp-seed N` sets the shuffle seed (default: 20261222). Legacy BulletFormat `.data` files still work with `--data` after `arsenic-bullet convert` and `arsenic-bullet shuffle`; ARSP avoids the decompressed file and the separate shuffle pass.
 
 The defaults are a 16384 batch size, per-batch cosine learning-rate decay from 0.001 to 0.00001 across the whole run, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, keep `--wdl 0.0` and pass `--eval-scale 400`, then export on that scale. The hidden layer defaults to 512 and the engine and trainer accept up to 1024. The 2026-12-21 tuning sweeps found 128 to 768 hidden units within about 1% cp MAE up to 1.2M positions, with 1024 no better, so widen only after benchmarking a much larger dataset. Output buckets stay at eight.
 
@@ -182,48 +178,40 @@ Other settings, measured on the 99,547-position pool unless noted:
 
 ## Training on the public self-play dataset
 
-Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. From an Arsenic checkout, download the monolithic compact binary with:
+Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. From an Arsenic checkout, download the compressed ARSP dataset with:
 
 ```bash
 python3 build.py net
 ```
 
-`python3 build.py net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format bullet` and writes `build/nnue/public-selfplay.data`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.data.state.json`. It needs only Python 3 with the standard library; set `NET_FORMAT=text` for `FEN | score | result` lines, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_JOBS` for the parallel shard thread count (default 32), or `NET_INCREMENTAL=0` to fetch the combined archive. The equivalent direct text command is:
+`python3 build.py net` runs `tools/nnue/arsenic_nnue.py dataset --incremental --format arsp` and writes `build/nnue/public-selfplay.arsp`, `build/nnue/public-selfplay.manifest.json`, and `build/nnue/public-selfplay.arsp.state.json`. It needs only Python 3 with the standard library. The direct form is:
 
 ```bash
 ~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
   --server https://ttest.spectoria.dev \
   --incremental \
-  --out build/nnue/public-selfplay.txt \
+  --out build/nnue/public-selfplay.arsp \
   --manifest build/nnue/public-selfplay.manifest.json
-```
-
-`--incremental` reads the manifest's immutable shard list, verifies each shard's SHA-256, and appends only shards missing from the local state file (`OUT.state.json`, or `--state PATH`). Rerunning after a contributor upload downloads only the new shards, and an interrupted append is truncated back to the last committed shard before retrying. If the state file is missing or does not match the manifest shard prefix, the output is rebuilt from scratch. Without `--incremental` the helper streams the combined gzip dataset in one request, verifies the manifest's combined SHA-256 and compressed size when present, retries, and falls back to the Trioxide Test server route if the fileserver fails. It refuses an empty dataset with a clear error unless `--allow-empty` is passed. Both paths verify the manifest counts. The bullet output is ready for `arsenic-bullet --data` or `shuffle` directly; the text output feeds `bullet_data.py` and `arsenic-bullet convert` like a local self-play file. The recipe is handcrafted evaluation with depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening.
-
-The equivalent direct compact binary command is:
-
-```bash
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
-  --server https://ttest.spectoria.dev \
-  --incremental --format bullet \
-  --out build/nnue/public-selfplay.data
-```
-
-The binary output is a sequence of 32-byte BulletFormat `ChessBoard` records, the same bytes produced by `bullet_data.py` followed by `arsenic-bullet convert`, with scores clipped to ±10000 and results mapped to 0, 0.5, or 1. It is separate from the text lines (FEN castling, en passant, and move clocks are not part of the BulletFormat record) and can be passed directly to `arsenic-bullet --data` or its `shuffle` subcommand. The manifest lists `shards[].binary_url`, `binary_sha256`, and `binary_bytes` for incremental binary downloads, plus the combined `binary_download_url`; 32 bytes per position keeps raw files and per-record indexing manageable as position counts grow into the high millions and billions.
-
-Trioxide Test also publishes the same dataset as an incremental ARSP directory: `manifest.json` lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP stores about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. `NET_FORMAT=arsp python3 build.py net` downloads `build/nnue/public-selfplay.arsp`, and the direct form is:
-
-```bash
-~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
-  --server https://ttest.spectoria.dev \
-  --incremental --format arsp \
-  --out build/nnue/public-selfplay.arsp
 build/arsp/arsp verify --dataset build/nnue/public-selfplay.arsp
-build/arsp/arsp bullet --dataset build/nnue/public-selfplay.arsp \
-  --output build/nnue/public-selfplay.shuf.data --shuffle-seed 1
 ```
 
-Rerunning the ARSP download fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. `arsp bullet` converts straight to shuffled BulletFormat for training without a text intermediate, so the compressed shards stay the on-disk copy when storage is tight.
+The manifest lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP stores about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. Rerunning fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. An interrupted download is retried or removed, never trusted. Train directly from the dataset:
+
+```bash
+POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.arsp/manifest.json'))['positions'])")
+BATCHES=$(( POSITIONS / 16384 ))
+tools/nnue/bullet/target/release/arsenic-bullet \
+  --arsp build/nnue/public-selfplay.arsp \
+  --out-dir build/nnue/bullet --net-id my-net \
+  --hidden 512 --superbatches 24 \
+  --batch-size 16384 --batches-per-superbatch "$BATCHES" \
+  --lr 0.001 --final-lr 0.00001 \
+  --wdl 0.0 --eval-scale 400
+```
+
+Set `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_JOBS` for the parallel shard thread count (default 32), or `NET_INCREMENTAL=0` to fetch the combined archive. `NET_FORMAT=bullet` downloads one monolithic BulletFormat file to `build/nnue/public-selfplay.data` (the legacy binary for `--data` or `shuffle`), and `NET_FORMAT=text` writes `FEN | score | result` lines to `build/nnue/public-selfplay.txt` for `bullet_data.py` and `arsenic-bullet convert`. The legacy incremental text and binary modes still verify each shard SHA-256, truncate partial appends, and rebuild from scratch when the state file does not match the manifest prefix. Without `--incremental` those formats stream the combined gzip dataset in one request and fall back to the Trioxide Test route if the fileserver fails. They refuse an empty dataset unless `--allow-empty` is passed. The recipe is handcrafted evaluation with depth 4 play, depth 6 labels, 32 positions per game, 4096-line openings suite, and 20/1000 random legal moves after the opening.
+
+`build/arsp/arsp bullet --dataset build/nnue/public-selfplay.arsp --output FILE --shuffle-seed 1` remains available for exporting a sorted or shuffled BulletFormat file when another tool needs one, but training reads ARSP directly through the native loader.
 
 The dataset updates as contributors upload new batches, so rerun the helper before a fresh training run and record the manifest version and shard hashes with the trained network.
 
@@ -233,7 +221,7 @@ The same network beat the embedded 1024-hidden network in a 200-game depth-7 mat
 
 ## Larger runs in the background
 
-`tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation, conversion, shuffling, Bullet training, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks, converted data, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
+`tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation into ARSP, merging the chunks into `merged.arsp`, direct Bullet training through the native ARSP loader, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
 
 ```bash
 nohup python3 tools/nnue/train_big.py > build/nnue/big.log 2>&1 &
