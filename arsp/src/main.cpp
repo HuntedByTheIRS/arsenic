@@ -1,0 +1,1233 @@
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "arsp/binary.hpp"
+#include "arsp/format.hpp"
+#include "arsp/frame.hpp"
+#include "arsp/manifest.hpp"
+#include "arsp/model.hpp"
+#include "arsp/record.hpp"
+#include "arsp/sha256.hpp"
+#include "arsp/shard.hpp"
+#include "arsp/text.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+using arsp::Bytes;
+using arsp::DatasetManifest;
+using arsp::Model;
+using arsp::ModelEntry;
+using arsp::Record;
+using arsp::Sha256Digest;
+using arsp::ShardEntry;
+using arsp::ShardHeader;
+
+constexpr std::uint64_t kDefaultShardBytes = 64u * 1024u * 1024u;
+
+void print_usage(std::ostream& out) {
+  out << "usage: arsp <command> [options]\n"
+      << "\n"
+      << "Commands:\n"
+      << "  pack     encode FEN | score | result lines into a dataset directory\n"
+      << "  decode   decode a dataset or shard to canonical text lines\n"
+      << "  inspect  print dataset or shard metadata\n"
+      << "  verify   check checksums and decode every record\n"
+      << "  model    train or inspect a model file\n"
+      << "\n"
+      << "pack options:\n"
+      << "  --input FILE            input text file, or - for standard input\n"
+      << "  --dataset DIR           dataset directory (created or appended)\n"
+      << "  --model FILE            model file (default arsp/models/default-v1.arspm)\n"
+      << "  --frame-records N       records per frame (default 16384)\n"
+      << "  --shard-bytes N         start a new shard past this size (default 67108864,\n"
+      << "                          0 means one shard for the whole run)\n"
+      << "\n"
+      << "decode options:\n"
+      << "  --dataset DIR | --shard FILE\n"
+      << "  --model FILE            model for --shard (default model if omitted)\n"
+      << "  --out FILE              output path (default standard output)\n"
+      << "  --limit N               stop after N records\n"
+      << "\n"
+      << "inspect options:\n"
+      << "  --dataset DIR | --shard FILE\n"
+      << "\n"
+      << "verify options:\n"
+      << "  --dataset DIR | --shard FILE\n"
+      << "  --model FILE            model for --shard\n"
+      << "\n"
+      << "model options:\n"
+      << "  train --input FILE --output FILE [--limit N]\n"
+      << "  inspect --model FILE\n";
+}
+
+std::string_view trim_view(std::string_view text) {
+  while (!text.empty() &&
+         (text.front() == ' ' || text.front() == '\t' ||
+          text.front() == '\r' || text.front() == '\n')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() &&
+         (text.back() == ' ' || text.back() == '\t' ||
+          text.back() == '\r' || text.back() == '\n')) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+bool parse_u64(std::string_view text, std::uint64_t& value) {
+  if (text.empty()) {
+    return false;
+  }
+  std::uint64_t parsed = 0;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  const auto result = std::from_chars(begin, end, parsed);
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+bool take_value(int argc, char** argv, int& index, const std::string& flag,
+                std::string& value, std::string& error) {
+  if (index + 1 >= argc) {
+    error = "missing value for " + flag;
+    return false;
+  }
+  value = argv[++index];
+  return true;
+}
+
+std::string format_ratio(std::uint64_t bytes, std::uint64_t positions) {
+  if (positions == 0) {
+    return "n/a";
+  }
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%.2f",
+                static_cast<double>(bytes) / static_cast<double>(positions));
+  return buffer;
+}
+
+std::string format_hex_u64(std::uint64_t value) {
+  std::array<std::uint8_t, 8> bytes{};
+  for (int index = 0; index < 8; ++index) {
+    bytes[static_cast<std::size_t>(index)] = static_cast<std::uint8_t>(
+        (value >> (56 - index * 8)) & 0xFFu);
+  }
+  return arsp::to_hex(bytes);
+}
+
+std::string default_model_path(const char* argv0) {
+  if (const char* env = std::getenv("ARSP_MODEL"); env != nullptr && *env != 0) {
+    return env;
+  }
+  std::vector<fs::path> candidates;
+  candidates.push_back(fs::path("arsp") / "models" / "default-v1.arspm");
+  std::error_code error;
+  const fs::path exe = fs::weakly_canonical(fs::path(argv0), error);
+  if (!error) {
+    candidates.push_back(exe.parent_path().parent_path().parent_path() /
+                         "arsp" / "models" / "default-v1.arspm");
+    candidates.push_back(exe.parent_path() / ".." / ".." / "arsp" / "models" /
+                         "default-v1.arspm");
+  }
+  for (const fs::path& candidate : candidates) {
+    if (fs::is_regular_file(candidate, error)) {
+      return candidate.string();
+    }
+  }
+  return candidates.front().string();
+}
+
+bool ensure_parent_directory(const fs::path& path, std::string& error) {
+  if (path.has_parent_path() && !path.parent_path().empty()) {
+    std::error_code directory_error;
+    fs::create_directories(path.parent_path(), directory_error);
+    if (directory_error) {
+      error = "cannot create directory for " + path.string() + ": " +
+              directory_error.message();
+      return false;
+    }
+  }
+  return true;
+}
+
+bool load_model_file_with_digest(const std::string& path, Model& model,
+                                 Sha256Digest& digest, std::string& error) {
+  if (!arsp::sha256_file(path, digest, error)) {
+    return false;
+  }
+  if (!arsp::load_model_file(path, model, error)) {
+    return false;
+  }
+  return true;
+}
+
+bool check_model_digest(const Sha256Digest& digest,
+                        const Sha256Digest& expected, const std::string& what,
+                        std::string& error) {
+  if (digest != expected) {
+    error = what + ": model SHA-256 mismatch";
+    return false;
+  }
+  return true;
+}
+
+bool load_dataset_model(const fs::path& dataset, const DatasetManifest& manifest,
+                        const std::string& model_sha,
+                        std::map<std::string, Model>& cache, Model*& model,
+                        std::string& error) {
+  const auto found = cache.find(model_sha);
+  if (found != cache.end()) {
+    model = &found->second;
+    return true;
+  }
+  const ModelEntry* entry = nullptr;
+  for (const ModelEntry& candidate : manifest.models) {
+    if (candidate.sha256 == model_sha) {
+      entry = &candidate;
+      break;
+    }
+  }
+  if (entry == nullptr) {
+    error = "manifest shard references unknown model " + model_sha;
+    return false;
+  }
+  const fs::path model_path = dataset / entry->file;
+  Sha256Digest digest{};
+  if (!arsp::sha256_file(model_path.string(), digest, error)) {
+    return false;
+  }
+  if (arsp::to_hex(digest) != entry->sha256) {
+    error = model_path.string() + ": model SHA-256 does not match manifest";
+    return false;
+  }
+  Model loaded;
+  if (!arsp::load_model_file(model_path.string(), loaded, error)) {
+    return false;
+  }
+  auto [iterator, inserted] = cache.emplace(model_sha, std::move(loaded));
+  (void)inserted;
+  model = &iterator->second;
+  return true;
+}
+
+struct PackState {
+  fs::path dataset;
+  std::string model_path;
+  Model model;
+  Sha256Digest model_digest{};
+  std::string model_hex;
+  DatasetManifest manifest;
+  bool ready = false;
+  std::unique_ptr<arsp::ShardWriter> writer;
+  fs::path writer_final;
+  fs::path writer_temp;
+  std::string writer_relative;
+  std::uint64_t shard_id = 0;
+  std::uint32_t frame_records = arsp::kDefaultFrameRecords;
+  std::uint64_t shard_bytes = kDefaultShardBytes;
+  std::vector<Record> frame;
+  std::uint64_t appended_positions = 0;
+  std::uint64_t appended_bytes = 0;
+  std::uint32_t appended_shards = 0;
+};
+
+std::uint64_t generate_shard_id(const PackState& state) {
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  std::uint64_t candidate =
+      static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+  if (candidate == 0) {
+    candidate = 1;
+  }
+  std::error_code ec;
+  while (true) {
+    bool duplicate = false;
+    for (const ShardEntry& entry : state.manifest.shards) {
+      if (entry.shard_id == candidate) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      const fs::path path =
+          state.dataset / "shards" /
+          ("shard-" + format_hex_u64(candidate) + ".arsp");
+      if (!fs::exists(path, ec)) {
+        return candidate;
+      }
+    }
+    ++candidate;
+    if (candidate == 0) {
+      candidate = 1;
+    }
+  }
+}
+
+bool prepare_dataset(PackState& state, std::string& error) {
+  if (state.ready) {
+    return true;
+  }
+  std::error_code ec;
+  fs::create_directories(state.dataset / "shards", ec);
+  if (ec) {
+    error = "cannot create " + (state.dataset / "shards").string() + ": " +
+            ec.message();
+    return false;
+  }
+  fs::create_directories(state.dataset / "models", ec);
+  if (ec) {
+    error = "cannot create " + (state.dataset / "models").string() + ": " +
+            ec.message();
+    return false;
+  }
+
+  const std::string relative = "models/" + state.model_hex + ".arspm";
+  const ModelEntry* existing = nullptr;
+  for (const ModelEntry& entry : state.manifest.models) {
+    if (entry.sha256 == state.model_hex) {
+      existing = &entry;
+      break;
+    }
+  }
+  if (existing != nullptr) {
+    const fs::path path = state.dataset / existing->file;
+    Sha256Digest digest{};
+    if (!arsp::sha256_file(path.string(), digest, error)) {
+      return false;
+    }
+    if (arsp::to_hex(digest) != state.model_hex) {
+      error = path.string() + ": existing model file does not match SHA-256";
+      return false;
+    }
+  } else {
+    const fs::path target = state.dataset / relative;
+    bool copy = true;
+    if (fs::exists(target, ec)) {
+      Sha256Digest digest{};
+      if (!arsp::sha256_file(target.string(), digest, error)) {
+        return false;
+      }
+      if (arsp::to_hex(digest) != state.model_hex) {
+        error = target.string() + ": model file exists with different contents";
+        return false;
+      }
+      copy = false;
+    }
+    if (copy) {
+      std::error_code copy_error;
+      fs::copy_file(state.model_path, target,
+                    fs::copy_options::overwrite_existing, copy_error);
+      if (copy_error) {
+        error = "cannot copy model to " + target.string() + ": " +
+                copy_error.message();
+        return false;
+      }
+      Sha256Digest verify{};
+      if (!arsp::sha256_file(target.string(), verify, error)) {
+        return false;
+      }
+      if (verify != state.model_digest) {
+        error = target.string() + ": copied model SHA-256 mismatch";
+        return false;
+      }
+    }
+    ModelEntry entry;
+    entry.file = relative;
+    entry.sha256 = state.model_hex;
+    entry.bytes = arsp::kModelFileBytes;
+    state.manifest.models.push_back(std::move(entry));
+  }
+  state.ready = true;
+  return true;
+}
+
+bool start_shard(PackState& state, std::string& error) {
+  if (!prepare_dataset(state, error)) {
+    return false;
+  }
+  state.shard_id = generate_shard_id(state);
+  const std::string name = "shard-" + format_hex_u64(state.shard_id) + ".arsp";
+  state.writer_final = state.dataset / "shards" / name;
+  state.writer_temp = state.writer_final;
+  state.writer_temp += ".tmp";
+  state.writer_relative = "shards/" + name;
+  ShardHeader header;
+  header.nominal_frame_records = state.frame_records;
+  header.shard_id = state.shard_id;
+  header.model_sha256 = state.model_digest;
+  state.writer = std::make_unique<arsp::ShardWriter>();
+  if (!state.writer->open(state.writer_temp.string(), header, error)) {
+    state.writer.reset();
+    return false;
+  }
+  return true;
+}
+
+bool seal_shard(PackState& state, std::string& error) {
+  if (!state.writer) {
+    return true;
+  }
+  if (!state.writer->finish(error)) {
+    return false;
+  }
+  const std::uint64_t positions = state.writer->record_count();
+  const std::uint32_t frames = state.writer->frame_count();
+  state.writer.reset();
+  Sha256Digest digest{};
+  if (!arsp::sha256_file(state.writer_temp.string(), digest, error)) {
+    return false;
+  }
+  std::error_code size_error;
+  const std::uintmax_t bytes = fs::file_size(state.writer_temp, size_error);
+  if (size_error) {
+    error = "cannot size " + state.writer_temp.string();
+    return false;
+  }
+  std::error_code rename_error;
+  fs::rename(state.writer_temp, state.writer_final, rename_error);
+  if (rename_error) {
+    error = "cannot publish " + state.writer_final.string() + ": " +
+            rename_error.message();
+    return false;
+  }
+  ShardEntry entry;
+  entry.file = state.writer_relative;
+  entry.sha256 = arsp::to_hex(digest);
+  entry.bytes = static_cast<std::uint64_t>(bytes);
+  entry.positions = positions;
+  entry.frames = frames;
+  entry.shard_id = state.shard_id;
+  entry.model = state.model_hex;
+  state.manifest.shards.push_back(entry);
+  arsp::recompute_manifest_positions(state.manifest);
+  const fs::path manifest_path = state.dataset / "manifest.json";
+  if (!arsp::save_manifest(manifest_path.string(), state.manifest, error)) {
+    return false;
+  }
+  state.appended_positions += positions;
+  state.appended_bytes += entry.bytes;
+  ++state.appended_shards;
+  std::cout << "sealed " << entry.file << ": " << positions << " positions, "
+            << entry.bytes << " bytes (" << format_ratio(entry.bytes, positions)
+            << " B/pos)\n";
+  return true;
+}
+
+bool flush_frame(PackState& state, std::string& error) {
+  if (state.frame.empty()) {
+    return true;
+  }
+  if (!state.writer) {
+    if (!start_shard(state, error)) {
+      return false;
+    }
+  } else if (state.shard_bytes > 0 &&
+             state.writer->bytes_written() >= state.shard_bytes) {
+    if (!seal_shard(state, error)) {
+      return false;
+    }
+    if (!start_shard(state, error)) {
+      return false;
+    }
+  }
+  if (!state.writer->write_frame(state.frame, state.model, error)) {
+    return false;
+  }
+  state.frame.clear();
+  return true;
+}
+
+bool read_line_error(std::string_view source, std::uint64_t line_number,
+                     const std::string& message, std::string& error) {
+  error = std::string(source) + ":" + std::to_string(line_number) + ": " +
+          message;
+  return false;
+}
+
+int command_pack(int argc, char** argv) {
+  const char* argv0 = argc > 0 ? argv[0] : "arsp";
+  PackState state;
+  std::string input_path;
+  std::string model_path;
+  bool have_input = false;
+  std::uint64_t frame_records = state.frame_records;
+  std::uint64_t shard_bytes = state.shard_bytes;
+  std::string error;
+  for (int index = 2; index < argc; ++index) {
+    const std::string flag = argv[index];
+    std::string value;
+    if (flag == "--input") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      input_path = value;
+      have_input = true;
+    } else if (flag == "--dataset") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      state.dataset = value;
+    } else if (flag == "--model") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      model_path = value;
+    } else if (flag == "--frame-records") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, frame_records) || frame_records == 0 ||
+          frame_records > 0xFFFFFFFFu) {
+        std::cerr << "error: invalid --frame-records value\n";
+        return 1;
+      }
+      state.frame_records = static_cast<std::uint32_t>(frame_records);
+    } else if (flag == "--shard-bytes") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, shard_bytes)) {
+        std::cerr << "error: invalid --shard-bytes value\n";
+        return 1;
+      }
+      state.shard_bytes = shard_bytes;
+    } else {
+      std::cerr << "error: unknown pack option: " << flag << '\n';
+      return 1;
+    }
+  }
+  if (!have_input || state.dataset.empty()) {
+    std::cerr << "error: pack needs --input FILE and --dataset DIR\n";
+    return 1;
+  }
+  if (model_path.empty()) {
+    model_path = default_model_path(argv0);
+  }
+  state.model_path = model_path;
+  if (!load_model_file_with_digest(model_path, state.model, state.model_digest,
+                                   error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  state.model_hex = arsp::to_hex(state.model_digest);
+  const fs::path manifest_path = state.dataset / "manifest.json";
+  std::error_code ec;
+  if (fs::exists(manifest_path, ec)) {
+    if (!arsp::load_manifest(manifest_path.string(), state.manifest, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+  }
+
+  std::ifstream file_input;
+  std::istream* input = nullptr;
+  if (input_path == "-") {
+    input = &std::cin;
+  } else {
+    file_input.open(input_path, std::ios::binary);
+    if (!file_input) {
+      std::cerr << "error: cannot read " << input_path << '\n';
+      return 1;
+    }
+    input = &file_input;
+  }
+
+  std::string line;
+  std::uint64_t line_number = 0;
+  std::uint64_t parsed_records = 0;
+  bool ok = true;
+  while (std::getline(*input, line)) {
+    ++line_number;
+    const std::string_view cleaned = trim_view(line);
+    if (cleaned.empty() || cleaned.front() == '#') {
+      continue;
+    }
+    Record record;
+    if (!arsp::parse_text_line(cleaned, record, error)) {
+      const std::string detail = error;
+      read_line_error(input_path, line_number, detail, error);
+      std::cerr << "error: " << error << '\n';
+      ok = false;
+      break;
+    }
+    ++parsed_records;
+    state.frame.push_back(record);
+    if (state.frame.size() >= state.frame_records) {
+      if (!flush_frame(state, error)) {
+        std::cerr << "error: " << error << '\n';
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (ok && !input->good() && !input->eof()) {
+    std::cerr << "error: failed while reading " << input_path << '\n';
+    ok = false;
+  }
+  if (ok && !flush_frame(state, error)) {
+    std::cerr << "error: " << error << '\n';
+    ok = false;
+  }
+  if (ok && !seal_shard(state, error)) {
+    std::cerr << "error: " << error << '\n';
+    ok = false;
+  }
+  if (ok && parsed_records == 0) {
+    std::cerr << "error: input contains no positions\n";
+    return 1;
+  }
+  if (!ok) {
+    state.writer.reset();
+    if (!state.writer_temp.empty()) {
+      std::error_code remove_error;
+      fs::remove(state.writer_temp, remove_error);
+    }
+    return 1;
+  }
+  std::cout << "appended " << state.appended_positions << " positions in "
+            << state.appended_shards << " shard(s), " << state.appended_bytes
+            << " bytes (" << format_ratio(state.appended_bytes,
+                                           state.appended_positions)
+            << " B/pos); dataset has " << state.manifest.positions
+            << " positions\n";
+  return 0;
+}
+
+struct OutputTarget {
+  std::ofstream file;
+  std::ostream* stream = nullptr;
+
+  bool open(const std::string& path, std::string& error) {
+    if (path.empty()) {
+      stream = &std::cout;
+      return true;
+    }
+    if (!ensure_parent_directory(fs::path(path), error)) {
+      return false;
+    }
+    file.open(path, std::ios::binary | std::ios::trunc);
+    if (!file) {
+      error = "cannot write " + path;
+      return false;
+    }
+    stream = &file;
+    return true;
+  }
+
+  bool finish(std::string& error) {
+    if (stream == nullptr) {
+      return true;
+    }
+    stream->flush();
+    if (!*stream) {
+      error = "failed while writing output";
+      return false;
+    }
+    return true;
+  }
+};
+
+bool write_record(std::ostream& out, const Record& record) {
+  out << arsp::format_text_line(record) << '\n';
+  return static_cast<bool>(out);
+}
+
+bool decode_frames(arsp::ShardReader& reader, const Model& model,
+                   std::ostream& out, std::uint64_t limit,
+                   std::uint64_t& written, std::string& error) {
+  std::vector<Record> records;
+  for (std::uint32_t frame_index = 0; frame_index < reader.frame_count();
+       ++frame_index) {
+    if (!reader.read_frame(frame_index, model, records, error)) {
+      return false;
+    }
+    for (const Record& record : records) {
+      if (limit > 0 && written >= limit) {
+        return true;
+      }
+      if (!write_record(out, record)) {
+        error = "failed while writing output";
+        return false;
+      }
+      ++written;
+    }
+  }
+  return true;
+}
+
+int command_decode(int argc, char** argv) {
+  const char* argv0 = argc > 0 ? argv[0] : "arsp";
+  std::string dataset_path;
+  std::string shard_path;
+  std::string model_path;
+  std::string out_path;
+  std::uint64_t limit = 0;
+  std::string error;
+  for (int index = 2; index < argc; ++index) {
+    const std::string flag = argv[index];
+    std::string value;
+    if (flag == "--dataset") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      dataset_path = value;
+    } else if (flag == "--shard") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      shard_path = value;
+    } else if (flag == "--model") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      model_path = value;
+    } else if (flag == "--out") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      out_path = value;
+    } else if (flag == "--limit") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, limit)) {
+        std::cerr << "error: invalid --limit value\n";
+        return 1;
+      }
+    } else {
+      std::cerr << "error: unknown decode option: " << flag << '\n';
+      return 1;
+    }
+  }
+  if (dataset_path.empty() == shard_path.empty()) {
+    std::cerr << "error: decode needs exactly one of --dataset or --shard\n";
+    return 1;
+  }
+  OutputTarget output;
+  if (!output.open(out_path, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  std::uint64_t written = 0;
+  if (!dataset_path.empty()) {
+    const fs::path dataset(dataset_path);
+    DatasetManifest manifest;
+    if (!arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                             error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    std::map<std::string, Model> cache;
+    for (const ShardEntry& entry : manifest.shards) {
+      if (limit > 0 && written >= limit) {
+        break;
+      }
+      Model* model = nullptr;
+      if (!load_dataset_model(dataset, manifest, entry.model, cache, model,
+                              error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      arsp::ShardReader reader;
+      const fs::path shard_file = dataset / entry.file;
+      if (!reader.open(shard_file.string(), error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      if (reader.file_size() != entry.bytes ||
+          reader.record_count() != entry.positions ||
+          reader.frame_count() != entry.frames ||
+          arsp::to_hex(reader.header().model_sha256) != entry.model ||
+          reader.header().shard_id != entry.shard_id) {
+        std::cerr << "error: " << shard_file.string()
+                  << ": shard metadata does not match manifest\n";
+        return 1;
+      }
+      if (!decode_frames(reader, *model, *output.stream, limit, written,
+                         error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+    }
+  } else {
+    arsp::ShardReader reader;
+    if (!reader.open(shard_path, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    if (model_path.empty()) {
+      model_path = default_model_path(argv0);
+    }
+    Model model;
+    Sha256Digest digest{};
+    if (!load_model_file_with_digest(model_path, model, digest, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    if (!check_model_digest(digest, reader.header().model_sha256,
+                            shard_path, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    if (!decode_frames(reader, model, *output.stream, limit, written,
+                       error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+  }
+  if (!output.finish(error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  return 0;
+}
+
+int command_inspect(int argc, char** argv) {
+  std::string dataset_path;
+  std::string shard_path;
+  std::string error;
+  for (int index = 2; index < argc; ++index) {
+    const std::string flag = argv[index];
+    std::string value;
+    if (flag == "--dataset") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      dataset_path = value;
+    } else if (flag == "--shard") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      shard_path = value;
+    } else {
+      std::cerr << "error: unknown inspect option: " << flag << '\n';
+      return 1;
+    }
+  }
+  if (dataset_path.empty() == shard_path.empty()) {
+    std::cerr << "error: inspect needs exactly one of --dataset or --shard\n";
+    return 1;
+  }
+  if (!dataset_path.empty()) {
+    const fs::path dataset(dataset_path);
+    DatasetManifest manifest;
+    if (!arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                             error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    std::uint64_t shard_bytes = 0;
+    for (const ShardEntry& entry : manifest.shards) {
+      shard_bytes += entry.bytes;
+    }
+    std::cout << "dataset: " << dataset.string() << '\n'
+              << "format: " << manifest.format << " version "
+              << manifest.version << " schema " << manifest.schema_id << '\n'
+              << "models: " << manifest.models.size() << '\n';
+    for (const ModelEntry& entry : manifest.models) {
+      std::cout << "  " << entry.file << " sha256 " << entry.sha256 << " "
+                << entry.bytes << " bytes\n";
+    }
+    std::cout << "shards: " << manifest.shards.size() << '\n';
+    for (const ShardEntry& entry : manifest.shards) {
+      std::cout << "  " << entry.file << " " << entry.positions
+                << " positions " << entry.frames << " frames " << entry.bytes
+                << " bytes " << format_ratio(entry.bytes, entry.positions)
+                << " B/pos model "
+                << entry.model.substr(0, 12) << '\n';
+    }
+    std::cout << "positions: " << manifest.positions << " shard bytes: "
+              << shard_bytes << " average: "
+              << format_ratio(shard_bytes, manifest.positions) << " B/pos\n";
+    return 0;
+  }
+  arsp::ShardReader reader;
+  if (!reader.open(shard_path, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  std::uint32_t min_frame = 0;
+  std::uint32_t max_frame = 0;
+  for (std::size_t index = 0; index < reader.directory().size(); ++index) {
+    const std::uint32_t bytes = reader.directory()[index].frame_bytes;
+    if (index == 0 || bytes < min_frame) {
+      min_frame = bytes;
+    }
+    if (index == 0 || bytes > max_frame) {
+      max_frame = bytes;
+    }
+  }
+  std::cout << "shard: " << shard_path << '\n'
+            << "version: " << reader.header().version << '\n'
+            << "schema: " << reader.header().schema_id << '\n'
+            << "shard_id: " << format_hex_u64(reader.header().shard_id) << '\n'
+            << "model: " << arsp::to_hex(reader.header().model_sha256) << '\n'
+            << "frames: " << reader.frame_count() << '\n'
+            << "positions: " << reader.record_count() << '\n'
+            << "bytes: " << reader.file_size() << '\n'
+            << "average: " << format_ratio(reader.file_size(),
+                                            reader.record_count())
+            << " B/pos\n"
+            << "frame bytes: " << min_frame << " to " << max_frame << '\n';
+  return 0;
+}
+
+bool verify_shard_records(arsp::ShardReader& reader, const Model& model,
+                          std::string& error) {
+  std::vector<Record> records;
+  for (std::uint32_t index = 0; index < reader.frame_count(); ++index) {
+    if (!reader.read_frame(index, model, records, error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+int command_verify(int argc, char** argv) {
+  const char* argv0 = argc > 0 ? argv[0] : "arsp";
+  std::string dataset_path;
+  std::string shard_path;
+  std::string model_path;
+  std::string error;
+  for (int index = 2; index < argc; ++index) {
+    const std::string flag = argv[index];
+    std::string value;
+    if (flag == "--dataset") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      dataset_path = value;
+    } else if (flag == "--shard") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      shard_path = value;
+    } else if (flag == "--model") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      model_path = value;
+    } else {
+      std::cerr << "error: unknown verify option: " << flag << '\n';
+      return 1;
+    }
+  }
+  if (dataset_path.empty() == shard_path.empty()) {
+    std::cerr << "error: verify needs exactly one of --dataset or --shard\n";
+    return 1;
+  }
+  if (!dataset_path.empty()) {
+    const fs::path dataset(dataset_path);
+    DatasetManifest manifest;
+    if (!arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                             error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    for (const ModelEntry& entry : manifest.models) {
+      const fs::path path = dataset / entry.file;
+      Sha256Digest digest{};
+      if (!arsp::sha256_file(path.string(), digest, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      if (arsp::to_hex(digest) != entry.sha256) {
+        std::cerr << "error: " << path.string()
+                  << ": model SHA-256 does not match manifest\n";
+        return 1;
+      }
+      Model model;
+      if (!arsp::load_model_file(path.string(), model, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+    }
+    std::map<std::string, Model> cache;
+    std::uint64_t total_positions = 0;
+    std::uint64_t total_bytes = 0;
+    for (const ShardEntry& entry : manifest.shards) {
+      const fs::path shard_file = dataset / entry.file;
+      std::error_code size_error;
+      const std::uintmax_t size = fs::file_size(shard_file, size_error);
+      if (size_error || static_cast<std::uint64_t>(size) != entry.bytes) {
+        std::cerr << "error: " << shard_file.string()
+                  << ": shard byte count does not match manifest\n";
+        return 1;
+      }
+      Sha256Digest digest{};
+      if (!arsp::sha256_file(shard_file.string(), digest, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      if (arsp::to_hex(digest) != entry.sha256) {
+        std::cerr << "error: " << shard_file.string()
+                  << ": shard SHA-256 does not match manifest\n";
+        return 1;
+      }
+      Model* model = nullptr;
+      if (!load_dataset_model(dataset, manifest, entry.model, cache, model,
+                              error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      arsp::ShardReader reader;
+      if (!reader.open(shard_file.string(), error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      Sha256Digest expected_model{};
+      arsp::parse_hex(entry.model, expected_model);
+      if (reader.header().shard_id != entry.shard_id ||
+          reader.header().model_sha256 != expected_model ||
+          reader.record_count() != entry.positions ||
+          reader.frame_count() != entry.frames) {
+        std::cerr << "error: " << shard_file.string()
+                  << ": shard metadata does not match manifest\n";
+        return 1;
+      }
+      if (!verify_shard_records(reader, *model, error)) {
+        std::cerr << "error: " << shard_file.string() << ": " << error << '\n';
+        return 1;
+      }
+      total_positions += entry.positions;
+      total_bytes += entry.bytes;
+    }
+    if (total_positions != manifest.positions) {
+      std::cerr << "error: manifest position total does not match shards\n";
+      return 1;
+    }
+    std::cout << "verified " << manifest.shards.size() << " shards, "
+              << total_positions << " positions, " << total_bytes
+              << " bytes\n";
+    return 0;
+  }
+  arsp::ShardReader reader;
+  if (!reader.open(shard_path, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  if (model_path.empty()) {
+    model_path = default_model_path(argv0);
+  }
+  Model model;
+  Sha256Digest digest{};
+  if (!load_model_file_with_digest(model_path, model, digest, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  if (!check_model_digest(digest, reader.header().model_sha256, shard_path,
+                          error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  if (!verify_shard_records(reader, model, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  std::cout << "verified shard " << shard_path << ": "
+            << reader.record_count() << " positions in " << reader.frame_count()
+            << " frames, " << reader.file_size() << " bytes\n";
+  return 0;
+}
+
+int command_model(int argc, char** argv) {
+  if (argc < 3) {
+    std::cerr << "error: model needs train or inspect\n";
+    return 1;
+  }
+  const std::string action = argv[2];
+  std::string error;
+  if (action == "train") {
+    std::string input_path;
+    std::string output_path;
+    std::uint64_t limit = 0;
+    bool have_input = false;
+    for (int index = 3; index < argc; ++index) {
+      const std::string flag = argv[index];
+      std::string value;
+      if (flag == "--input") {
+        if (!take_value(argc, argv, index, flag, value, error)) {
+          std::cerr << "error: " << error << '\n';
+          return 1;
+        }
+        input_path = value;
+        have_input = true;
+      } else if (flag == "--output") {
+        if (!take_value(argc, argv, index, flag, value, error)) {
+          std::cerr << "error: " << error << '\n';
+          return 1;
+        }
+        output_path = value;
+      } else if (flag == "--limit") {
+        if (!take_value(argc, argv, index, flag, value, error) ||
+            !parse_u64(value, limit)) {
+          std::cerr << "error: invalid --limit value\n";
+          return 1;
+        }
+      } else {
+        std::cerr << "error: unknown model train option: " << flag << '\n';
+        return 1;
+      }
+    }
+    if (!have_input || output_path.empty()) {
+      std::cerr << "error: model train needs --input FILE and --output FILE\n";
+      return 1;
+    }
+    std::ifstream input(input_path, std::ios::binary);
+    if (!input) {
+      std::cerr << "error: cannot read " << input_path << '\n';
+      return 1;
+    }
+    arsp::ModelTrainer trainer;
+    std::string line;
+    std::uint64_t line_number = 0;
+    std::uint64_t records = 0;
+    while (std::getline(input, line)) {
+      ++line_number;
+      if (limit > 0 && records >= limit) {
+        break;
+      }
+      const std::string_view cleaned = trim_view(line);
+      if (cleaned.empty() || cleaned.front() == '#') {
+        continue;
+      }
+      Record record;
+      if (!arsp::parse_text_line(cleaned, record, error)) {
+        const std::string detail = error;
+        read_line_error(input_path, line_number, detail, error);
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      trainer.add(record);
+      ++records;
+    }
+    if (!input.eof() && !input) {
+      std::cerr << "error: failed while reading " << input_path << '\n';
+      return 1;
+    }
+    if (records == 0) {
+      std::cerr << "error: no training records read\n";
+      return 1;
+    }
+    if (!ensure_parent_directory(fs::path(output_path), error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    const Model model = trainer.finish();
+    if (!arsp::save_model_file(output_path, model, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    Sha256Digest digest{};
+    if (!arsp::sha256_file(output_path, digest, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    std::cout << "trained model " << output_path << " on " << records
+              << " positions, " << arsp::kModelFileBytes << " bytes, sha256 "
+              << arsp::to_hex(digest) << '\n';
+    return 0;
+  }
+  if (action == "inspect") {
+    std::string model_path;
+    for (int index = 3; index < argc; ++index) {
+      const std::string flag = argv[index];
+      std::string value;
+      if (flag == "--model") {
+        if (!take_value(argc, argv, index, flag, value, error)) {
+          std::cerr << "error: " << error << '\n';
+          return 1;
+        }
+        model_path = value;
+      } else {
+        std::cerr << "error: unknown model inspect option: " << flag << '\n';
+        return 1;
+      }
+    }
+    if (model_path.empty()) {
+      std::cerr << "error: model inspect needs --model FILE\n";
+      return 1;
+    }
+    Model model;
+    Sha256Digest digest{};
+    if (!load_model_file_with_digest(model_path, model, digest, error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    std::cout << "model: " << model_path << '\n'
+              << "version: " << arsp::kModelVersion << '\n'
+              << "schema: " << arsp::kSchemaId << '\n'
+              << "normalize_total: " << arsp::kModelNormalizeTotal << '\n'
+              << "table_entries: " << arsp::kModelTableEntries << '\n'
+              << "bytes: " << arsp::kModelFileBytes << '\n'
+              << "sha256: " << arsp::to_hex(digest) << '\n'
+              << "material:";
+    for (const std::uint16_t value : model.material) {
+      std::cout << ' ' << value;
+    }
+    std::cout << '\n';
+    return 0;
+  }
+  std::cerr << "error: unknown model action: " << action << '\n';
+  return 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::ios::sync_with_stdio(false);
+  if (argc < 2) {
+    print_usage(std::cerr);
+    return 2;
+  }
+  const std::string command = argv[1];
+  if (command == "--help" || command == "-h" || command == "help") {
+    print_usage(std::cout);
+    return 0;
+  }
+  if (command == "pack") {
+    return command_pack(argc, argv);
+  }
+  if (command == "decode") {
+    return command_decode(argc, argv);
+  }
+  if (command == "inspect") {
+    return command_inspect(argc, argv);
+  }
+  if (command == "verify") {
+    return command_verify(argc, argv);
+  }
+  if (command == "model") {
+    return command_model(argc, argv);
+  }
+  std::cerr << "error: unknown command: " << command << '\n';
+  print_usage(std::cerr);
+  return 2;
+}

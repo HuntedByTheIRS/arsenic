@@ -1,0 +1,263 @@
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <random>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "arsp/arithmetic.hpp"
+#include "arsp/binary.hpp"
+#include "arsp/coding.hpp"
+#include "arsp/format.hpp"
+#include "arsp/frame.hpp"
+#include "arsp/model.hpp"
+#include "arsp/record.hpp"
+#include "arsp/sha256.hpp"
+#include "arsp/text.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, std::string_view what) {
+  if (!condition) {
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+  }
+}
+
+arsp::Record must_parse(std::string_view line) {
+  arsp::Record record;
+  std::string error;
+  const bool ok = arsp::parse_text_line(line, record, error);
+  if (!ok) {
+    std::cerr << "FAIL: parse " << line << ": " << error << '\n';
+    ++failures;
+    return {};
+  }
+  return record;
+}
+
+void check_same_record(const arsp::Record& a, const arsp::Record& b,
+                       std::string_view what) {
+  check(a.board == b.board, std::string(what) + " board");
+  check(a.score == b.score, std::string(what) + " score");
+  check(a.result_basis == b.result_basis, std::string(what) + " result");
+  check(a.castling == b.castling, std::string(what) + " castling");
+  check(a.ep_file == b.ep_file, std::string(what) + " ep");
+}
+
+void test_sha256_and_hex() {
+  const std::string abc = "abc";
+  const arsp::Sha256Digest digest = arsp::sha256(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(abc.data()), abc.size()));
+  check(arsp::to_hex(digest) ==
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256 abc");
+  std::array<std::uint8_t, 4> bytes{};
+  check(arsp::parse_hex("41525350", bytes), "parse hex");
+  check(bytes[0] == 0x41 && bytes[1] == 0x52 && bytes[2] == 0x53 &&
+            bytes[3] == 0x50,
+        "parse hex values");
+  check(arsp::to_hex(arsp::kShardMagic) == "41525350", "shard magic hex");
+}
+
+void test_arithmetic_roundtrip() {
+  std::mt19937 rng(12345);
+  const std::array<std::uint16_t, 5> frequencies = {1, 2, 10, 100, 32555};
+  std::vector<std::uint32_t> symbols;
+  arsp::ArithmeticEncoder encoder;
+  for (int index = 0; index < 5000; ++index) {
+    const std::uint32_t symbol = rng() % frequencies.size();
+    symbols.push_back(symbol);
+    arsp::encode_symbol(encoder, frequencies.data(), frequencies.size(),
+                        symbol, [](std::uint32_t) { return true; });
+  }
+  const std::vector<std::uint8_t> bytes = encoder.finish();
+  arsp::ArithmeticDecoder decoder(bytes);
+  for (std::size_t index = 0; index < symbols.size(); ++index) {
+    const std::uint32_t symbol = arsp::decode_symbol(
+        decoder, frequencies.data(), frequencies.size(),
+        [](std::uint32_t) { return true; });
+    if (symbol != symbols[index]) {
+      check(false, "arithmetic symbol roundtrip");
+      break;
+    }
+  }
+  check(symbols.size() == 5000, "arithmetic symbol count");
+
+  for (int count = 0; count <= 32; ++count) {
+    const std::uint64_t value =
+        count == 0 ? 0 : (rng() & ((std::uint64_t{1} << count) - 1));
+    arsp::ArithmeticEncoder bit_encoder;
+    bit_encoder.encode_bits(value, count);
+    const std::vector<std::uint8_t> bit_bytes = bit_encoder.finish();
+    arsp::ArithmeticDecoder bit_decoder(bit_bytes);
+    check(bit_decoder.decode_bits(count) == value,
+          "arithmetic bits roundtrip");
+  }
+
+  // Allowed masks: only even symbols are valid.
+  const std::array<std::uint16_t, 8> masked = {3, 5, 7, 11, 13, 17, 19, 23};
+  const auto allowed = [](std::uint32_t value) { return (value & 1u) == 0; };
+  std::vector<std::uint32_t> masked_symbols;
+  arsp::ArithmeticEncoder masked_encoder;
+  for (int index = 0; index < 1000; ++index) {
+    const std::uint32_t symbol = (rng() % 4) * 2;
+    masked_symbols.push_back(symbol);
+    arsp::encode_symbol(masked_encoder, masked.data(), masked.size(), symbol,
+                        allowed);
+  }
+  const std::vector<std::uint8_t> masked_bytes = masked_encoder.finish();
+  arsp::ArithmeticDecoder masked_decoder(masked_bytes);
+  for (const std::uint32_t expected : masked_symbols) {
+    const std::uint32_t symbol = arsp::decode_symbol(
+        masked_decoder, masked.data(), masked.size(), allowed);
+    if (symbol != expected) {
+      check(false, "masked arithmetic roundtrip");
+      break;
+    }
+  }
+}
+
+void test_text_canonicalization() {
+  const std::string start_line =
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0";
+  const arsp::Record start = must_parse(start_line);
+  check(arsp::format_fen(start) ==
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "start FEN");
+  check(arsp::format_text_line(start) ==
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0",
+        "start text");
+  check(start.castling == 0x0F, "start castling bits");
+
+  const arsp::Record flipped =
+      must_parse("4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 50 | 0-1");
+  check(flipped.score == -50, "black to move score negates");
+  check(flipped.result_basis == 10000, "black to move result reflects");
+  check(arsp::format_text_line(flipped) ==
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | -50 | 1-0",
+        "black to move canonical text");
+  check_same_record(flipped, must_parse(arsp::format_text_line(flipped)),
+                    "canonical idempotence");
+
+  const arsp::Record castling_drop =
+      must_parse("4k3/8/8/8/8/8/8/4K3 w KQ - 0 1 | 0 | 1/2-1/2");
+  check(castling_drop.castling == 0, "infeasible castling dropped");
+  check(arsp::format_fen(castling_drop) ==
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+        "infeasible castling FEN");
+
+  const arsp::Record castling_flip =
+      must_parse("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 | 10 | 1-0");
+  check(castling_flip.castling == 0x0F, "castling flips sides");
+  check(castling_flip.score == -10, "castling position score");
+  check(castling_flip.result_basis == 0, "castling position result");
+
+  const arsp::Record ep_keep =
+      must_parse("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 | 0 | 1/2-1/2");
+  check(ep_keep.ep_file == 3, "en passant candidate kept");
+  check(arsp::format_fen(ep_keep) ==
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "en passant FEN");
+  const arsp::Record ep_drop =
+      must_parse("4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1 | 0 | 1/2-1/2");
+  check(ep_drop.ep_file == -1, "en passant without capturer dropped");
+  check(arsp::format_fen(ep_drop) ==
+            "4k3/8/8/3p4/8/8/8/4K3 w - - 0 1",
+        "dropped en passant FEN");
+
+  const arsp::Record decimal =
+      must_parse("4k3/8/8/8/8/8/8/4K3 w - - 0 1 | -12 | 0.2500");
+  check(decimal.result_basis == 2500, "decimal result basis");
+  check(arsp::format_text_line(decimal) ==
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1 | -12 | 0.2500",
+        "decimal result text");
+  const arsp::Record decimal_flipped =
+      must_parse("4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 0 | 0.2500");
+  check(decimal_flipped.result_basis == 7500, "decimal result reflects");
+
+  arsp::Record bad;
+  std::string error;
+  check(!arsp::parse_text_line("not a position | 1 | 1-0", bad, error),
+        "invalid FEN rejected");
+  check(!arsp::parse_text_line("4k3/8/8/8/8/8/8/4K3 w - - 0 1 | x | 1-0",
+                               bad, error),
+        "invalid score rejected");
+  check(arsp::validate_record(start, error), "start validates");
+}
+
+std::vector<arsp::Record> sample_records() {
+  const std::array<std::string_view, 13> lines = {
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0",
+      "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 | -15 | 0-1",
+      "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 | 120 | 1/2-1/2",
+      "4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 50 | 0.2500",
+      "8/8/8/8/8/8/8/4K1k1 w - - 0 1 | -300 | 0-1",
+      "8/8/8/8/8/8/4P3/4K1k1 w - - 0 1 | 50 | 1-0",
+      "8/8/8/8/8/8/4P3/4K1k1 b - - 0 1 | 0 | 1/2-1/2",
+      "8/8/8/8/8/8/4p3/4K1k1 w - - 0 1 | -40 | 0-1",
+      "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1 | 5 | 1-0",
+      "4k3/8/8/8/8/8/8/R3K3 b - - 0 1 | -5 | 0-1",
+      "8/8/8/8/8/8/8/4K1k1 w - - 0 1 | 0 | 1/2-1/2",
+      "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 | 30 | 1/2-1/2",
+      "8/8/8/8/8/8/8/4K1k1 w - - 0 1 | 32767 | 1-0",
+  };
+  std::vector<arsp::Record> records;
+  for (const std::string_view line : lines) {
+    records.push_back(must_parse(line));
+  }
+  return records;
+}
+
+void test_model_and_frame_roundtrip() {
+  const std::vector<arsp::Record> records = sample_records();
+  arsp::ModelTrainer trainer;
+  for (const arsp::Record& record : records) {
+    trainer.add(record);
+  }
+  arsp::Model model = trainer.finish();
+  const std::vector<std::uint8_t> serialized = arsp::serialize_model(model);
+  check(serialized.size() == arsp::kModelFileBytes, "serialized model size");
+  arsp::Model parsed;
+  std::string error;
+  check(arsp::parse_model(serialized, parsed, error),
+        "parse serialized model: " + error);
+  check(parsed.material == model.material, "model material roundtrip");
+
+  arsp::EncodedFrame frame;
+  const bool encoded = arsp::encode_frame(records, model, frame, error);
+  check(encoded, "encode frame: " + error);
+  std::vector<arsp::Record> decoded;
+  error.clear();
+  const bool frame_ok = arsp::decode_frame(frame.bytes, parsed, decoded, error);
+  check(frame_ok, "decode frame: " + error);
+  check(decoded.size() == records.size(), "frame record count");
+  for (std::size_t index = 0; index < records.size() && index < decoded.size();
+       ++index) {
+    check_same_record(records[index], decoded[index],
+                      "frame record " + std::to_string(index));
+  }
+  std::string ignored;
+  check(arsp::encode_frame({}, model, frame, ignored) == false,
+        "empty frame rejected");
+}
+
+}  // namespace
+
+int main() {
+  test_sha256_and_hex();
+  test_arithmetic_roundtrip();
+  test_text_canonicalization();
+  test_model_and_frame_roundtrip();
+  if (failures != 0) {
+    std::cerr << failures << " failure(s)\n";
+    return 1;
+  }
+  std::cout << "arsp core tests passed\n";
+  return 0;
+}

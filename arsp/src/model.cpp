@@ -1,0 +1,408 @@
+#include "arsp/model.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <numeric>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "arsp/binary.hpp"
+#include "arsp/format.hpp"
+#include "arsp/record.hpp"
+#include "arsp/sha256.hpp"
+
+namespace arsp {
+
+namespace {
+
+void normalize_row(const std::uint64_t* counts, std::size_t alphabet,
+                   std::uint16_t* out) {
+  std::uint64_t raw_total = 0;
+  for (std::size_t index = 0; index < alphabet; ++index) {
+    raw_total += counts[index] + 1;
+  }
+
+  std::uint64_t sum = 0;
+  for (std::size_t index = 0; index < alphabet; ++index) {
+    const std::uint64_t raw = counts[index] + 1;
+    std::uint64_t scaled =
+        raw * kModelNormalizeTotal / raw_total;
+    if (scaled < 1) {
+      scaled = 1;
+    }
+    out[index] = static_cast<std::uint16_t>(scaled);
+    sum += scaled;
+  }
+
+  if (sum < kModelNormalizeTotal) {
+    std::vector<std::size_t> order(alphabet);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) {
+                       const std::uint64_t remainder_a =
+                           (counts[a] + 1) * kModelNormalizeTotal % raw_total;
+                       const std::uint64_t remainder_b =
+                           (counts[b] + 1) * kModelNormalizeTotal % raw_total;
+                       if (remainder_a != remainder_b) {
+                         return remainder_a > remainder_b;
+                       }
+                       return a < b;
+                     });
+    std::uint64_t extra = kModelNormalizeTotal - sum;
+    std::size_t index = 0;
+    while (extra > 0) {
+      const std::size_t symbol = order[index % alphabet];
+      if (out[symbol] < 0xFFFFu) {
+        ++out[symbol];
+        --extra;
+      }
+      ++index;
+    }
+  } else if (sum > kModelNormalizeTotal) {
+    std::uint64_t excess = sum - kModelNormalizeTotal;
+    while (excess > 0) {
+      std::size_t best = out[0] > 1 ? 0 : alphabet;
+      for (std::size_t index = 0; index < alphabet; ++index) {
+        if (out[index] > 1 &&
+            (best == alphabet || out[index] > out[best])) {
+          best = index;
+        }
+      }
+      if (best == alphabet) {
+        break;
+      }
+      --out[best];
+      --excess;
+    }
+  }
+}
+
+bool valid_row(const std::uint16_t* row, std::size_t alphabet) {
+  std::uint64_t sum = 0;
+  for (std::size_t index = 0; index < alphabet; ++index) {
+    if (row[index] == 0) {
+      return false;
+    }
+    sum += row[index];
+  }
+  return sum == kModelNormalizeTotal;
+}
+
+std::uint64_t zigzag_value(std::int64_t residual) {
+  if (residual >= 0) {
+    return static_cast<std::uint64_t>(residual) * 2u;
+  }
+  return static_cast<std::uint64_t>(-(residual * 2) - 1);
+}
+
+}  // namespace
+
+ModelTrainer::ModelTrainer() = default;
+
+void ModelTrainer::add(const Record& record) {
+  std::uint64_t occupancy = 0;
+  std::array<std::uint32_t, kPieceSymbols> used{};
+  for (std::size_t square = 0; square < record.board.size(); ++square) {
+    const std::uint8_t code = record.board[square];
+    if (code == 0) {
+      continue;
+    }
+    occupancy |= std::uint64_t{1} << square;
+  }
+  const std::uint32_t piece_count = popcount64(occupancy);
+  ++n_counts_[piece_count];
+
+  std::uint32_t remaining = piece_count;
+  for (std::uint32_t rank = 0; rank < 8; ++rank) {
+    const std::uint8_t byte =
+        static_cast<std::uint8_t>((occupancy >> (rank * 8)) & 0xFFu);
+    const std::uint32_t context = rank * kNModelSymbols + remaining;
+    ++occ_counts_[static_cast<std::size_t>(context) * kOccupancySymbols +
+                  byte];
+    remaining -= popcount8(byte);
+  }
+
+  for (std::size_t square = 0; square < record.board.size(); ++square) {
+    const std::uint8_t code = record.board[square];
+    if (code == 0) {
+      continue;
+    }
+    const std::uint8_t symbol = piece_symbol_of(code);
+    const std::uint32_t context =
+        static_cast<std::uint32_t>(square) * kNModelSymbols + piece_count;
+    ++piece_counts_[static_cast<std::size_t>(context) * kPieceModelSymbols +
+                    symbol];
+    ++used[symbol];
+  }
+
+  const std::uint8_t feasible = feasible_castling_mask(record.board);
+  if (feasible != 0) {
+    const std::uint8_t symbol =
+        compress_castling_symbol(record.castling, feasible);
+    ++castling_counts_[static_cast<std::size_t>(feasible) * kCastlingSymbols +
+                       symbol];
+  }
+
+  const std::uint8_t ep_mask = ep_candidate_mask(record.board);
+  if (ep_mask != 0) {
+    const std::uint8_t symbol =
+        record.ep_file < 0 ? 0
+                           : static_cast<std::uint8_t>(record.ep_file + 1);
+    ++ep_counts_[static_cast<std::size_t>(ep_mask) * kEpSymbols + symbol];
+  }
+
+  const std::int64_t material =
+      material_balance(record.board, material_);
+  const std::uint64_t z = zigzag_value(
+      static_cast<std::int64_t>(record.score) - material);
+  const std::uint32_t bit_length =
+      z == 0 ? 0 : static_cast<std::uint32_t>(std::bit_width(z));
+  ++score_counts_[bit_length];
+
+  const std::uint8_t bucket = score_bucket(record.score);
+  const std::uint32_t result_context =
+      piece_count * kResultBuckets + bucket;
+  std::size_t result_symbol = 3;
+  if (record.result_basis == 0) {
+    result_symbol = 0;
+  } else if (record.result_basis == 5000) {
+    result_symbol = 1;
+  } else if (record.result_basis == 10000) {
+    result_symbol = 2;
+  }
+  ++result_counts_[static_cast<std::size_t>(result_context) * kResultSymbols +
+                   result_symbol];
+}
+
+Model ModelTrainer::finish() const {
+  Model model;
+  model.material = material_;
+  for (std::size_t context = 0; context < kOccupancyRows; ++context) {
+    normalize_row(occ_counts_.data() + context * kOccupancySymbols,
+                  kOccupancySymbols,
+                  model.occ_freq.data() + context * kOccupancySymbols);
+  }
+  for (std::size_t context = 0; context < kPieceRows; ++context) {
+    normalize_row(piece_counts_.data() + context * kPieceModelSymbols,
+                  kPieceModelSymbols,
+                  model.piece_freq.data() + context * kPieceModelSymbols);
+  }
+  for (std::size_t context = 0; context < kCastlingContexts; ++context) {
+    normalize_row(castling_counts_.data() + context * kCastlingSymbols,
+                  kCastlingSymbols,
+                  model.castling_freq.data() + context * kCastlingSymbols);
+  }
+  for (std::size_t context = 0; context < kEpContexts; ++context) {
+    normalize_row(ep_counts_.data() + context * kEpSymbols, kEpSymbols,
+                  model.ep_freq.data() + context * kEpSymbols);
+  }
+  normalize_row(score_counts_.data(), kScoreSymbols,
+                model.score_freq.data());
+  for (std::size_t context = 0; context < kResultContexts; ++context) {
+    normalize_row(result_counts_.data() + context * kResultSymbols,
+                  kResultSymbols,
+                  model.result_freq.data() + context * kResultSymbols);
+  }
+  normalize_row(n_counts_.data(), kNModelSymbols, model.n_freq.data());
+  return model;
+}
+
+std::vector<std::uint8_t> serialize_model(const Model& model) {
+  Bytes out;
+  out.reserve(kModelFileBytes);
+  append_bytes(out, kModelMagic);
+  append_u16(out, kModelVersion);
+  append_u16(out, kSchemaId);
+  append_u16(out, kModelNormalizeTotal);
+  append_u16(out, 0);
+  for (const std::uint16_t value : model.material) {
+    append_u16(out, value);
+  }
+  append_u32(out, static_cast<std::uint32_t>(kModelTableEntries));
+  append_u32(out, 0);
+  while (out.size() < kModelHeaderBytes) {
+    out.push_back(0);
+  }
+  for (const std::uint16_t value : model.n_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.occ_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.piece_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.castling_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.ep_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.score_freq) {
+    append_u16(out, value);
+  }
+  for (const std::uint16_t value : model.result_freq) {
+    append_u16(out, value);
+  }
+  return out;
+}
+
+bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
+                 std::string& error) {
+  if (bytes.size() != kModelFileBytes) {
+    error = "model file size is " + std::to_string(bytes.size()) +
+            ", expected " + std::to_string(kModelFileBytes);
+    return false;
+  }
+  std::size_t offset = 0;
+  for (std::size_t index = 0; index < kModelMagic.size(); ++index) {
+    if (bytes[index] != kModelMagic[index]) {
+      error = "model file has invalid magic";
+      return false;
+    }
+  }
+  offset = kModelMagic.size();
+  std::uint16_t version = 0;
+  std::uint16_t schema = 0;
+  std::uint16_t normalize = 0;
+  std::uint16_t flags = 0;
+  if (!read_u16(bytes, offset, version) || !read_u16(bytes, offset, schema) ||
+      !read_u16(bytes, offset, normalize) ||
+      !read_u16(bytes, offset, flags)) {
+    error = "model header is truncated";
+    return false;
+  }
+  if (version != kModelVersion) {
+    error = "unsupported model version " + std::to_string(version);
+    return false;
+  }
+  if (schema != kSchemaId) {
+    error = "unsupported model schema " + std::to_string(schema);
+    return false;
+  }
+  if (normalize != kModelNormalizeTotal || flags != 0) {
+    error = "invalid model header fields";
+    return false;
+  }
+
+  Model parsed;
+  std::uint32_t material_sum = 0;
+  for (std::size_t index = 0; index < parsed.material.size(); ++index) {
+    std::uint16_t value = 0;
+    if (!read_u16(bytes, offset, value)) {
+      error = "model material table is truncated";
+      return false;
+    }
+    parsed.material[index] = value;
+    material_sum += value;
+  }
+  if (material_sum > 65535u) {
+    error = "model material values exceed 65535";
+    return false;
+  }
+  std::uint32_t table_entries = 0;
+  std::uint32_t reserved = 0;
+  if (!read_u32(bytes, offset, table_entries) ||
+      !read_u32(bytes, offset, reserved)) {
+    error = "model table count is truncated";
+    return false;
+  }
+  if (table_entries != kModelTableEntries || reserved != 0) {
+    error = "invalid model table metadata";
+    return false;
+  }
+  while (offset < kModelHeaderBytes) {
+    if (bytes[offset] != 0) {
+      error = "model reserved header bytes are nonzero";
+      return false;
+    }
+    ++offset;
+  }
+
+  const auto read_table = [&](std::vector<std::uint16_t>& table,
+                              std::size_t rows, std::size_t alphabet,
+                              const char* name) -> bool {
+    for (std::size_t context = 0; context < rows; ++context) {
+      for (std::size_t symbol = 0; symbol < alphabet; ++symbol) {
+        std::uint16_t value = 0;
+        if (!read_u16(bytes, offset, value)) {
+          error = std::string("model ") + name + " table is truncated";
+          return false;
+        }
+        table[context * alphabet + symbol] = value;
+      }
+      if (!valid_row(table.data() + context * alphabet, alphabet)) {
+        error = std::string("model ") + name + " row does not sum to 32768";
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (!read_table(parsed.n_freq, 1, kNModelSymbols, "N") ||
+      !read_table(parsed.occ_freq, kOccupancyRows, kOccupancySymbols,
+                  "occupancy") ||
+      !read_table(parsed.piece_freq, kPieceRows, kPieceModelSymbols,
+                  "pieces") ||
+      !read_table(parsed.castling_freq, kCastlingContexts, kCastlingSymbols,
+                  "castling") ||
+      !read_table(parsed.ep_freq, kEpContexts, kEpSymbols, "en passant") ||
+      !read_table(parsed.score_freq, 1, kScoreSymbols, "score") ||
+      !read_table(parsed.result_freq, kResultContexts, kResultSymbols,
+                  "result")) {
+    return false;
+  }
+  if (offset != bytes.size()) {
+    error = "trailing bytes in model file";
+    return false;
+  }
+  model = std::move(parsed);
+  return true;
+}
+
+bool load_model_file(const std::string& path, Model& model,
+                     std::string& error) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    error = "cannot read " + path;
+    return false;
+  }
+  std::vector<std::uint8_t> bytes(kModelFileBytes);
+  input.read(reinterpret_cast<char*>(bytes.data()),
+             static_cast<std::streamsize>(bytes.size()));
+  if (!input || input.peek() != std::char_traits<char>::eof()) {
+    error = path + ": model file has wrong size";
+    return false;
+  }
+  return parse_model(bytes, model, error);
+}
+
+bool save_model_file(const std::string& path, const Model& model,
+                     std::string& error) {
+  const std::vector<std::uint8_t> bytes = serialize_model(model);
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    error = "cannot write " + path;
+    return false;
+  }
+  output.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+  output.flush();
+  if (!output) {
+    error = "failed while writing " + path;
+    return false;
+  }
+  return true;
+}
+
+Sha256Digest model_sha256(const Model& model) {
+  const std::vector<std::uint8_t> bytes = serialize_model(model);
+  return sha256(bytes);
+}
+
+}  // namespace arsp

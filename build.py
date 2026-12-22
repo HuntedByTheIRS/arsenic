@@ -76,12 +76,12 @@ def main() -> int:
             do_clean = True
         elif arg == "net":
             do_net = True
-        elif arg in ("ratsbane", "arsenic", "datagen"):
+        elif arg in ("ratsbane", "arsenic", "datagen", "arsp"):
             targets.append(arg)
         else:
             print(
                 "usage: build.py [--release] [--sanitizers] [--native] [--pgo] "
-                "[--check] [test] [arsenic|ratsbane|datagen] [-jN|--jobs=N] "
+                "[--check] [test] [arsenic|ratsbane|datagen|arsp] [-jN|--jobs=N] "
                 "[clean] [net]",
                 file=sys.stderr,
             )
@@ -181,6 +181,7 @@ rule run
             ROOT / "libtrioxide" / "sub-build.py",
             ROOT / "engines" / "sub-build.py",
             ROOT / "tools" / "datagen" / "sub-build.py",
+            ROOT / "arsp" / "sub-build.py",
         ):
             result = subprocess.run(
                 [sys.executable, str(script)],
@@ -199,10 +200,10 @@ rule run
             text += result.stdout
 
         text += (
-            "\nbuild all: phony libtrioxide arsenic ratsbane datagen\n"
-            "build tests: phony libtrioxide-test engines-test datagen-test\n"
+            "\nbuild all: phony libtrioxide arsenic ratsbane datagen arsp\n"
+            "build tests: phony libtrioxide-test engines-test datagen-test arsp-test\n"
             "build syntax-check: phony libtrioxide-syntax-check "
-            "engines-syntax-check datagen-syntax-check\n"
+            "engines-syntax-check datagen-syntax-check arsp-syntax-check\n"
             "default all\n"
         )
         ninja_file.write_text(text, encoding="utf-8")

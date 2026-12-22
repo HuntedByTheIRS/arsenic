@@ -1,0 +1,193 @@
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "arsp/format.hpp"
+#include "arsp/manifest.hpp"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, std::string_view what) {
+  if (!condition) {
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+  }
+}
+
+std::string quote(const fs::path& path) {
+  return "\"" + path.string() + "\"";
+}
+
+int run_command(const std::string& command) {
+  return std::system(command.c_str());
+}
+
+fs::path cli_path(const char* argv0) {
+#if defined(_WIN32)
+  const fs::path exe_name = "arsp.exe";
+#else
+  const fs::path exe_name = "arsp";
+#endif
+  std::error_code error;
+  const fs::path resolved = fs::weakly_canonical(fs::path(argv0), error);
+  if (error) {
+    return fs::path(argv0).parent_path().parent_path() / exe_name;
+  }
+  return resolved.parent_path().parent_path() / exe_name;
+}
+
+std::size_t count_lines(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  return static_cast<std::size_t>(std::count(
+      std::istreambuf_iterator<char>(input),
+      std::istreambuf_iterator<char>(), '\n'));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const char* argv0 = argc > 0 ? argv[0] : "arsp";
+  const fs::path cli = cli_path(argv0);
+  std::error_code error;
+  if (!fs::is_regular_file(cli, error)) {
+    std::cerr << "FAIL: missing arsp binary at " << cli.string() << '\n';
+    return 1;
+  }
+
+  const auto stamp =
+      std::chrono::system_clock::now().time_since_epoch().count();
+  const fs::path directory =
+      fs::temp_directory_path() / ("arsp-cli-test-" + std::to_string(stamp));
+  fs::create_directories(directory, error);
+
+  const fs::path input = directory / "positions.txt";
+  {
+    std::ofstream out(input, std::ios::binary | std::ios::trunc);
+    out << "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0\n"
+        << "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 | -15 | 0-1\n"
+        << "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 | 120 | 1/2-1/2\n"
+        << "4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 50 | 0.2500\n"
+        << "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4 | 30 | 1/2-1/2\n"
+        << "8/8/8/8/8/8/4P3/4K1k1 w - - 0 1 | 50 | 1-0\n"
+        << "8/8/8/8/8/8/4p3/4K1k1 w - - 0 1 | -40 | 0-1\n"
+        << "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1 | 5 | 1-0\n";
+  }
+
+  const fs::path model = directory / "model.arspm";
+  const fs::path dataset = directory / "dataset";
+  const std::string cli_q = quote(cli);
+  const std::string model_q = quote(model);
+  const std::string input_q = quote(input);
+  const std::string dataset_q = quote(dataset);
+
+  check(run_command(cli_q + " model train --input " + input_q +
+                    " --output " + model_q) == 0,
+        "cli model train");
+  check(fs::file_size(model, error) == arsp::kModelFileBytes,
+        "cli model file size");
+
+  check(run_command(cli_q + " pack --input " + input_q + " --dataset " +
+                    dataset_q + " --model " + model_q +
+                    " --frame-records 2 --shard-bytes 0") == 0,
+        "cli pack");
+  arsp::DatasetManifest manifest;
+  std::string manifest_error;
+  check(arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                            manifest_error),
+        "cli manifest after pack: " + manifest_error);
+  check(manifest.shards.size() == 1, "cli first pack shard count");
+  check(manifest.positions == 8, "cli first pack positions");
+  check(manifest.shards.size() == 1 && manifest.shards[0].frames == 4,
+        "cli frame count");
+  const std::string first_shard = manifest.shards[0].file;
+  const std::string first_sha = manifest.shards[0].sha256;
+
+  check(run_command(cli_q + " pack --input " + input_q + " --dataset " +
+                    dataset_q + " --model " + model_q +
+                    " --frame-records 2 --shard-bytes 0") == 0,
+        "cli append");
+  check(arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                            manifest_error),
+        "cli manifest after append: " + manifest_error);
+  check(manifest.shards.size() == 2, "cli append shard count");
+  check(manifest.positions == 16, "cli append positions");
+  check(manifest.shards[0].file == first_shard &&
+            manifest.shards[0].sha256 == first_sha,
+        "cli append leaves old shard untouched");
+
+  check(run_command(cli_q + " inspect --dataset " + dataset_q) == 0,
+        "cli inspect dataset");
+  check(run_command(cli_q + " verify --dataset " + dataset_q) == 0,
+        "cli verify dataset");
+
+  const fs::path decoded = directory / "decoded.txt";
+  check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
+                    quote(decoded)) == 0,
+        "cli decode");
+  check(count_lines(decoded) == 16, "cli decode line count");
+  const fs::path limited = directory / "limited.txt";
+  check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
+                    quote(limited) + " --limit 3") == 0,
+        "cli decode limit");
+  check(count_lines(limited) == 3, "cli decode limit count");
+
+  const fs::path shard_file = dataset / manifest.shards[1].file;
+  check(run_command(cli_q + " inspect --shard " + quote(shard_file)) == 0,
+        "cli inspect shard");
+  check(run_command(cli_q + " verify --shard " + quote(shard_file) +
+                    " --model " + model_q) == 0,
+        "cli verify shard");
+
+  // Corrupt a payload byte and expect verification to fail.
+  {
+    std::fstream file(shard_file, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    file.seekg(size / 2);
+    char byte = 0;
+    file.read(&byte, 1);
+    byte = static_cast<char>(byte ^ 0xFF);
+    file.seekp(size / 2);
+    file.write(&byte, 1);
+  }
+  check(run_command(cli_q + " verify --dataset " + dataset_q) != 0,
+        "cli verify detects corrupted shard");
+
+  const fs::path bad_input = directory / "bad.txt";
+  {
+    std::ofstream out(bad_input, std::ios::binary | std::ios::trunc);
+    out << "not a position | 1 | 1-0\n";
+  }
+  check(run_command(cli_q + " pack --input " + quote(bad_input) +
+                    " --dataset " + quote(directory / "bad_dataset") +
+                    " --model " + model_q) != 0,
+        "cli pack rejects invalid input");
+
+  const fs::path empty_input = directory / "empty.txt";
+  {
+    std::ofstream out(empty_input, std::ios::binary | std::ios::trunc);
+  }
+  check(run_command(cli_q + " pack --input " + quote(empty_input) +
+                    " --dataset " + quote(directory / "empty_dataset") +
+                    " --model " + model_q) != 0,
+        "cli pack rejects empty input");
+
+  fs::remove_all(directory, error);
+  if (failures != 0) {
+    std::cerr << failures << " failure(s)\n";
+    return 1;
+  }
+  std::cout << "arsp cli tests passed\n";
+  return 0;
+}

@@ -1,0 +1,485 @@
+#include "arsp/frame.hpp"
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "arsp/arithmetic.hpp"
+#include "arsp/binary.hpp"
+#include "arsp/coding.hpp"
+#include "arsp/format.hpp"
+#include "arsp/model.hpp"
+#include "arsp/record.hpp"
+
+namespace arsp {
+
+namespace {
+
+constexpr std::uint32_t kAllSymbols = 0xFFFFFFFFu;
+
+bool always_allowed(std::uint32_t) { return true; }
+
+std::uint64_t occupancy_of(const Board& board) {
+  std::uint64_t occupancy = 0;
+  for (std::size_t square = 0; square < board.size(); ++square) {
+    if (board[square] != 0) {
+      occupancy |= std::uint64_t{1} << square;
+    }
+  }
+  return occupancy;
+}
+
+std::uint64_t zigzag_value(std::int64_t residual) {
+  if (residual >= 0) {
+    return static_cast<std::uint64_t>(residual) * 2u;
+  }
+  return static_cast<std::uint64_t>(-(residual * 2) - 1);
+}
+
+std::int64_t unzigzag_value(std::uint64_t value) {
+  if ((value & 1u) == 0) {
+    return static_cast<std::int64_t>(value >> 1);
+  }
+  return -static_cast<std::int64_t>((value + 1u) >> 1);
+}
+
+struct ColumnDescriptor {
+  std::uint8_t id = 0;
+  std::uint8_t codec = 0;
+  std::uint16_t reserved = 0;
+  std::uint32_t stored_bytes = 0;
+};
+
+std::vector<std::uint8_t> encode_occupancy_column(
+    std::span<const Record> records, const Model& model) {
+  ArithmeticEncoder encoder;
+  for (const Record& record : records) {
+    const std::uint64_t occupancy = occupancy_of(record.board);
+    const std::uint32_t pieces = popcount64(occupancy);
+    encode_symbol(encoder, model.n_row(), kNModelSymbols, pieces,
+                  always_allowed);
+    std::uint32_t remaining = pieces;
+    for (std::uint32_t rank = 0; rank < 8; ++rank) {
+      const std::uint8_t byte =
+          static_cast<std::uint8_t>((occupancy >> (rank * 8)) & 0xFFu);
+      encode_symbol(encoder, model.occ_row(rank, remaining),
+                    kOccupancySymbols, byte, [remaining](std::uint32_t value) {
+                      return popcount8(static_cast<std::uint8_t>(value)) <=
+                             remaining;
+                    });
+      remaining -= popcount8(byte);
+    }
+  }
+  return encoder.finish();
+}
+
+std::vector<std::uint8_t> encode_pieces_column(
+    std::span<const Record> records, const Model& model) {
+  ArithmeticEncoder encoder;
+  for (const Record& record : records) {
+    const std::uint64_t occupancy = occupancy_of(record.board);
+    const std::uint32_t pieces = popcount64(occupancy);
+    std::array<std::uint32_t, kPieceSymbols> used{};
+    for (std::size_t square = 0; square < record.board.size(); ++square) {
+      if ((occupancy & (std::uint64_t{1} << square)) == 0) {
+        continue;
+      }
+      const std::uint8_t symbol = piece_symbol_of(record.board[square]);
+      encode_symbol(encoder, model.piece_row(static_cast<std::uint32_t>(square),
+                                             pieces),
+                    kPieceModelSymbols, symbol, [&](std::uint32_t candidate) {
+                      return used[candidate] <
+                             kPieceCaps[candidate % kPieceCaps.size()];
+                    });
+      ++used[symbol];
+    }
+  }
+  return encoder.finish();
+}
+
+std::vector<std::uint8_t> encode_meta_column(
+    std::span<const Record> records, const Model& model) {
+  ArithmeticEncoder encoder;
+  for (const Record& record : records) {
+    const std::uint8_t feasible = feasible_castling_mask(record.board);
+    if (feasible != 0) {
+      const std::uint32_t bits = popcount8(feasible);
+      const std::uint32_t allowed_count = 1u << bits;
+      const std::uint8_t symbol =
+          compress_castling_symbol(record.castling, feasible);
+      encode_symbol(encoder, model.castling_row(feasible), kCastlingSymbols,
+                    symbol, [allowed_count](std::uint32_t candidate) {
+                      return candidate < allowed_count;
+                    });
+    }
+    const std::uint8_t ep_mask = ep_candidate_mask(record.board);
+    if (ep_mask != 0) {
+      const std::uint8_t symbol =
+          record.ep_file < 0 ? 0
+                             : static_cast<std::uint8_t>(record.ep_file + 1);
+      encode_symbol(encoder, model.ep_row(ep_mask), kEpSymbols, symbol,
+                    [ep_mask](std::uint32_t candidate) {
+                      return candidate == 0 ||
+                             (candidate >= 1 && candidate <= 8 &&
+                              (ep_mask & (1u << (candidate - 1))) != 0);
+                    });
+    }
+  }
+  return encoder.finish();
+}
+
+std::vector<std::uint8_t> encode_score_column(
+    std::span<const Record> records, const Model& model) {
+  ArithmeticEncoder encoder;
+  for (const Record& record : records) {
+    const std::int64_t material =
+        material_balance(record.board, model.material);
+    const std::uint64_t value = zigzag_value(
+        static_cast<std::int64_t>(record.score) - material);
+    const std::uint32_t bit_length =
+        value == 0 ? 0 : static_cast<std::uint32_t>(std::bit_width(value));
+    encode_symbol(encoder, model.score_row(), kScoreSymbols, bit_length,
+                  always_allowed);
+    if (bit_length > 1) {
+      const std::uint64_t low =
+          value & ((std::uint64_t{1} << (bit_length - 1)) - 1u);
+      encoder.encode_bits(low, static_cast<int>(bit_length - 1));
+    }
+  }
+  return encoder.finish();
+}
+
+std::vector<std::uint8_t> encode_result_column(
+    std::span<const Record> records, const Model& model) {
+  ArithmeticEncoder encoder;
+  for (const Record& record : records) {
+    const std::uint64_t occupancy = occupancy_of(record.board);
+    const std::uint32_t pieces = popcount64(occupancy);
+    const std::uint8_t bucket = score_bucket(record.score);
+    const std::uint32_t context = pieces * kResultBuckets + bucket;
+    std::uint32_t symbol = 3;
+    if (record.result_basis == 0) {
+      symbol = 0;
+    } else if (record.result_basis == 5000) {
+      symbol = 1;
+    } else if (record.result_basis == 10000) {
+      symbol = 2;
+    }
+    encode_symbol(encoder, model.result_row(context), kResultSymbols, symbol,
+                  always_allowed);
+    if (symbol == 3) {
+      encoder.encode_bits(record.result_basis, 16);
+    }
+  }
+  return encoder.finish();
+}
+
+struct FrameHeader {
+  std::uint32_t frame_bytes = 0;
+  std::uint32_t record_count = 0;
+  std::uint16_t column_count = 0;
+  std::uint16_t flags = 0;
+  std::array<ColumnDescriptor, kFrameColumnCount> columns{};
+};
+
+bool parse_frame_descriptors(std::span<const std::uint8_t> bytes,
+                             FrameHeader& header, std::string& error) {
+  if (bytes.size() < kFrameHeaderBytes) {
+    error = "frame header is truncated";
+    return false;
+  }
+  std::size_t offset = 0;
+  if (!read_u32(bytes, offset, header.frame_bytes) ||
+      !read_u32(bytes, offset, header.record_count) ||
+      !read_u16(bytes, offset, header.column_count) ||
+      !read_u16(bytes, offset, header.flags)) {
+    error = "frame header fields are truncated";
+    return false;
+  }
+  if (header.flags != 0 || header.column_count != kFrameColumnCount ||
+      header.record_count == 0) {
+    error = "invalid frame header fields";
+    return false;
+  }
+  if (header.frame_bytes != bytes.size() ||
+      header.frame_bytes < kFrameHeaderBytes) {
+    error = "frame byte count does not match the encoded frame";
+    return false;
+  }
+  std::uint64_t total_payload = 0;
+  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+    ColumnDescriptor& column = header.columns[index];
+    if (offset + kColumnDescriptorBytes > bytes.size()) {
+      error = "column descriptor is truncated";
+      return false;
+    }
+    column.id = bytes[offset++];
+    column.codec = bytes[offset++];
+    std::uint16_t reserved = 0;
+    if (!read_u16(bytes, offset, reserved) ||
+        !read_u32(bytes, offset, column.stored_bytes)) {
+      error = "column descriptor is truncated";
+      return false;
+    }
+    column.reserved = reserved;
+    if (column.id != index + 1 ||
+        column.codec != kCodecStaticArithmetic || column.reserved != 0) {
+      error = "unsupported or invalid column descriptor";
+      return false;
+    }
+    total_payload += column.stored_bytes;
+  }
+  if (kFrameHeaderBytes + total_payload != header.frame_bytes) {
+    error = "frame payload sizes do not add up";
+    return false;
+  }
+  return true;
+}
+
+std::array<std::span<const std::uint8_t>, kFrameColumnCount> column_payloads(
+    std::span<const std::uint8_t> bytes, const FrameHeader& header) {
+  std::array<std::span<const std::uint8_t>, kFrameColumnCount> spans;
+  std::size_t offset = kFrameHeaderBytes;
+  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+    const std::size_t length = header.columns[index].stored_bytes;
+    spans[index] = bytes.subspan(offset, length);
+    offset += length;
+  }
+  return spans;
+}
+
+}  // namespace
+
+bool encode_frame(std::span<const Record> records, const Model& model,
+                  EncodedFrame& output, std::string& error) {
+  if (records.empty()) {
+    error = "frame must contain at least one record";
+    return false;
+  }
+  if (records.size() > std::numeric_limits<std::uint32_t>::max()) {
+    error = "frame record count is too large";
+    return false;
+  }
+  for (std::size_t index = 0; index < records.size(); ++index) {
+    std::string record_error;
+    if (!validate_record(records[index], record_error)) {
+      error = "record " + std::to_string(index) + ": " + record_error;
+      return false;
+    }
+  }
+
+  std::array<std::vector<std::uint8_t>, kFrameColumnCount> payloads;
+  payloads[0] = encode_occupancy_column(records, model);
+  payloads[1] = encode_pieces_column(records, model);
+  payloads[2] = encode_meta_column(records, model);
+  payloads[3] = encode_score_column(records, model);
+  payloads[4] = encode_result_column(records, model);
+
+  std::uint64_t total_bytes = kFrameHeaderBytes;
+  for (const auto& payload : payloads) {
+    total_bytes += payload.size();
+    if (payload.size() > std::numeric_limits<std::uint32_t>::max()) {
+      error = "column payload is too large";
+      return false;
+    }
+  }
+  if (total_bytes > std::numeric_limits<std::uint32_t>::max()) {
+    error = "frame is too large";
+    return false;
+  }
+
+  Bytes bytes;
+  bytes.reserve(static_cast<std::size_t>(total_bytes));
+  append_u32(bytes, static_cast<std::uint32_t>(total_bytes));
+  append_u32(bytes, static_cast<std::uint32_t>(records.size()));
+  append_u16(bytes, static_cast<std::uint16_t>(kFrameColumnCount));
+  append_u16(bytes, 0);
+  for (std::size_t index = 0; index < kFrameColumnCount; ++index) {
+    bytes.push_back(static_cast<std::uint8_t>(index + 1));
+    bytes.push_back(kCodecStaticArithmetic);
+    append_u16(bytes, 0);
+    append_u32(bytes, static_cast<std::uint32_t>(payloads[index].size()));
+  }
+  for (const auto& payload : payloads) {
+    append_bytes(bytes, payload);
+  }
+  output.bytes = std::move(bytes);
+  output.record_count = static_cast<std::uint32_t>(records.size());
+  return true;
+}
+
+bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
+                  std::vector<Record>& records, std::string& error) {
+  FrameHeader header;
+  if (!parse_frame_descriptors(bytes, header, error)) {
+    return false;
+  }
+  const auto payloads = column_payloads(bytes, header);
+  const std::size_t count = header.record_count;
+  records.assign(count, Record{});
+  std::vector<std::uint64_t> occupancies(count, 0);
+  std::vector<std::uint32_t> piece_counts(count, 0);
+
+  {
+    ArithmeticDecoder decoder(payloads[0]);
+    for (std::size_t index = 0; index < count; ++index) {
+      const std::uint32_t pieces = decode_symbol(
+          decoder, model.n_row(), kNModelSymbols, always_allowed);
+      if (pieces > kMaxPieces) {
+        error = "decoded piece count is too large";
+        return false;
+      }
+      std::uint32_t remaining = pieces;
+      std::uint64_t occupancy = 0;
+      for (std::uint32_t rank = 0; rank < 8; ++rank) {
+        const std::uint32_t byte = decode_symbol(
+            decoder, model.occ_row(rank, remaining), kOccupancySymbols,
+            [remaining](std::uint32_t candidate) {
+              return popcount8(static_cast<std::uint8_t>(candidate)) <=
+                     remaining;
+            });
+        occupancy |= static_cast<std::uint64_t>(
+                         static_cast<std::uint8_t>(byte))
+                     << (rank * 8);
+        remaining -= popcount8(static_cast<std::uint8_t>(byte));
+      }
+      if (remaining != 0 || popcount64(occupancy) != pieces) {
+        error = "decoded occupancy does not match the piece count";
+        return false;
+      }
+      occupancies[index] = occupancy;
+      piece_counts[index] = pieces;
+    }
+  }
+
+  {
+    ArithmeticDecoder decoder(payloads[1]);
+    for (std::size_t index = 0; index < count; ++index) {
+      Record& record = records[index];
+      record.board.fill(0);
+      std::array<std::uint32_t, kPieceSymbols> used{};
+      const std::uint64_t occupancy = occupancies[index];
+      for (std::size_t square = 0; square < record.board.size(); ++square) {
+        if ((occupancy & (std::uint64_t{1} << square)) == 0) {
+          continue;
+        }
+        const std::uint32_t symbol = decode_symbol(
+            decoder,
+            model.piece_row(static_cast<std::uint32_t>(square),
+                            piece_counts[index]),
+            kPieceModelSymbols, [&](std::uint32_t candidate) {
+              return used[candidate] <
+                     kPieceCaps[candidate % kPieceCaps.size()];
+            });
+        ++used[symbol];
+        record.board[square] = board_code_of(static_cast<std::uint8_t>(symbol));
+      }
+    }
+  }
+
+  {
+    ArithmeticDecoder decoder(payloads[2]);
+    for (std::size_t index = 0; index < count; ++index) {
+      Record& record = records[index];
+      const std::uint8_t feasible = feasible_castling_mask(record.board);
+      record.castling = 0;
+      if (feasible != 0) {
+        const std::uint32_t bits = popcount8(feasible);
+        const std::uint32_t allowed_count = 1u << bits;
+        const std::uint32_t symbol = decode_symbol(
+            decoder, model.castling_row(feasible), kCastlingSymbols,
+            [allowed_count](std::uint32_t candidate) {
+              return candidate < allowed_count;
+            });
+        record.castling = expand_castling_symbol(
+            static_cast<std::uint8_t>(symbol), feasible);
+      }
+      const std::uint8_t ep_mask = ep_candidate_mask(record.board);
+      record.ep_file = -1;
+      if (ep_mask != 0) {
+        const std::uint32_t symbol = decode_symbol(
+            decoder, model.ep_row(ep_mask), kEpSymbols,
+            [ep_mask](std::uint32_t candidate) {
+              return candidate == 0 ||
+                     (candidate >= 1 && candidate <= 8 &&
+                      (ep_mask & (1u << (candidate - 1))) != 0);
+            });
+        if (symbol != 0) {
+          record.ep_file = static_cast<std::int8_t>(symbol - 1);
+        }
+      }
+    }
+  }
+
+  {
+    ArithmeticDecoder decoder(payloads[3]);
+    for (std::size_t index = 0; index < count; ++index) {
+      Record& record = records[index];
+      const std::uint32_t bit_length = decode_symbol(
+          decoder, model.score_row(), kScoreSymbols, always_allowed);
+      if (bit_length > 33) {
+        error = "decoded score bit length is out of range";
+        return false;
+      }
+      std::uint64_t value = 0;
+      if (bit_length > 0) {
+        const std::uint64_t low =
+            decoder.decode_bits(static_cast<int>(bit_length - 1));
+        value = (std::uint64_t{1} << (bit_length - 1)) | low;
+      }
+      const std::int64_t residual = unzigzag_value(value);
+      const std::int64_t material =
+          material_balance(record.board, model.material);
+      const std::int64_t score = residual + material;
+      if (score < std::numeric_limits<std::int32_t>::min() ||
+          score > std::numeric_limits<std::int32_t>::max()) {
+        error = "decoded score is outside int32";
+        return false;
+      }
+      record.score = static_cast<std::int32_t>(score);
+    }
+  }
+
+  {
+    ArithmeticDecoder decoder(payloads[4]);
+    for (std::size_t index = 0; index < count; ++index) {
+      Record& record = records[index];
+      const std::uint32_t pieces = piece_counts[index];
+      const std::uint8_t bucket = score_bucket(record.score);
+      const std::uint32_t context = pieces * kResultBuckets + bucket;
+      const std::uint32_t symbol =
+          decode_symbol(decoder, model.result_row(context), kResultSymbols,
+                        always_allowed);
+      if (symbol == 0) {
+        record.result_basis = 0;
+      } else if (symbol == 1) {
+        record.result_basis = 5000;
+      } else if (symbol == 2) {
+        record.result_basis = 10000;
+      } else {
+        const std::uint64_t basis = decoder.decode_bits(16);
+        if (basis == 0 || basis == 5000 || basis == 10000 || basis > 10000) {
+          error = "decoded probability result is out of range";
+          return false;
+        }
+        record.result_basis = static_cast<std::uint16_t>(basis);
+      }
+    }
+  }
+
+  for (std::size_t index = 0; index < count; ++index) {
+    std::string record_error;
+    if (!validate_record(records[index], record_error)) {
+      error = "decoded record " + std::to_string(index) + ": " + record_error;
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace arsp
