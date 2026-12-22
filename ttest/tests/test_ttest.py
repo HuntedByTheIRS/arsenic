@@ -2651,6 +2651,31 @@ class TTestCase(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_selfplay_worker_opening_book_detection(self) -> None:
+        from ttest import selfplay_worker
+
+        work = self.data_dir / "worker-books"
+        work.mkdir()
+        book = work / "komodo.bin"
+        book.write_bytes(b"\x00" * 32)
+        self.assertTrue(selfplay_worker.is_polyglot_book(book))
+        self.assertEqual(selfplay_worker.validate_openings(book), "book")
+        self.assertEqual(
+            selfplay_worker.find_openings(str(book), "", "http://test", work),
+            book.resolve(),
+        )
+        binary_name = work / "bookdata"
+        binary_name.write_bytes(b"\x00" * 32)
+        self.assertEqual(selfplay_worker.validate_openings(binary_name), "book")
+        text = work / "openings.txt"
+        text.write_text("e2e4 e7e5\n", encoding="utf-8")
+        self.assertFalse(selfplay_worker.is_polyglot_book(text))
+        self.assertEqual(selfplay_worker.validate_openings(text), "text")
+        bad = work / "bad.bin"
+        bad.write_bytes(b"\x00" * 15)
+        with self.assertRaises(SystemExit):
+            selfplay_worker.validate_openings(bad)
+
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):

@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.4"
+VERSION = "1.5"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -303,6 +303,34 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
     )
 
 
+def is_polyglot_book(path: Path) -> bool:
+    """Return True for a Polyglot book: .bin suffix or binary content."""
+    if path.suffix.lower() == ".bin":
+        return True
+    try:
+        with path.open("rb") as handle:
+            chunk = handle.read(512)
+    except OSError:
+        return False
+    return b"\x00" in chunk
+
+
+def validate_openings(path: Path) -> str:
+    """Check a local openings path and return 'book' or 'text'."""
+    if not is_polyglot_book(path):
+        return "text"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size < 16 or size % 16 != 0:
+        raise SystemExit(
+            f"error: invalid Polyglot opening book {path}: size must be a "
+            "non-zero multiple of 16 bytes"
+        )
+    return "book"
+
+
 def find_openings(
     explicit: str, repo: str, server: str, work_dir: Path
 ) -> Path:
@@ -312,7 +340,10 @@ def find_openings(
         candidate = Path(override).expanduser()
         if not candidate.is_file():
             raise SystemExit(f"error: openings file not found: {candidate}")
-        return candidate.resolve()
+        resolved = candidate.resolve()
+        kind = validate_openings(resolved)
+        log(f"using {kind} openings {resolved}")
+        return resolved
     cached = work_dir / "openings_random.txt"
     try:
         log("downloading canonical openings_random.txt from server")
@@ -343,7 +374,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="",
         help="path to build/datagen/datagen (default: discover or build under --repo)",
     )
-    parser.add_argument("--openings", default="", help="openings file path")
+    parser.add_argument(
+        "--openings", default="", help="openings file path or Polyglot .bin book"
+    )
+    parser.add_argument(
+        "--book-plies",
+        type=int,
+        default=0,
+        help="plies sampled from a Polyglot book (0 uses datagen default 8)",
+    )
     parser.add_argument(
         "--workers",
         type=int,
@@ -546,6 +585,8 @@ def generate_batch(
         "--eval", str(recipe.get("eval", "handcrafted")),
         "--openings", str(openings),
     ]
+    if args.book_plies > 0:
+        command.extend(["--book-plies", str(args.book_plies)])
     log(
         f"batch #{batch_id}: generating {games} games, seed {seed}, "
         f"{workers} workers, nice {args.nice}"
@@ -657,6 +698,9 @@ def run_worker(args: argparse.Namespace) -> int:
         return 2
     if args.batches < 0:
         print("error: --batches must not be negative", file=sys.stderr)
+        return 2
+    if args.book_plies < 0:
+        print("error: --book-plies must not be negative", file=sys.stderr)
         return 2
     if args.minutes < 0:
         print("error: --minutes must not be negative", file=sys.stderr)
