@@ -2014,12 +2014,16 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["contributors_total"], 1)
         self.assertEqual(
             manifest["binary_download_url"],
-            "https://files.example/arsenic-dataset/arsenic-selfplay.data.gz",
+            "http://testserver/selfplay/arsenic-selfplay.data.gz",
         )
         self.assertEqual(
             manifest["download_url"],
-            "https://files.example/arsenic-dataset/arsenic-selfplay.txt.gz",
+            "http://testserver/selfplay/arsenic-selfplay.txt.gz",
         )
+        self.assertNotIn("combined_sha256", manifest)
+        self.assertNotIn("combined_size", manifest)
+        self.assertNotIn("binary_combined_sha256", manifest)
+        self.assertNotIn("binary_combined_size", manifest)
         self.assertEqual(
             manifest["shards"][0]["url"],
             "https://files.example/arsenic-dataset/shards/shard-000001.txt.gz",
@@ -2094,29 +2098,10 @@ class TTestCase(unittest.TestCase):
         saved_manifest = json.loads((published / "manifest.json").read_text())
         self.assertEqual(saved_manifest["positions"], 3)
         self.assertEqual(saved_manifest["version"], 2)
-        combined_file = published / "arsenic-selfplay.txt.gz"
-        self.assertTrue(combined_file.is_file())
-        self.assertEqual(
-            gzip.decompress(combined_file.read_bytes()).decode().splitlines(),
-            [lines[0], lines[1], third_line],
-        )
+        self.assertFalse((published / "arsenic-selfplay.txt.gz").exists())
+        self.assertFalse((published / "arsenic-selfplay.data.gz").exists())
         self.assertTrue((published / "shards" / "shard-000001.txt.gz").is_file())
         self.assertTrue((published / "shards" / "shard-000001.data.gz").is_file())
-        combined_binary_file = published / "arsenic-selfplay.data.gz"
-        self.assertTrue(combined_binary_file.is_file())
-        saved_manifest = json.loads((published / "manifest.json").read_text())
-        self.assertEqual(
-            saved_manifest["combined_sha256"],
-            hashlib.sha256(combined_file.read_bytes()).hexdigest(),
-        )
-        self.assertEqual(saved_manifest["combined_size"], combined_file.stat().st_size)
-        self.assertEqual(
-            saved_manifest["binary_combined_sha256"],
-            hashlib.sha256(combined_binary_file.read_bytes()).hexdigest(),
-        )
-        self.assertEqual(
-            saved_manifest["binary_combined_size"], combined_binary_file.stat().st_size
-        )
         combined = self.client.get("/selfplay/arsenic-selfplay.txt.gz")
         self.assertEqual(combined.status_code, 200)
         self.assertEqual(combined.headers["X-Dataset-Version"], "2")
@@ -2586,7 +2571,8 @@ class TTestCase(unittest.TestCase):
                 requests.clear()
                 run_helper("--format", "bullet", "--out", str(full_binary))
                 self.assertEqual(full_binary.read_bytes(), expected_three)
-                self.assertIn("/arsenic-selfplay.data.gz", requests)
+                self.assertIn("/shards/shard-000001.data.gz", requests)
+                self.assertNotIn("/arsenic-selfplay.data.gz", requests)
 
                 out_arsp = work / "public.arsp"
                 state_arsp = work / "public-arsp.state.json"

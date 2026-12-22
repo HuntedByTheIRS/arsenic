@@ -2266,7 +2266,7 @@ class TTestService:
                 published = None
             if isinstance(published, dict):
                 return published
-        return self._manifest_from_snapshot(self.db.selfplay_snapshot(), {})
+        return self._manifest_from_snapshot(self.db.selfplay_snapshot())
 
     def _selfplay_arsp_binary(self) -> Path | None:
         name = "arsp.exe" if os.name == "nt" else "arsp"
@@ -2460,7 +2460,7 @@ class TTestService:
                 )
 
     def _manifest_from_snapshot(
-        self, snapshot: dict[str, Any], combined: dict[str, Any]
+        self, snapshot: dict[str, Any]
     ) -> dict[str, Any]:
         state = snapshot["state"]
         shards = snapshot["shards"]
@@ -2517,15 +2517,11 @@ class TTestService:
             "duplicates": int(state["duplicates"]),
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
-            "download_url": f"{publish_url}/arsenic-selfplay.txt.gz",
-            "combined_size": int(combined.get("combined_size") or 0),
-            "combined_sha256": str(combined.get("combined_sha256") or ""),
+            "download_url": f"{public_url}/selfplay/arsenic-selfplay.txt.gz",
             "binary_format": selfplay.BULLET_FORMAT,
             "binary_record_bytes": selfplay.BULLET_RECORD_BYTES,
-            "binary_download_url": f"{publish_url}/arsenic-selfplay.data.gz",
+            "binary_download_url": f"{public_url}/selfplay/arsenic-selfplay.data.gz",
             "binary_bytes": sum(entry["binary_bytes"] for entry in binary_entries),
-            "binary_combined_size": int(combined.get("binary_combined_size") or 0),
-            "binary_combined_sha256": str(combined.get("binary_combined_sha256") or ""),
             "binary_shards_count": len(binary_entries),
             "binary_dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["binary_sha256"]) for entry in binary_entries).encode("ascii")
@@ -2878,78 +2874,20 @@ class TTestService:
             "duration_ms": int(batch["duration_ms"]),
         }
 
-    def selfplay_combined_path(self) -> Path:
-        return self.config.selfplay_publish_dir / "arsenic-selfplay.txt.gz"
-
-    def selfplay_binary_combined_path(self) -> Path:
-        return self.config.selfplay_publish_dir / "arsenic-selfplay.data.gz"
-
-    def _write_combined_gzip(
-        self,
-        combined: Path,
-        paths: list[Path],
-    ) -> tuple[int, str]:
-        temporary = combined.with_name(combined.name + f".tmp.{os.getpid()}")
-        hasher = hashlib.sha256()
-        try:
-            with temporary.open("wb") as target:
-                if not paths:
-                    blob = gzip.compress(b"", mtime=0)
-                    hasher.update(blob)
-                    target.write(blob)
-                else:
-                    for path in paths:
-                        with path.open("rb") as source:
-                            while True:
-                                block = source.read(1024 * 1024)
-                                if not block:
-                                    break
-                                hasher.update(block)
-                                target.write(block)
-            size = temporary.stat().st_size
-            os.replace(temporary, combined)
-            return size, hasher.hexdigest()
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-
     def _write_selfplay_publish(self) -> None:
         root = self.config.selfplay_publish_dir
         root.mkdir(parents=True, exist_ok=True)
         snapshot = self.db.selfplay_snapshot()
-        text_paths: list[Path] = []
-        binary_paths: list[Path] = []
         missing: list[str] = []
         for row in snapshot["shards"]:
-            text_path = root / row["shard_path"]
-            if text_path.is_file():
-                text_paths.append(text_path)
-            else:
+            if not (root / row["shard_path"]).is_file():
                 missing.append(str(row["shard_path"]))
-            binary_relative = str(row.get("binary_path") or "")
-            binary_file = root / binary_relative if binary_relative else None
-            if binary_file is not None and binary_file.is_file():
-                binary_paths.append(binary_file)
-            else:
-                missing.append(binary_relative or f"binary shard {row['id']}")
         if missing:
             raise OSError(
                 "refusing to publish manifest while shard files are missing: "
                 + ", ".join(missing[:5])
             )
-        text_size, text_sha = self._write_combined_gzip(
-            self.selfplay_combined_path(), text_paths
-        )
-        binary_size, binary_sha = self._write_combined_gzip(
-            self.selfplay_binary_combined_path(), binary_paths
-        )
-        combined = {
-            "combined_size": text_size,
-            "combined_sha256": text_sha,
-            "binary_combined_size": binary_size,
-            "binary_combined_sha256": binary_sha,
-        }
-        manifest = self._manifest_from_snapshot(snapshot, combined)
+        manifest = self._manifest_from_snapshot(snapshot)
         manifest_tmp = root / f"manifest.json.tmp.{os.getpid()}"
         manifest_tmp.write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

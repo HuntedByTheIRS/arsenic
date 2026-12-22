@@ -1106,128 +1106,27 @@ def _fetch_dataset_shard(
     return raw
 
 
-class _HashingReader:
-    def __init__(self, stream: Any) -> None:
-        self.stream = stream
-        self.hasher = hashlib.sha256()
-        self.bytes = 0
-
-    def read(self, size: int = -1) -> bytes:
-        block = self.stream.read(size)
-        if block:
-            self.hasher.update(block)
-            self.bytes += len(block)
-        return block
-
-
-def _download_combined_once(
-    url: str,
-    out_path: Path,
-    fmt: str,
-    expected_positions: int,
-    timeout: float,
-    expected_sha256: str,
-    expected_size: int,
-) -> tuple[int, int]:
-    temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
-    written = 0
-    try:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": DATASET_USER_AGENT}
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            reader = _HashingReader(response)
-            with gzip.GzipFile(fileobj=reader, mode="rb") as archive, \
-                    temporary.open("wb") as target:
-                started = time.monotonic()
-                last_report = started
-                while True:
-                    block = archive.read(1024 * 1024)
-                    if not block:
-                        break
-                    written += len(block) if fmt == "bullet" else block.count(b"\n")
-                    target.write(block)
-                    now = time.monotonic()
-                    if now - last_report >= 10.0:
-                        unit = "raw bytes" if fmt == "bullet" else "positions"
-                        print(
-                            f"downloading dataset: {written} {unit} ({reader.bytes} compressed bytes)",
-                            file=sys.stderr, flush=True,
-                        )
-                        last_report = now
-            compressed_sha = reader.hasher.hexdigest()
-            compressed_size = reader.bytes
-        if expected_sha256 and compressed_sha != expected_sha256:
-            raise ValueError(
-                f"downloaded archive SHA-256 {compressed_sha} does not match manifest"
-            )
-        if expected_size and compressed_size != expected_size:
-            raise ValueError(
-                f"downloaded {compressed_size} compressed bytes, manifest says {expected_size}"
-            )
-        if fmt == "bullet":
-            expected_raw = expected_positions * DATASET_BINARY_RECORD_BYTES
-            if written != expected_raw:
-                raise ValueError(
-                    f"downloaded {written} raw bytes, manifest says {expected_raw}"
-                )
-            positions = written // DATASET_BINARY_RECORD_BYTES
-        else:
-            positions = written
-            if positions != expected_positions:
-                raise ValueError(
-                    f"downloaded {positions} positions, manifest says {expected_positions}"
-                )
-        os.replace(temporary, out_path)
-        return positions, written
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def _download_combined_dataset(
+def _download_shard_dataset(
     server: str,
     manifest: dict[str, Any],
     out_path: Path,
     fmt: str,
     timeout: float,
 ) -> tuple[int, int]:
-    expected_positions = int(manifest.get("positions") or 0)
-    if fmt == "bullet":
-        if manifest.get("binary_format") != DATASET_BINARY_FORMAT:
-            raise ValueError("dataset manifest does not offer the compact binary format")
-        expected_raw = expected_positions * DATASET_BINARY_RECORD_BYTES
-        if int(manifest.get("binary_bytes") or 0) not in (0, expected_raw):
-            raise ValueError("manifest binary byte count does not match position count")
-        download_url = str(manifest.get("binary_download_url") or "")
-        fallback_url = server + "/selfplay/arsenic-selfplay.data.gz"
-        expected_sha256 = str(manifest.get("binary_combined_sha256") or "")
-        expected_size = int(manifest.get("binary_combined_size") or 0)
-    else:
-        download_url = str(manifest.get("download_url") or "")
-        fallback_url = server + "/selfplay/arsenic-selfplay.txt.gz"
-        expected_sha256 = str(manifest.get("combined_sha256") or "")
-        expected_size = int(manifest.get("combined_size") or 0)
-    if not download_url.startswith(("http://", "https://")):
-        download_url = fallback_url
-    urls = [download_url]
-    if fallback_url != download_url:
-        urls.append(fallback_url)
-    last_error: Exception | None = None
-    for attempt in range(3):
-        for url in urls:
-            try:
-                return _download_combined_once(
-                    url, out_path, fmt, expected_positions, timeout,
-                    expected_sha256, expected_size,
-                )
-            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError,
-                    gzip.BadGzipFile, EOFError) as error:
-                last_error = error
-        if attempt < 2:
-            time.sleep(1.0 + attempt)
-    assert last_error is not None
-    raise last_error
+    shards, expected_positions = _select_dataset_shards(manifest, fmt, server)
+    temporary = out_path.with_name(out_path.name + f".tmp.{os.getpid()}")
+    written = 0
+    try:
+        with temporary.open("wb") as target:
+            for entry in shards:
+                raw = _fetch_dataset_shard(entry, fmt, timeout, server)
+                target.write(raw)
+                written += len(raw)
+        os.replace(temporary, out_path)
+        return expected_positions, written
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _fetch_json_document(
@@ -1817,7 +1716,7 @@ def download_public_dataset(args: argparse.Namespace) -> int:
                     f"({expected_positions} positions, format={fmt}, dataset v{version})"
                 )
         else:
-            positions, written = _download_combined_dataset(
+            positions, written = _download_shard_dataset(
                 server, manifest, out_path, fmt, args.timeout
             )
             print(

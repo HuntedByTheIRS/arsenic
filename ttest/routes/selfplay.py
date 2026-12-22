@@ -53,18 +53,6 @@ def download_dataset():
     state = svc.db.get_selfplay_state()
     version = int(state["version"])
     paths = svc.selfplay_shard_paths()
-    combined = svc.selfplay_combined_path()
-    if combined.is_file():
-        response = send_file(
-            combined,
-            mimetype="application/gzip",
-            as_attachment=True,
-            download_name="arsenic-selfplay.txt.gz",
-            max_age=0,
-        )
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Dataset-Version"] = str(version)
-        return response
     if len(paths) != int(state["shards"]):
         abort(503, description="dataset shards are temporarily unavailable")
     def generate():
@@ -152,18 +140,6 @@ def download_binary_dataset():
     state = svc.db.get_selfplay_state()
     version = int(state["version"])
     paths = svc.selfplay_binary_shard_paths()
-    combined = svc.selfplay_binary_combined_path()
-    if combined.is_file():
-        response = send_file(
-            combined,
-            mimetype="application/gzip",
-            as_attachment=True,
-            download_name="arsenic-selfplay.data.gz",
-            max_age=0,
-        )
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Dataset-Version"] = str(version)
-        return response
     if len(paths) != int(state["shards"]):
         abort(503, description="dataset binary shards are temporarily unavailable")
     def generate():
