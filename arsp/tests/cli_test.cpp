@@ -56,6 +56,15 @@ std::size_t count_lines(const fs::path& path) {
       std::istreambuf_iterator<char>(), '\n'));
 }
 
+bool files_equal(const fs::path& left, const fs::path& right) {
+  std::ifstream left_input(left, std::ios::binary);
+  std::ifstream right_input(right, std::ios::binary);
+  return std::equal(std::istreambuf_iterator<char>(left_input),
+                    std::istreambuf_iterator<char>(),
+                    std::istreambuf_iterator<char>(right_input),
+                    std::istreambuf_iterator<char>());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -141,11 +150,26 @@ int main(int argc, char** argv) {
                     quote(decoded)) == 0,
         "cli decode");
   check(count_lines(decoded) == kInputRecords * 2, "cli decode line count");
+  const fs::path decoded_parallel = directory / "decoded_parallel.txt";
+  check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
+                    quote(decoded_parallel) + " --jobs 2") == 0,
+        "cli decode parallel");
+  check(files_equal(decoded, decoded_parallel),
+        "parallel decode matches sequential output");
+  check(run_command(cli_q + " verify --dataset " + dataset_q +
+                    " --jobs 2") == 0,
+        "cli verify parallel");
   const fs::path limited = directory / "limited.txt";
   check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
                     quote(limited) + " --limit 3") == 0,
         "cli decode limit");
   check(count_lines(limited) == 3, "cli decode limit count");
+  const fs::path limited_parallel = directory / "limited_parallel.txt";
+  check(run_command(cli_q + " decode --dataset " + dataset_q + " --out " +
+                    quote(limited_parallel) + " --limit 3 --jobs 2") == 0,
+        "cli decode limit parallel");
+  check(files_equal(limited, limited_parallel),
+        "parallel limited decode matches sequential output");
   check(run_command(cli_q + " model train --schema 1 --input " + input_q +
                     " --output " + quote(directory / "legacy.arspm")) != 0,
         "cli schema 1 model rejects two-column input");
@@ -221,6 +245,17 @@ int main(int argc, char** argv) {
                             manifest, manifest_error),
         "cli frame dedup manifest: " + manifest_error);
   check(manifest.positions == 6, "cli dedup frame positions");
+  const fs::path parallel_frame_dataset = directory / "dedup_frame_parallel";
+  check(run_command(cli_q + " pack --input " + quote(dedup_input) +
+                    " --dataset " + quote(parallel_frame_dataset) + " --model " +
+                    model_q +
+                    " --frame-records 2 --shard-bytes 0 --dedup frame --jobs 2") ==
+            0,
+        "cli pack dedup frame parallel");
+  check(arsp::load_manifest((parallel_frame_dataset / "manifest.json").string(),
+                            manifest, manifest_error),
+        "cli parallel frame dedup manifest: " + manifest_error);
+  check(manifest.positions == 6, "cli parallel dedup frame positions");
   const fs::path none_dedup_dataset = directory / "dedup_none";
   check(run_command(cli_q + " pack --input " + quote(dedup_input) +
                     " --dataset " + quote(none_dedup_dataset) + " --model " +

@@ -174,6 +174,19 @@ bool ShardWriter::write_frame(std::span<const Record> records,
   if (!encode_frame(records, model, frame, error)) {
     return false;
   }
+  return write_encoded_frame(frame, error);
+}
+
+bool ShardWriter::write_encoded_frame(const EncodedFrame& frame,
+                                      std::string& error) {
+  if (!open_ || finished_) {
+    error = "shard writer is not open";
+    return false;
+  }
+  if (frame.record_count == 0 || frame.bytes.empty()) {
+    error = "encoded frame is empty";
+    return false;
+  }
   if (frame.bytes.size() > 0xFFFFFFFFu) {
     error = "frame is too large";
     return false;

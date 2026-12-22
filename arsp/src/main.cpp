@@ -2,19 +2,25 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -64,12 +70,15 @@ void print_usage(std::ostream& out) {
       << "  --shard-bytes N         start a new shard past this size (default 67108864,\n"
       << "                          0 means one shard for the whole run)\n"
       << "  --dedup none|frame|shard  drop duplicate canonical keys (default frame)\n"
+      << "  --jobs N                frame encoding workers (default hardware threads;\n"
+      << "                          --dedup shard stays single-threaded)\n"
       << "\n"
       << "decode options:\n"
       << "  --dataset DIR | --shard FILE\n"
       << "  --model FILE            model for --shard (default model if omitted)\n"
       << "  --out FILE              output path (default standard output)\n"
       << "  --limit N               stop after N records\n"
+      << "  --jobs N                frame decoding workers (default hardware threads)\n"
       << "\n"
       << "inspect options:\n"
       << "  --dataset DIR | --shard FILE\n"
@@ -77,6 +86,7 @@ void print_usage(std::ostream& out) {
       << "verify options:\n"
       << "  --dataset DIR | --shard FILE\n"
       << "  --model FILE            model for --shard\n"
+      << "  --jobs N                frame verification workers (default hardware threads)\n"
       << "\n"
       << "bullet options:\n"
       << "  --dataset DIR\n"
@@ -146,6 +156,75 @@ std::string format_hex_u64(std::uint64_t value) {
   }
   return arsp::to_hex(bytes);
 }
+
+std::size_t default_jobs() {
+  const unsigned threads = std::thread::hardware_concurrency();
+  return threads == 0 ? 1 : static_cast<std::size_t>(threads);
+}
+
+class ThreadPool {
+ public:
+  explicit ThreadPool(std::size_t workers) {
+    if (workers == 0) {
+      workers = 1;
+    }
+    workers_.reserve(workers);
+    for (std::size_t index = 0; index < workers; ++index) {
+      workers_.emplace_back([this]() { run(); });
+    }
+  }
+
+  ThreadPool(const ThreadPool&) = delete;
+  ThreadPool& operator=(const ThreadPool&) = delete;
+
+  ~ThreadPool() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    condition_.notify_all();
+    for (std::thread& worker : workers_) {
+      worker.join();
+    }
+  }
+
+  template <typename Function>
+  auto submit(Function&& function) -> std::future<std::invoke_result_t<Function>> {
+    using Result = std::invoke_result_t<Function>;
+    auto task = std::make_shared<std::packaged_task<Result()>>(
+        std::forward<Function>(function));
+    std::future<Result> future = task->get_future();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      jobs_.emplace_back([task]() mutable { (*task)(); });
+    }
+    condition_.notify_one();
+    return future;
+  }
+
+ private:
+  void run() {
+    for (;;) {
+      std::function<void()> job;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        condition_.wait(lock, [this]() { return stop_ || !jobs_.empty(); });
+        if (stop_ && jobs_.empty()) {
+          return;
+        }
+        job = std::move(jobs_.front());
+        jobs_.pop_front();
+      }
+      job();
+    }
+  }
+
+  std::vector<std::thread> workers_;
+  std::deque<std::function<void()>> jobs_;
+  std::mutex mutex_;
+  std::condition_variable condition_;
+  bool stop_ = false;
+};
 
 bool ensure_parent_directory(const fs::path& path, std::string& error) {
   if (path.has_parent_path() && !path.parent_path().empty()) {
@@ -466,6 +545,30 @@ bool flush_frame(PackState& state, std::string& error) {
   return true;
 }
 
+struct EncodedFrameResult {
+  bool ok = false;
+  arsp::EncodedFrame frame;
+  std::string error;
+};
+
+bool write_encoded_frame_state(PackState& state, arsp::EncodedFrame&& encoded,
+                               std::string& error) {
+  if (!state.writer) {
+    if (!start_shard(state, error)) {
+      return false;
+    }
+  } else if (state.shard_bytes > 0 &&
+             state.writer->bytes_written() >= state.shard_bytes) {
+    if (!seal_shard(state, error)) {
+      return false;
+    }
+    if (!start_shard(state, error)) {
+      return false;
+    }
+  }
+  return state.writer->write_encoded_frame(encoded, error);
+}
+
 bool read_line_error(std::string_view source, std::uint64_t line_number,
                      const std::string& message, std::string& error) {
   error = std::string(source) + ":" + std::to_string(line_number) + ": " +
@@ -481,6 +584,7 @@ int command_pack(int argc, char** argv) {
   bool have_input = false;
   std::uint64_t frame_records = state.frame_records;
   std::uint64_t shard_bytes = state.shard_bytes;
+  std::uint64_t jobs = default_jobs();
   std::string error;
   for (int index = 2; index < argc; ++index) {
     const std::string flag = argv[index];
@@ -532,6 +636,12 @@ int command_pack(int argc, char** argv) {
         state.dedup_mode = DedupMode::Shard;
       } else {
         std::cerr << "error: --dedup must be none, frame, or shard\n";
+        return 1;
+      }
+    } else if (flag == "--jobs") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, jobs) || jobs == 0) {
+        std::cerr << "error: invalid --jobs value\n";
         return 1;
       }
     } else {
@@ -591,6 +701,43 @@ int command_pack(int argc, char** argv) {
   std::uint64_t line_number = 0;
   std::uint64_t parsed_records = 0;
   bool ok = true;
+  const bool parallel =
+      jobs > 1 && state.dedup_mode != DedupMode::Shard;
+  std::unique_ptr<ThreadPool> pool;
+  std::deque<std::future<EncodedFrameResult>> pending_frames;
+  const std::size_t max_pending =
+      parallel ? std::max<std::size_t>(static_cast<std::size_t>(jobs) * 2, 2)
+               : 0;
+  const Model* model_pointer = &state.model;
+  if (parallel) {
+    pool = std::make_unique<ThreadPool>(static_cast<std::size_t>(jobs));
+    state.frame.reserve(state.frame_records);
+  }
+  const auto submit_frame = [&]() {
+    std::vector<Record> records;
+    records.swap(state.frame);
+    state.frame.reserve(state.frame_records);
+    if (state.dedup_mode == DedupMode::Frame) {
+      state.dedup.clear();
+    }
+    pending_frames.push_back(pool->submit(
+        [records = std::move(records), model_pointer]() mutable {
+          EncodedFrameResult result;
+          result.ok = arsp::encode_frame(records, *model_pointer, result.frame,
+                                         result.error);
+          return result;
+        }));
+  };
+  const auto drain_frame = [&](std::string& drain_error) -> bool {
+    EncodedFrameResult result = pending_frames.front().get();
+    pending_frames.pop_front();
+    if (!result.ok) {
+      drain_error = result.error;
+      return false;
+    }
+    return write_encoded_frame_state(state, std::move(result.frame),
+                                     drain_error);
+  };
   while (std::getline(*input, line)) {
     ++line_number;
     const std::string_view cleaned = trim_view(line);
@@ -622,7 +769,15 @@ int command_pack(int argc, char** argv) {
     }
     state.frame.push_back(record);
     if (state.frame.size() >= state.frame_records) {
-      if (!flush_frame(state, error)) {
+      if (parallel) {
+        submit_frame();
+        if (pending_frames.size() >= max_pending &&
+            !drain_frame(error)) {
+          std::cerr << "error: " << error << '\n';
+          ok = false;
+          break;
+        }
+      } else if (!flush_frame(state, error)) {
         std::cerr << "error: " << error << '\n';
         ok = false;
         break;
@@ -633,7 +788,19 @@ int command_pack(int argc, char** argv) {
     std::cerr << "error: failed while reading " << input_path << '\n';
     ok = false;
   }
-  if (ok && !flush_frame(state, error)) {
+  if (ok && parallel) {
+    if (!state.frame.empty()) {
+      submit_frame();
+    }
+    while (!pending_frames.empty()) {
+      if (!drain_frame(error)) {
+        std::cerr << "error: " << error << '\n';
+        ok = false;
+        break;
+      }
+    }
+  }
+  if (ok && !parallel && !flush_frame(state, error)) {
     std::cerr << "error: " << error << '\n';
     ok = false;
   }
@@ -705,24 +872,136 @@ bool write_record(std::ostream& out, const Record& record) {
   return static_cast<bool>(out);
 }
 
-bool decode_frames(arsp::ShardReader& reader, const Model& model,
-                   std::ostream& out, std::uint64_t limit,
-                   std::uint64_t& written, std::string& error) {
+struct DecodeFrameRef {
+  std::string path;
+  std::uint64_t offset = 0;
+  std::uint32_t frame_bytes = 0;
+  std::uint32_t record_count = 0;
+  const arsp::Model* model = nullptr;
+};
+
+struct DecodedFrameResult {
+  bool ok = false;
   std::vector<Record> records;
-  for (std::uint32_t frame_index = 0; frame_index < reader.frame_count();
-       ++frame_index) {
-    if (!reader.read_frame(frame_index, model, records, error)) {
+  std::string error;
+};
+
+DecodedFrameResult decode_frame_ref(const DecodeFrameRef& ref) {
+  DecodedFrameResult result;
+  std::ifstream input(ref.path, std::ios::binary);
+  if (!input) {
+    result.error = "cannot read " + ref.path;
+    return result;
+  }
+  std::vector<std::uint8_t> bytes(ref.frame_bytes);
+  input.seekg(static_cast<std::streamoff>(ref.offset), std::ios::beg);
+  if (!input) {
+    result.error = "cannot seek in " + ref.path;
+    return result;
+  }
+  if (ref.frame_bytes > 0) {
+    input.read(reinterpret_cast<char*>(bytes.data()),
+               static_cast<std::streamsize>(ref.frame_bytes));
+  }
+  if (!input) {
+    result.error = "cannot read frame from " + ref.path;
+    return result;
+  }
+  result.ok = arsp::decode_frame(bytes, *ref.model, result.records, result.error);
+  if (result.ok && result.records.size() != ref.record_count) {
+    result.ok = false;
+    result.error = "frame record count does not match shard directory";
+  }
+  return result;
+}
+
+void append_frame_refs(const arsp::ShardReader& reader, const std::string& path,
+                       const arsp::Model* model,
+                       std::vector<DecodeFrameRef>& refs) {
+  for (const arsp::FrameDirectoryEntry& entry : reader.directory()) {
+    DecodeFrameRef ref;
+    ref.path = path;
+    ref.offset = entry.frame_offset;
+    ref.frame_bytes = entry.frame_bytes;
+    ref.record_count = entry.record_count;
+    ref.model = model;
+    refs.push_back(std::move(ref));
+  }
+}
+
+bool decode_frame_refs(const std::vector<DecodeFrameRef>& refs,
+                       std::ostream* out, std::uint64_t limit,
+                       std::uint64_t& written, std::size_t jobs,
+                       std::string& error) {
+  if (refs.empty()) {
+    return true;
+  }
+  std::size_t frame_count = refs.size();
+  if (limit > 0) {
+    std::uint64_t planned = 0;
+    std::size_t needed = 0;
+    for (; needed < refs.size() && planned < limit; ++needed) {
+      planned += refs[needed].record_count;
+    }
+    frame_count = needed;
+  }
+  const auto consume = [&](DecodedFrameResult&& result) -> bool {
+    if (!result.ok) {
+      error = result.error;
       return false;
     }
-    for (const Record& record : records) {
+    if (out != nullptr) {
+      for (const Record& record : result.records) {
+        if (limit > 0 && written >= limit) {
+          return true;
+        }
+        if (!write_record(*out, record)) {
+          error = "failed while writing output";
+          return false;
+        }
+        ++written;
+      }
+    }
+    return true;
+  };
+  if (jobs <= 1 || frame_count <= 1) {
+    for (std::size_t index = 0; index < frame_count; ++index) {
+      if (!consume(decode_frame_ref(refs[index]))) {
+        return false;
+      }
       if (limit > 0 && written >= limit) {
         return true;
       }
-      if (!write_record(out, record)) {
-        error = "failed while writing output";
+    }
+    return true;
+  }
+  ThreadPool pool(jobs);
+  const std::size_t max_pending = std::max<std::size_t>(jobs * 2, 2);
+  std::deque<std::future<DecodedFrameResult>> pending;
+  const auto submit = [&](const DecodeFrameRef& ref) {
+    return pool.submit([ref]() { return decode_frame_ref(ref); });
+  };
+  for (std::size_t index = 0; index < frame_count; ++index) {
+    pending.push_back(submit(refs[index]));
+    if (pending.size() >= max_pending) {
+      DecodedFrameResult result = pending.front().get();
+      pending.pop_front();
+      if (!consume(std::move(result))) {
         return false;
       }
-      ++written;
+      if (limit > 0 && written >= limit) {
+        return true;
+      }
+    }
+  }
+  while (!pending.empty()) {
+    DecodedFrameResult result = pending.front().get();
+    pending.pop_front();
+    if (!consume(std::move(result))) {
+      return false;
+    }
+    if (limit > 0 && written >= limit) {
+      return true;
     }
   }
   return true;
@@ -735,6 +1014,7 @@ int command_decode(int argc, char** argv) {
   std::string model_path;
   std::string out_path;
   std::uint64_t limit = 0;
+  std::uint64_t jobs = default_jobs();
   std::string error;
   for (int index = 2; index < argc; ++index) {
     const std::string flag = argv[index];
@@ -769,6 +1049,12 @@ int command_decode(int argc, char** argv) {
         std::cerr << "error: invalid --limit value\n";
         return 1;
       }
+    } else if (flag == "--jobs") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, jobs) || jobs == 0) {
+        std::cerr << "error: invalid --jobs value\n";
+        return 1;
+      }
     } else {
       std::cerr << "error: unknown decode option: " << flag << '\n';
       return 1;
@@ -793,8 +1079,11 @@ int command_decode(int argc, char** argv) {
       return 1;
     }
     std::map<std::string, Model> cache;
+    std::vector<DecodeFrameRef> refs;
+    std::uint64_t planned_records = 0;
+    bool enough = false;
     for (const ShardEntry& entry : manifest.shards) {
-      if (limit > 0 && written >= limit) {
+      if (limit > 0 && planned_records >= limit) {
         break;
       }
       Model* model = nullptr;
@@ -819,11 +1108,28 @@ int command_decode(int argc, char** argv) {
                   << ": shard metadata does not match manifest\n";
         return 1;
       }
-      if (!decode_frames(reader, *model, *output.stream, limit, written,
-                         error)) {
-        std::cerr << "error: " << error << '\n';
-        return 1;
+      for (const arsp::FrameDirectoryEntry& frame : reader.directory()) {
+        if (limit > 0 && planned_records >= limit) {
+          enough = true;
+          break;
+        }
+        DecodeFrameRef ref;
+        ref.path = shard_file.string();
+        ref.offset = frame.frame_offset;
+        ref.frame_bytes = frame.frame_bytes;
+        ref.record_count = frame.record_count;
+        ref.model = model;
+        refs.push_back(std::move(ref));
+        planned_records += frame.record_count;
       }
+      if (enough) {
+        break;
+      }
+    }
+    if (!decode_frame_refs(refs, output.stream, limit, written,
+                           static_cast<std::size_t>(jobs), error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
     }
   } else {
     arsp::ShardReader reader;
@@ -849,8 +1155,10 @@ int command_decode(int argc, char** argv) {
       std::cerr << "error: " << error << '\n';
       return 1;
     }
-    if (!decode_frames(reader, model, *output.stream, limit, written,
-                       error)) {
+    std::vector<DecodeFrameRef> refs;
+    append_frame_refs(reader, shard_path, &model, refs);
+    if (!decode_frame_refs(refs, output.stream, limit, written,
+                           static_cast<std::size_t>(jobs), error)) {
       std::cerr << "error: " << error << '\n';
       return 1;
     }
@@ -954,22 +1262,12 @@ int command_inspect(int argc, char** argv) {
   return 0;
 }
 
-bool verify_shard_records(arsp::ShardReader& reader, const Model& model,
-                          std::string& error) {
-  std::vector<Record> records;
-  for (std::uint32_t index = 0; index < reader.frame_count(); ++index) {
-    if (!reader.read_frame(index, model, records, error)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 int command_verify(int argc, char** argv) {
   const char* argv0 = argc > 0 ? argv[0] : "arsp";
   std::string dataset_path;
   std::string shard_path;
   std::string model_path;
+  std::uint64_t jobs = default_jobs();
   std::string error;
   for (int index = 2; index < argc; ++index) {
     const std::string flag = argv[index];
@@ -992,6 +1290,12 @@ int command_verify(int argc, char** argv) {
         return 1;
       }
       model_path = value;
+    } else if (flag == "--jobs") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, jobs) || jobs == 0) {
+        std::cerr << "error: invalid --jobs value\n";
+        return 1;
+      }
     } else {
       std::cerr << "error: unknown verify option: " << flag << '\n';
       return 1;
@@ -1028,6 +1332,7 @@ int command_verify(int argc, char** argv) {
       }
     }
     std::map<std::string, Model> cache;
+    std::vector<DecodeFrameRef> refs;
     std::uint64_t total_positions = 0;
     std::uint64_t total_bytes = 0;
     for (const ShardEntry& entry : manifest.shards) {
@@ -1071,15 +1376,18 @@ int command_verify(int argc, char** argv) {
                   << ": shard metadata does not match manifest\n";
         return 1;
       }
-      if (!verify_shard_records(reader, *model, error)) {
-        std::cerr << "error: " << shard_file.string() << ": " << error << '\n';
-        return 1;
-      }
+      append_frame_refs(reader, shard_file.string(), model, refs);
       total_positions += entry.positions;
       total_bytes += entry.bytes;
     }
     if (total_positions != manifest.positions) {
       std::cerr << "error: manifest position total does not match shards\n";
+      return 1;
+    }
+    std::uint64_t decoded = 0;
+    if (!decode_frame_refs(refs, nullptr, 0, decoded,
+                           static_cast<std::size_t>(jobs), error)) {
+      std::cerr << "error: " << error << '\n';
       return 1;
     }
     std::cout << "verified " << manifest.shards.size() << " shards, "
@@ -1110,7 +1418,11 @@ int command_verify(int argc, char** argv) {
     std::cerr << "error: " << error << '\n';
     return 1;
   }
-  if (!verify_shard_records(reader, model, error)) {
+  std::vector<DecodeFrameRef> refs;
+  append_frame_refs(reader, shard_path, &model, refs);
+  std::uint64_t decoded = 0;
+  if (!decode_frame_refs(refs, nullptr, 0, decoded,
+                         static_cast<std::size_t>(jobs), error)) {
     std::cerr << "error: " << error << '\n';
     return 1;
   }

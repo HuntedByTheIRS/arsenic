@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "arsp/frame.hpp"
 #include "arsp/model.hpp"
 #include "arsp/record.hpp"
 #include "arsp/sha256.hpp"
@@ -44,6 +45,7 @@ class ShardWriter {
             std::string& error);
   bool write_frame(std::span<const Record> records, const Model& model,
                    std::string& error);
+  bool write_encoded_frame(const EncodedFrame& frame, std::string& error);
   bool finish(std::string& error);
 
   bool is_open() const { return open_; }

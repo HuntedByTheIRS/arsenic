@@ -27,6 +27,13 @@ Measured on 200,000 shuffled positions from
 - Decode to canonical text: 2.47 s, about 81,000 positions per second.
 - Verification with full SHA-256 and decode: 2.29 s.
 
+Frame workers parallelize the arithmetic coding while preserving frame order.
+On a 200,000-line sample from the same file (199,987 positions after frame
+deduplication), `--jobs 8` on a 20-thread machine changed pack from 2.45 s to
+0.64 s, decode from 2.47 s to 0.44 s, and verify from 2.30 s to 0.41 s.
+`--jobs 1` uses the single-thread path, and `--dedup shard` stays single-threaded
+so shard boundaries keep the exact sequential deduplication scope.
+
 At 10.8 bytes per position, a billion positions is about 10.8 GB and three
 billion is about 32 GB. The model file adds 195,664 bytes once per dataset.
 
@@ -46,8 +53,9 @@ ninja -C build arsp-test
 ```
 
 The tests cover the arithmetic coder, text canonicalization, model training and
-roundtrip, frame roundtrip, shard and manifest structure, corruption rejection,
-and the CLI flow for pack, append, decode, inspect, and verify.
+roundtrip, frame roundtrip, shard and manifest structure, dataset writer
+streaming and deduplication, corruption rejection, and the CLI flow for pack,
+append, decode, inspect, and verify, including parallel frame workers.
 
 ## Quick start
 
@@ -81,7 +89,9 @@ occurrence; the default is frame scope, and shard scope covers all frames in
 one sealed shard with a 128-bit in-memory key set. Duplicates across separate
 pack invocations are not tracked globally. Each sealed shard is written to a
 temporary path and renamed after its footer, model file, and manifest entry
-are ready.
+are ready. `--jobs N` sets frame encoding or decoding workers for `pack`,
+`decode`, and `verify` (default: hardware threads); shard-scope dedup keeps
+pack single-threaded for identical shard boundaries.
 
 ## Native datagen output
 
