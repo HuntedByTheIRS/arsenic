@@ -1,5 +1,6 @@
 #include "datagen/openings.hpp"
 
+#include <cctype>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -7,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "trioxide/book.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/move.hpp"
 #include "trioxide/uci.hpp"
@@ -186,6 +188,65 @@ bool load_openings_file(const std::string& path,
     return false;
   }
   return true;
+}
+
+bool is_polyglot_book_file(const std::string& path) {
+  std::string lowered = path;
+  for (char& character : lowered) {
+    character = static_cast<char>(
+        std::tolower(static_cast<unsigned char>(character)));
+  }
+  if (lowered.size() >= 4 &&
+      lowered.compare(lowered.size() - 4, 4, ".bin") == 0) {
+    return true;
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  char buffer[512];
+  input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+  const std::streamsize count = input.gcount();
+  for (std::streamsize index = 0; index < count; ++index) {
+    if (static_cast<unsigned char>(buffer[index]) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<trioxide::book::Book> open_polyglot_book(
+    const std::string& path, const trioxide::position::Position& start,
+    std::string& error) {
+  std::optional<trioxide::book::Book> book = trioxide::book::open_book(path);
+  if (!book.has_value()) {
+    error = "not a valid Polyglot opening book (missing file or size is not "
+            "a multiple of 16 bytes): " + path;
+    return std::nullopt;
+  }
+  if (!trioxide::book::choose_move(*book, start, 0).has_value()) {
+    error = "opening book has no legal move for the starting position: " +
+            path;
+    return std::nullopt;
+  }
+  return book;
+}
+
+Opening sample_book_opening(const trioxide::book::Book& book,
+                            const Opening& start, int max_plies, Rng& rng) {
+  Opening opening = start;
+  opening.name = "book";
+  for (int ply = 0; ply < max_plies; ++ply) {
+    const std::optional<Move> move =
+        trioxide::book::choose_move(book, opening.position, rng.next_u64());
+    if (!move.has_value()) {
+      break;
+    }
+    opening.position.apply_move(*move);
+    opening.keys.push_back(opening.position.key());
+    ++opening.plies;
+  }
+  return opening;
 }
 
 }  // namespace datagen

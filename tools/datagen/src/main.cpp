@@ -26,6 +26,7 @@
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
 #include "datagen/rng.hpp"
+#include "trioxide/book.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/nnue.hpp"
@@ -57,6 +58,7 @@ struct Config {
   int random_plies = 8;
   int random_move_permille = 0;
   int positions_per_game = 32;
+  int book_plies = 8;
   std::uint64_t seed = 20261219;
   int workers = 1;
   std::uint64_t hash_mb = 0;
@@ -96,7 +98,8 @@ void print_usage(std::ostream& out) {
       << "                          instead of the search best with probability N/1000\n"
       << "                          (default 0)\n"
       << "  --positions-per-game N  sample at most N positions per game, 0 all (default 32)\n"
-      << "  --openings FILE         named UCI move lines or FEN lines\n"
+      << "  --openings FILE         named UCI move lines, FEN lines, or a Polyglot .bin book\n"
+      << "  --book-plies N          plies sampled from a Polyglot book (default 8)\n"
       << "  --start-fen FEN         starting position when no openings are loaded\n"
       << "  --seed N                base random seed (default 20261219)\n"
       << "  --workers N             parallel game workers (default 1)\n"
@@ -260,6 +263,11 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
     } else if (argument == "--openings") {
       if (!take_value()) return false;
       config.openings = value;
+    } else if (argument == "--book-plies") {
+      if (!take_value() || !parse_int(value, config.book_plies)) {
+        error = "invalid --book-plies value: " + value;
+        return false;
+      }
     } else if (argument == "--start-fen") {
       if (!take_value()) return false;
       config.start_fen = value;
@@ -356,6 +364,10 @@ bool validate_config(const Config& config, std::string& error) {
   }
   if (config.positions_per_game < 0) {
     error = "--positions-per-game must be non-negative";
+    return false;
+  }
+  if (config.book_plies < 1) {
+    error = "--book-plies must be positive";
     return false;
   }
   if (config.workers < 1) {
@@ -475,8 +487,16 @@ int main(int argc, char** argv) {
     start_opening = datagen::make_fen_opening(*parsed);
   }
   std::vector<datagen::Opening> openings;
+  std::optional<trioxide::book::Book> opening_book;
   if (!config.openings.empty()) {
-    if (!datagen::load_openings_file(config.openings, openings, error)) {
+    if (datagen::is_polyglot_book_file(config.openings)) {
+      opening_book = datagen::open_polyglot_book(
+          config.openings, start_opening.position, error);
+      if (!opening_book.has_value()) {
+        std::cerr << "datagen: " << error << '\n';
+        return 2;
+      }
+    } else if (!datagen::load_openings_file(config.openings, openings, error)) {
       std::cerr << "datagen: " << error << '\n';
       return 2;
     }
@@ -708,7 +728,12 @@ int main(int argc, char** argv) {
           datagen::derive_game_seed(config.seed,
                                     static_cast<std::uint64_t>(game_index)));
       const datagen::Opening* opening = &start_opening;
-      if (!openings.empty()) {
+      datagen::Opening book_opening;
+      if (opening_book.has_value()) {
+        book_opening = datagen::sample_book_opening(
+            *opening_book, start_opening, config.book_plies, rng);
+        opening = &book_opening;
+      } else if (!openings.empty()) {
         opening = &openings[static_cast<std::size_t>(
             rng.below(openings.size()))];
       }

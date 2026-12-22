@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -16,6 +17,7 @@
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
 #include "datagen/rng.hpp"
+#include "trioxide/book.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/move.hpp"
@@ -298,6 +300,142 @@ void test_openings() {
   check(empty.empty(), "empty opening body has no entries");
 }
 
+void write_book_u16(std::ofstream& out, std::uint16_t value) {
+  out.put(static_cast<char>((value >> 8) & 0xFF));
+  out.put(static_cast<char>(value & 0xFF));
+}
+
+void write_book_u32(std::ofstream& out, std::uint32_t value) {
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    out.put(static_cast<char>((value >> shift) & 0xFF));
+  }
+}
+
+void write_book_u64(std::ofstream& out, std::uint64_t value) {
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    out.put(static_cast<char>((value >> shift) & 0xFF));
+  }
+}
+
+void test_polyglot_book(const char* argv0) {
+  using namespace trioxide::types;
+  using trioxide::move::Move;
+  using trioxide::position::Position;
+  namespace fs = std::filesystem;
+  const auto start_position = must_parse(trioxide::fen::kStartFen);
+  const auto stamp =
+      std::chrono::system_clock::now().time_since_epoch().count();
+  const fs::path book_path =
+      fs::temp_directory_path() /
+      ("datagen-book-test-" + std::to_string(stamp) + ".bin");
+  const fs::path text_path =
+      fs::temp_directory_path() /
+      ("datagen-book-test-" + std::to_string(stamp) + ".txt");
+  const fs::path bad_path =
+      fs::temp_directory_path() /
+      ("datagen-book-test-" + std::to_string(stamp) + "-bad.bin");
+  const Move e4(Square::E2, Square::E4, PieceType::None,
+                trioxide::move::MoveFlags::DoublePush);
+  const Move d4(Square::D2, Square::D4, PieceType::None,
+                trioxide::move::MoveFlags::DoublePush);
+  {
+    std::ofstream out(book_path, std::ios::binary);
+    const Key key = trioxide::book::polyglot_key(start_position);
+    write_book_u64(out, key);
+    write_book_u16(out, trioxide::book::encode_move(e4));
+    write_book_u16(out, 1);
+    write_book_u32(out, 0);
+    write_book_u64(out, key);
+    write_book_u16(out, trioxide::book::encode_move(d4));
+    write_book_u16(out, 3);
+    write_book_u32(out, 0);
+  }
+  {
+    std::ofstream out(text_path);
+    out << "e2e4 e7e5\n";
+  }
+  {
+    std::ofstream out(bad_path, std::ios::binary);
+    out.put('\0');
+    out.put('\0');
+  }
+  check(datagen::is_polyglot_book_file(book_path.string()),
+        "detects .bin Polyglot opening book");
+  check(!datagen::is_polyglot_book_file(text_path.string()),
+        "text opening file is not a Polyglot book");
+  std::string error;
+  const auto book =
+      datagen::open_polyglot_book(book_path.string(), start_position, error);
+  check(book.has_value(), "opens Polyglot book: " + error);
+  if (book.has_value()) {
+    const datagen::Opening base = datagen::make_startpos_opening();
+    Position after_e4 = start_position;
+    after_e4.apply_move(e4);
+    Position after_d4 = start_position;
+    after_d4.apply_move(d4);
+    datagen::Rng rng_a(17);
+    datagen::Rng rng_b(17);
+    const datagen::Opening first =
+        datagen::sample_book_opening(*book, base, 4, rng_a);
+    const datagen::Opening second =
+        datagen::sample_book_opening(*book, base, 4, rng_b);
+    check(first.plies == 1, "book walk stops at the last book move");
+    check(first.keys.size() == 2, "book opening keeps start and move keys");
+    check(first.position.side_to_move() == Color::Black,
+          "book opening applies the move");
+    check(first.position.key() == after_e4.key() ||
+              first.position.key() == after_d4.key(),
+          "book opening plays a book move");
+    check(first.position.key() == second.position.key(),
+          "book opening is deterministic per seed");
+    bool saw_e4 = false;
+    bool saw_d4 = false;
+    for (int seed = 0; seed < 64; ++seed) {
+      datagen::Rng rng(static_cast<std::uint64_t>(seed));
+      const datagen::Opening sample =
+          datagen::sample_book_opening(*book, base, 1, rng);
+      saw_e4 = saw_e4 || sample.position.key() == after_e4.key();
+      saw_d4 = saw_d4 || sample.position.key() == after_d4.key();
+    }
+    check(saw_e4 && saw_d4, "book sampling follows move weights");
+    const auto other = must_parse("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+    error.clear();
+    check(!datagen::open_polyglot_book(book_path.string(), other, error)
+               .has_value(),
+          "rejects book with no move for the start position");
+    check(!error.empty(), "missing book move has an error message");
+  }
+  error.clear();
+  check(!datagen::open_polyglot_book(bad_path.string(), start_position, error)
+             .has_value(),
+        "rejects truncated Polyglot book");
+  check(!error.empty(), "truncated book has an error message");
+
+  const fs::path test_binary = fs::weakly_canonical(fs::path(argv0));
+#ifdef _WIN32
+  const fs::path datagen = test_binary.parent_path().parent_path() / "datagen.exe";
+#else
+  const fs::path datagen = test_binary.parent_path().parent_path() / "datagen";
+#endif
+  const fs::path output =
+      fs::temp_directory_path() /
+      ("datagen-book-output-" + std::to_string(stamp) + ".txt");
+  const std::string command =
+      "\"" + datagen.string() + "\" --out \"" + output.string() +
+      "\" --openings \"" + book_path.string() +
+      "\" --book-plies 1 --games 2 --depth 1 --eval handcrafted"
+      " --random-plies 0 --skip-plies 0 --positions-per-game 2 --seed 5";
+  check(std::system(command.c_str()) == 0,
+        "datagen runs with a Polyglot opening book");
+  check(fs::is_regular_file(output) && fs::file_size(output) > 0,
+        "datagen writes positions from a Polyglot opening book");
+  std::error_code ignored;
+  fs::remove(book_path, ignored);
+  fs::remove(text_path, ignored);
+  fs::remove(bad_path, ignored);
+  fs::remove(output, ignored);
+}
+
 void test_games() {
   using namespace trioxide::types;
   trioxide::search::Evaluator evaluator;
@@ -495,6 +633,7 @@ int main(int argc, char** argv) {
   test_merge_and_text_roundtrip();
   test_binary_roundtrip();
   test_openings();
+  test_polyglot_book(argc > 0 ? argv[0] : "datagen_test");
   test_games();
   test_arsp_output(argc > 0 ? argv[0] : "datagen_test");
   if (failures != 0) {
