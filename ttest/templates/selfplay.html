@@ -168,7 +168,7 @@ python3 selfplay_worker.py --stop</code><button type="button" class="btn btn-sm"
       <tbody>
         {% for batch in view.batches[:25] %}
         <tr>
-          <td class="mono">{% if batch.added %}<a href="{{ url_for('selfplay.download_arsp_shard', name='shard-%06d.arsp' % batch.id) }}">#{{ batch.id }}</a>{% else %}#{{ batch.id }}{% endif %}</td>
+          <td class="mono">{% if batch.shard_path and batch.shard_path.startswith('arsp/') %}<a href="{{ url_for('selfplay.download_arsp_shard', name='shard-%06d.arsp' % batch.id) }}">#{{ batch.id }}</a>{% else %}#{{ batch.id }}{% endif %}</td>
           <td>{{ batch.username }}</td>
           <td class="mono">{{ batch.seed }}</td>
           <td>{{ batch.games }}</td>
