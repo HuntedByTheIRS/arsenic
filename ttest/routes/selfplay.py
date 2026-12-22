@@ -87,6 +87,51 @@ def download_dataset():
     return response
 
 
+@bp.get("/selfplay/arsp/manifest.json")
+def download_arsp_manifest():
+    path = service().selfplay_arsp_path("manifest.json")
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/json",
+        as_attachment=False,
+        max_age=0,
+    )
+
+
+@bp.get("/selfplay/arsp/shards/<name>")
+def download_arsp_shard(name: str):
+    if "/" in name or "\\" in name:
+        abort(404)
+    path = service().selfplay_arsp_path(f"shards/{name}")
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=name,
+        max_age=0,
+    )
+
+
+@bp.get("/selfplay/arsp/models/<name>")
+def download_arsp_model(name: str):
+    if "/" in name or "\\" in name:
+        abort(404)
+    path = service().selfplay_arsp_path(f"models/{name}")
+    if path is None:
+        abort(404)
+    return send_file(
+        path,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name=name,
+        max_age=0,
+    )
+
+
 @bp.get("/selfplay/shards/<int:batch_id>.txt.gz")
 def download_shard(batch_id: int):
     path = service().selfplay_shard_path(batch_id)

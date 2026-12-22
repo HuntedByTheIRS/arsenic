@@ -30,6 +30,7 @@ import math
 import os
 import queue
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -913,9 +914,9 @@ def build_dataset_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument(
         "--format",
-        choices=("text", "bullet"),
+        choices=("text", "bullet", "arsp"),
         default="text",
-        help="text: FEN | score | result lines; bullet: 32-byte BulletFormat records",
+        help="text: FEN | score | result lines; bullet: 32-byte BulletFormat records; arsp: compressed ARSP dataset directory",
     )
     parser.add_argument(
         "--incremental",
@@ -1229,6 +1230,400 @@ def _download_combined_dataset(
     raise last_error
 
 
+def _fetch_json_document(
+    urls: list[str], timeout: float
+) -> tuple[dict[str, Any], str]:
+    last_error: Exception | None = None
+    for url in urls:
+        request = urllib.request.Request(
+            url, headers={"User-Agent": DATASET_USER_AGENT}
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=min(timeout, 60.0)
+            ) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON document is not an object")
+            return payload, url
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+            last_error = error
+    assert last_error is not None
+    raise last_error
+
+
+def _valid_arsp_relative(value: Any) -> str:
+    relative = str(value or "")
+    if (
+        not relative
+        or relative.startswith("/")
+        or "\\" in relative
+        or ".." in relative.split("/")
+    ):
+        raise ValueError(f"invalid ARSP relative path {relative!r}")
+    return relative
+
+
+def _arsp_urls(
+    relative: str,
+    bases: list[str],
+    server: str,
+    manifest_models: dict[str, str] | None = None,
+) -> list[str]:
+    urls: list[str] = []
+    if manifest_models and relative in manifest_models:
+        url = manifest_models[relative]
+        if url.startswith(("http://", "https://")):
+            urls.append(url)
+    for base in bases:
+        candidate = base.rstrip("/") + "/" + relative
+        if candidate not in urls:
+            urls.append(candidate)
+    fallback = server.rstrip("/") + "/selfplay/arsp/" + relative
+    if fallback not in urls:
+        urls.append(fallback)
+    return urls
+
+
+def _prepare_arsp_manifest(
+    server: str,
+    top_manifest: dict[str, Any],
+    arsp_manifest_url: str,
+    arsp_manifest: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    if arsp_manifest.get("format") != "arsp":
+        raise ValueError("ARSP manifest has an unexpected format")
+    if int(arsp_manifest.get("version") or 0) != 1:
+        raise ValueError("ARSP manifest version is not supported")
+    raw_models = arsp_manifest.get("models")
+    raw_shards = arsp_manifest.get("shards")
+    if not isinstance(raw_models, list) or not isinstance(raw_shards, list):
+        raise ValueError("ARSP manifest is missing models or shards")
+    base = arsp_manifest_url.rsplit("/", 1)[0]
+    top_models: dict[str, str] = {}
+    raw_top_models = top_manifest.get("arsp_models")
+    if isinstance(raw_top_models, list):
+        for entry in raw_top_models:
+            if isinstance(entry, dict):
+                file = str(entry.get("file") or "")
+                url = str(entry.get("url") or "")
+                if file and url:
+                    top_models[file] = url
+    models: list[dict[str, Any]] = []
+    seen_models: set[str] = set()
+    for raw in raw_models:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid ARSP model entry")
+        relative = _valid_arsp_relative(raw.get("file"))
+        sha = str(raw.get("sha256") or "")
+        if len(sha) != 64:
+            raise ValueError(f"ARSP model {relative} has an invalid SHA-256")
+        size = int(raw.get("bytes") or 0)
+        if size <= 0:
+            raise ValueError(f"ARSP model {relative} has invalid byte count")
+        if relative in seen_models:
+            continue
+        seen_models.add(relative)
+        models.append({
+            "file": relative,
+            "sha256": sha,
+            "bytes": size,
+            "urls": _arsp_urls(relative, [base], server, top_models),
+            "raw": dict(raw),
+        })
+    shards: list[dict[str, Any]] = []
+    seen_shards: set[str] = set()
+    for raw in raw_shards:
+        if not isinstance(raw, dict):
+            raise ValueError("invalid ARSP shard entry")
+        relative = _valid_arsp_relative(raw.get("file"))
+        sha = str(raw.get("sha256") or "")
+        if len(sha) != 64:
+            raise ValueError(f"ARSP shard {relative} has an invalid SHA-256")
+        size = int(raw.get("bytes") or 0)
+        positions = int(raw.get("positions") or 0)
+        if size <= 0 or positions <= 0:
+            raise ValueError(f"ARSP shard {relative} has invalid sizes")
+        if relative in seen_shards:
+            raise ValueError(f"duplicate ARSP shard {relative}")
+        seen_shards.add(relative)
+        shards.append({
+            "file": relative,
+            "sha256": sha,
+            "bytes": size,
+            "positions": positions,
+            "urls": _arsp_urls(relative, [base], server),
+            "raw": dict(raw),
+        })
+    total_positions = sum(entry["positions"] for entry in shards)
+    declared = int(arsp_manifest.get("positions") or 0)
+    if total_positions != declared:
+        raise ValueError(
+            f"ARSP shard positions total {total_positions} does not match {declared}"
+        )
+    return models, shards, total_positions
+
+
+def _load_arsp_state(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(state, dict)
+        or state.get("state_version") != 1
+        or state.get("format") != "arsp"
+        or not isinstance(state.get("shards"), list)
+        or not isinstance(state.get("models"), list)
+    ):
+        return None
+    return state
+
+
+def _arsp_state_current(
+    state: dict[str, Any],
+    out_dir: Path,
+    shards: list[dict[str, Any]],
+) -> bool:
+    old_shards = state["shards"]
+    if len(old_shards) > len(shards):
+        return False
+    for index, old in enumerate(old_shards):
+        current = shards[index]
+        if (
+            old.get("file") != current["file"]
+            or old.get("sha256") != current["sha256"]
+            or int(old.get("bytes") or 0) != current["bytes"]
+            or int(old.get("positions") or 0) != current["positions"]
+        ):
+            return False
+        path = out_dir / current["file"]
+        if not path.is_file() or path.stat().st_size != current["bytes"]:
+            return False
+    for old in state["models"]:
+        if not isinstance(old, dict):
+            return False
+        relative = str(old.get("file") or "")
+        if not relative:
+            return False
+        path = out_dir / relative
+        if not path.is_file() or path.stat().st_size != int(old.get("bytes") or 0):
+            return False
+    return True
+
+
+def _download_arsp_file(
+    entry: dict[str, Any], destination: Path, timeout: float
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(
+        destination.name + f".tmp.{os.getpid()}.{threading.get_ident()}"
+    )
+    last_error: Exception | None = None
+    try:
+        for url in entry["urls"]:
+            request = urllib.request.Request(
+                url, headers={"User-Agent": DATASET_USER_AGENT}
+            )
+            try:
+                hasher = hashlib.sha256()
+                size = 0
+                with urllib.request.urlopen(request, timeout=timeout) as response, \
+                        temporary.open("wb") as target:
+                    while True:
+                        block = response.read(1024 * 1024)
+                        if not block:
+                            break
+                        hasher.update(block)
+                        size += len(block)
+                        target.write(block)
+                if size != entry["bytes"]:
+                    raise ValueError(
+                        f"{entry['file']} is {size} bytes, expected {entry['bytes']}"
+                    )
+                if hasher.hexdigest() != entry["sha256"]:
+                    raise ValueError(f"{entry['file']} SHA-256 mismatch")
+                os.replace(temporary, destination)
+                return
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+                last_error = error
+                temporary.unlink(missing_ok=True)
+        assert last_error is not None
+        raise last_error
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _download_arsp_dataset(
+    server: str, manifest: dict[str, Any], args: argparse.Namespace
+) -> tuple[int, int]:
+    expected_top_positions = int(manifest.get("positions") or 0)
+    manifest_urls: list[str] = []
+    declared_url = str(manifest.get("arsp_manifest_url") or "")
+    if declared_url.startswith(("http://", "https://")):
+        manifest_urls.append(declared_url)
+    fallback_manifest = server + "/selfplay/arsp/manifest.json"
+    if fallback_manifest not in manifest_urls:
+        manifest_urls.append(fallback_manifest)
+    try:
+        arsp_manifest, arsp_manifest_url = _fetch_json_document(
+            manifest_urls, args.timeout
+        )
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+        if expected_top_positions == 0 and args.allow_empty:
+            arsp_manifest = {
+                "format": "arsp",
+                "version": 1,
+                "schema_id": 2,
+                "models": [],
+                "shards": [],
+                "positions": 0,
+            }
+            arsp_manifest_url = fallback_manifest
+        else:
+            raise ValueError("dataset manifest does not offer ARSP format") from error
+    models, shards, positions = _prepare_arsp_manifest(
+        server, manifest, arsp_manifest_url, arsp_manifest
+    )
+    if expected_top_positions and positions != expected_top_positions:
+        raise ValueError(
+            f"ARSP manifest has {positions} positions, expected {expected_top_positions}"
+        )
+    out_dir: Path = args.out
+    state_path = args.state or out_dir.with_name(out_dir.name + ".state.json")
+    state = _load_arsp_state(state_path)
+    if state is not None and not _arsp_state_current(state, out_dir, shards):
+        state = None
+    if state is None:
+        if out_dir.exists():
+            print(f"rebuilding {out_dir}: no usable incremental state", file=sys.stderr)
+            if out_dir.is_dir():
+                shutil.rmtree(out_dir)
+            else:
+                out_dir.unlink()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        state = {
+            "state_version": 1,
+            "format": "arsp",
+            "server": server,
+            "version": 0,
+            "models": [],
+            "shards": [],
+        }
+        _write_dataset_state(state_path, state)
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    known_model_files = {
+        str(entry.get("file") or "") for entry in state["models"] if isinstance(entry, dict)
+    }
+    model_downloaded = False
+    for entry in models:
+        if entry["file"] in known_model_files:
+            continue
+        destination = out_dir / entry["file"]
+        _download_arsp_file(entry, destination, args.timeout)
+        state["models"].append({
+            "file": entry["file"],
+            "sha256": entry["sha256"],
+            "bytes": entry["bytes"],
+        })
+        known_model_files.add(entry["file"])
+        model_downloaded = True
+    if model_downloaded:
+        _write_dataset_state(state_path, state)
+
+    old_count = len(state["shards"])
+    missing = len(shards) - old_count
+    if missing > 0:
+        workers = max(1, min(args.jobs, missing))
+
+        def fetch_entry(index: int) -> dict[str, Any]:
+            entry = shards[index]
+            destination = out_dir / entry["file"]
+            _download_arsp_file(entry, destination, args.timeout)
+            return {
+                "file": entry["file"],
+                "sha256": entry["sha256"],
+                "bytes": entry["bytes"],
+                "positions": entry["positions"],
+            }
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        pending: dict[concurrent.futures.Future[dict[str, Any]], int] = {}
+        completed: dict[int, dict[str, Any]] = {}
+        next_submit = old_count
+        next_commit = old_count
+        last_state = time.monotonic()
+        try:
+            while next_commit < len(shards):
+                while next_submit < len(shards) and len(pending) < workers * 2:
+                    future = executor.submit(fetch_entry, next_submit)
+                    pending[future] = next_submit
+                    next_submit += 1
+                done, _ = concurrent.futures.wait(
+                    pending, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                for future in done:
+                    index = pending.pop(future)
+                    completed[index] = future.result()
+                while next_commit in completed:
+                    entry = completed.pop(next_commit)
+                    state["shards"].append(entry)
+                    positions_done = sum(
+                        int(item.get("positions") or 0)
+                        for item in state["shards"]
+                    )
+                    print(
+                        f"fetched shard {entry['file']} "
+                        f"({positions_done}/{positions} positions)",
+                        flush=True,
+                    )
+                    next_commit += 1
+                    now = time.monotonic()
+                    if now - last_state >= 1.0 and next_commit < len(shards):
+                        _write_dataset_state(state_path, state)
+                        last_state = now
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+            _write_dataset_state(state_path, state)
+            raise
+        else:
+            executor.shutdown(wait=True)
+    state["version"] = int(manifest.get("version") or 0)
+    state["updated_at"] = manifest.get("updated_at")
+    _write_dataset_state(state_path, state)
+    exported = copy.deepcopy(arsp_manifest)
+    exported["models"] = [dict(entry["raw"]) for entry in models]
+    exported["shards"] = [dict(entry["raw"]) for entry in shards]
+    exported["positions"] = positions
+    manifest_path = out_dir / "manifest.json"
+    temporary_manifest = manifest_path.with_name(
+        manifest_path.name + f".tmp.{os.getpid()}"
+    )
+    temporary_manifest.write_text(
+        json.dumps(exported, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(temporary_manifest, manifest_path)
+    added = len(shards) - old_count
+    if added == 0:
+        print(
+            f"dataset v{manifest.get('version', '?')} already up to date in {out_dir} "
+            f"({positions} positions, {len(shards)} shards)"
+        )
+    else:
+        print(
+            f"appended {added} new ARSP shards to {out_dir} "
+            f"({positions} positions, dataset v{manifest.get('version', '?')})"
+        )
+    return positions, sum(entry["bytes"] for entry in shards)
+
+
 def download_public_dataset(args: argparse.Namespace) -> int:
     server = args.server.rstrip("/")
     out_path: Path = args.out
@@ -1244,6 +1639,23 @@ def download_public_dataset(args: argparse.Namespace) -> int:
                 "dataset has no positions yet; wait for contributors or pass --allow-empty"
             )
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "arsp":
+            positions, written = _download_arsp_dataset(server, manifest, args)
+            print(
+                f"wrote {positions} ARSP positions from dataset v{version} to {out_path} "
+                f"(shards={manifest.get('arsp_shards_count', 0)}, bytes={written}, "
+                f"updated={manifest.get('updated_at')})"
+            )
+            if args.manifest is not None:
+                args.manifest.parent.mkdir(parents=True, exist_ok=True)
+                temporary_manifest = args.manifest.with_name(
+                    args.manifest.name + f".tmp.{os.getpid()}"
+                )
+                temporary_manifest.write_text(
+                    json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+                )
+                os.replace(temporary_manifest, args.manifest)
+            return 0
         if args.incremental:
             shards, expected_positions = _select_dataset_shards(manifest, fmt, server)
             state_path = args.state or out_path.with_name(out_path.name + ".state.json")

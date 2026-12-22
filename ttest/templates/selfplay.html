@@ -63,7 +63,7 @@
       <h2>Download the dataset</h2>
       <span class="tag tag-accent">live</span>
     </div>
-    <p class="muted small">The combined download is a single gzip stream containing every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer. The manifest lists per-shard counts, text and binary SHA-256 hashes, URLs, the current recipe, and contributor totals for incremental downloads.</p>
+    <p class="muted small">The combined download is a single gzip stream containing every accepted shard in order. The text stream holds <code>FEN | score | result</code> lines; the compact binary stream holds 32-byte BulletFormat records ready for the Bullet trainer; the ARSP dataset holds compressed immutable shards (about 11 bytes per position) with a shared model file. The manifest lists per-shard counts, hashes, URLs, the current recipe, and contributor totals for incremental downloads.</p>
     <div class="code-copy">
       <code>{{ manifest.download_url }}</code>
     </div>
@@ -73,11 +73,12 @@
     <div class="form-actions">
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_dataset') }}">Download .txt.gz</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_binary_dataset') }}">Download .data.gz</a>
+      <a class="btn btn-sm" href="{{ url_for('selfplay.download_arsp_manifest') }}">ARSP manifest</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
       <a class="btn btn-sm" href="{{ manifest.download_url }}" target="_blank" rel="noopener">Direct dataset URL</a>
     </div>
     <dl class="config-list" style="margin-top: 0.9rem">
-      <dt>Format</dt><dd><code>FEN | score | result</code> gzip text or 32-byte BulletFormat records, gzip binary</dd>
+      <dt>Format</dt><dd><code>FEN | score | result</code> gzip text, 32-byte BulletFormat gzip binary, or compressed ARSP dataset directory</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}</dd>
       <dt>Combined SHA-256</dt><dd class="mono small" title="{{ manifest.combined_sha256 }}">{{ manifest.combined_sha256 or '-' }}</dd>
       <dt>Binary SHA-256</dt><dd class="mono small" title="{{ manifest.binary_combined_sha256 }}">{{ manifest.binary_combined_sha256 or '-' }}</dd>
@@ -91,7 +92,7 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Download the monolithic public dataset as one 32-byte BulletFormat file with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Set <code>NET_FORMAT=text</code> for plain text lines for <code>bullet_data.py</code>.</p>
+    <p>Download the monolithic public dataset as one 32-byte BulletFormat file with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Set <code>NET_FORMAT=text</code> for plain text lines for <code>bullet_data.py</code>, or <code>NET_FORMAT=arsp</code> for the compressed <code>build/nnue/public-selfplay.arsp</code> dataset directory.</p>
     <p class="muted small">Requires an Arsenic checkout, Python 3 for the download, and the Rust trainer built with <code>cargo build --release</code> in <code>tools/nnue/bullet</code>. Export, inspection, and submission use the Python packages from <code>tools/nnue/requirements.txt</code> in <code>~/.venvs/nnue</code>.</p>
     <div class="code-copy"><code id="cmd-train">python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \

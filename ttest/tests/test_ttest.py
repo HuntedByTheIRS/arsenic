@@ -2018,6 +2018,53 @@ class TTestCase(unittest.TestCase):
         )
         self.assertEqual(len(manifest["shards"][0]["binary_sha256"]), 64)
         self.assertEqual(manifest["shards"][0]["binary_bytes"], 2 * 32)
+        if self.service._selfplay_arsp_binary() is not None:
+            self.assertEqual(manifest["arsp_format"], "arsp")
+            self.assertEqual(manifest["arsp_schema_id"], 2)
+            self.assertEqual(manifest["arsp_positions"], 3)
+            self.assertEqual(manifest["arsp_shards_count"], 2)
+            self.assertEqual(
+                manifest["arsp_manifest_url"],
+                "https://files.example/arsenic-dataset/arsp/manifest.json",
+            )
+            arsp_manifest = self.client.get("/selfplay/arsp/manifest.json").get_json()
+            self.assertEqual(arsp_manifest["format"], "arsp")
+            self.assertEqual(arsp_manifest["positions"], 3)
+            self.assertEqual(len(arsp_manifest["shards"]), 2)
+            self.assertEqual(arsp_manifest["shards"][0]["file"],
+                             "shards/shard-000001.arsp")
+            self.assertEqual(
+                self.client.get("/selfplay/arsp/shards/shard-000001.arsp").status_code,
+                200,
+            )
+            arsp_model = arsp_manifest["models"][0]
+            self.assertEqual(
+                self.client.get(
+                    f"/selfplay/arsp/models/{arsp_model['file'].split('/')[-1]}"
+                ).status_code,
+                200,
+            )
+            self.assertTrue(
+                (self.config.selfplay_publish_dir / "arsp" / "manifest.json").is_file()
+            )
+            self.assertTrue(
+                (self.config.selfplay_publish_dir / "arsp" /
+                 arsp_manifest["shards"][1]["file"]).is_file()
+            )
+            import subprocess as _sp
+            verify = _sp.run(
+                [
+                    str(self.service._selfplay_arsp_binary()),
+                    "verify",
+                    "--dataset",
+                    str(self.config.selfplay_publish_dir / "arsp"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+            self.assertIn("verified", verify.stdout)
         published = self.config.selfplay_publish_dir
         saved_manifest = json.loads((published / "manifest.json").read_text())
         self.assertEqual(saved_manifest["positions"], 3)
@@ -2282,6 +2329,42 @@ class TTestCase(unittest.TestCase):
             files["/arsenic-selfplay.txt.gz"] = gzip.compress(
                 "".join(line + "\n" for line in all_lines).encode(), mtime=0
             )
+            arsp_model = b"ARSPMODEL-TEST"
+            arsp_model_sha = hashlib.sha256(arsp_model).hexdigest()
+            arsp_model_rel = f"models/{arsp_model_sha}.arspm"
+            files["/arsp/" + arsp_model_rel] = arsp_model
+            arsp_entries: list[dict[str, Any]] = []
+            for batch_id, lines in enumerate(shard_lines, 1):
+                blob = f"arsp-shard-{batch_id}".encode()
+                relative = f"shards/shard-{batch_id:06d}.arsp"
+                files["/arsp/" + relative] = blob
+                arsp_entries.append({
+                    "file": relative,
+                    "sha256": hashlib.sha256(blob).hexdigest(),
+                    "bytes": len(blob),
+                    "positions": len(lines),
+                    "frames": 1,
+                    "shard_id": f"{batch_id:016x}",
+                    "model": arsp_model_sha,
+                })
+
+            def make_arsp_manifest(count: int) -> dict[str, Any]:
+                selected = arsp_entries[:count]
+                return {
+                    "format": "arsp",
+                    "version": 1,
+                    "schema_id": 2,
+                    "models": [
+                        {
+                            "file": arsp_model_rel,
+                            "sha256": arsp_model_sha,
+                            "bytes": len(arsp_model),
+                        }
+                    ],
+                    "shards": selected,
+                    "positions": sum(item["positions"] for item in selected),
+                }
+
             base_url = ""
 
             def make_manifest(count: int) -> dict[str, Any]:
@@ -2320,6 +2403,25 @@ class TTestCase(unittest.TestCase):
                     "dataset_sha256": hashlib.sha256(
                         "\n".join(item["sha256"] for item in selected).encode()
                     ).hexdigest(),
+                    "arsp_format": "arsp",
+                    "arsp_format_version": 1,
+                    "arsp_schema_id": 2,
+                    "arsp_positions": sum(
+                        item["positions"] for item in arsp_entries[:count]
+                    ),
+                    "arsp_bytes": sum(
+                        item["bytes"] for item in arsp_entries[:count]
+                    ),
+                    "arsp_shards_count": count,
+                    "arsp_manifest_url": base_url + "/arsp/manifest.json",
+                    "arsp_models": [
+                        {
+                            "file": arsp_model_rel,
+                            "sha256": arsp_model_sha,
+                            "bytes": len(arsp_model),
+                            "url": base_url + "/arsp/" + arsp_model_rel,
+                        }
+                    ],
                     "shards": [
                         {
                             "id": item["id"],
@@ -2345,6 +2447,10 @@ class TTestCase(unittest.TestCase):
                     requests.append(self.path)
                     if self.path == "/selfplay/manifest.json":
                         blob = json.dumps(current_manifest).encode()
+                    elif self.path == "/arsp/manifest.json":
+                        blob = json.dumps(
+                            make_arsp_manifest(int(current_manifest.get("version", 0)))
+                        ).encode()
                     else:
                         blob = files.get(self.path)
                         if blob is None:
@@ -2453,6 +2559,72 @@ class TTestCase(unittest.TestCase):
                 run_helper("--format", "bullet", "--out", str(full_binary))
                 self.assertEqual(full_binary.read_bytes(), expected_three)
                 self.assertIn("/arsenic-selfplay.data.gz", requests)
+
+                out_arsp = work / "public.arsp"
+                state_arsp = work / "public-arsp.state.json"
+                saved_arsp_manifest = work / "arsp-top-manifest.json"
+                current_manifest = make_manifest(2)
+                requests.clear()
+                result = run_helper(
+                    "--format", "arsp", "--incremental",
+                    "--out", str(out_arsp), "--state", str(state_arsp),
+                    "--manifest", str(saved_arsp_manifest),
+                )
+                self.assertEqual(
+                    (out_arsp / arsp_model_rel).read_bytes(), arsp_model
+                )
+                self.assertEqual(
+                    (out_arsp / "shards" / "shard-000001.arsp").read_bytes(),
+                    b"arsp-shard-1",
+                )
+                self.assertEqual(
+                    (out_arsp / "shards" / "shard-000002.arsp").read_bytes(),
+                    b"arsp-shard-2",
+                )
+                self.assertFalse((out_arsp / "shards" / "shard-000003.arsp").exists())
+                out_manifest = json.loads((out_arsp / "manifest.json").read_text())
+                self.assertEqual(out_manifest["format"], "arsp")
+                self.assertEqual(out_manifest["positions"], 3)
+                self.assertEqual(len(out_manifest["shards"]), 2)
+                self.assertEqual(out_manifest["shards"][0]["frames"], 1)
+                self.assertEqual(len(out_manifest["models"]), 1)
+                self.assertIn("/arsp/shards/shard-000001.arsp", requests)
+                self.assertIn("/arsp/shards/shard-000002.arsp", requests)
+                self.assertNotIn("/arsp/shards/shard-000003.arsp", requests)
+                arsp_state = json.loads(state_arsp.read_text())
+                self.assertEqual(arsp_state["format"], "arsp")
+                self.assertEqual(len(arsp_state["shards"]), 2)
+                self.assertEqual(
+                    json.loads(saved_arsp_manifest.read_text())["version"], 2
+                )
+
+                current_manifest = make_manifest(3)
+                requests.clear()
+                result = run_helper(
+                    "--format", "arsp", "--incremental",
+                    "--out", str(out_arsp), "--state", str(state_arsp),
+                )
+                self.assertIn("appended 1 new ARSP shards", result.stdout)
+                self.assertTrue(
+                    (out_arsp / "shards" / "shard-000003.arsp").is_file()
+                )
+                self.assertIn("/arsp/shards/shard-000003.arsp", requests)
+                self.assertNotIn("/arsp/shards/shard-000001.arsp", requests)
+                self.assertNotIn("/arsp/models/" + arsp_model_sha + ".arspm", requests)
+                self.assertEqual(
+                    json.loads((out_arsp / "manifest.json").read_text())["positions"],
+                    4,
+                )
+
+                requests.clear()
+                result = run_helper(
+                    "--format", "arsp", "--incremental",
+                    "--out", str(out_arsp), "--state", str(state_arsp),
+                )
+                self.assertIn("already up to date", result.stdout)
+                self.assertFalse(
+                    any(path.startswith("/arsp/shards/") for path in requests)
+                )
             finally:
                 server.shutdown()
                 server.server_close()

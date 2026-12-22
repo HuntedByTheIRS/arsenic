@@ -211,6 +211,20 @@ The equivalent direct compact binary command is:
 
 The binary output is a sequence of 32-byte BulletFormat `ChessBoard` records, the same bytes produced by `bullet_data.py` followed by `arsenic-bullet convert`, with scores clipped to ±10000 and results mapped to 0, 0.5, or 1. It is separate from the text lines (FEN castling, en passant, and move clocks are not part of the BulletFormat record) and can be passed directly to `arsenic-bullet --data` or its `shuffle` subcommand. The manifest lists `shards[].binary_url`, `binary_sha256`, and `binary_bytes` for incremental binary downloads, plus the combined `binary_download_url`; 32 bytes per position keeps raw files and per-record indexing manageable as position counts grow into the high millions and billions.
 
+Trioxide Test also publishes the same dataset as an incremental ARSP directory: `manifest.json` lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP stores about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. `NET_FORMAT=arsp python3 build.py net` downloads `build/nnue/public-selfplay.arsp`, and the direct form is:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/arsenic_nnue.py dataset \
+  --server https://ttest.spectoria.dev \
+  --incremental --format arsp \
+  --out build/nnue/public-selfplay.arsp
+build/arsp/arsp verify --dataset build/nnue/public-selfplay.arsp
+build/arsp/arsp bullet --dataset build/nnue/public-selfplay.arsp \
+  --output build/nnue/public-selfplay.shuf.data --shuffle-seed 1
+```
+
+Rerunning the ARSP download fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. `arsp bullet` converts straight to shuffled BulletFormat for training without a text intermediate, so the compressed shards stay the on-disk copy when storage is tight.
+
 The dataset updates as contributors upload new batches, so rerun the helper before a fresh training run and record the manifest version and shard hashes with the trained network.
 
 A 2026-12-21 run on dataset v488 (13,885,109 unique positions, 488 shards) trained v4 512 hidden with batch 16384, 847 batches per superbatch, cosine 0.001 to 0.00001, WDL 0.0, eval scale 400, and shuffle seed 1. Validation on a disjoint 20,000-position depth-6 HCE set, with no board overlap against the public dataset, improved from loss 0.002655, cp MAE 79.84, and RMSE 135.37 at 1 epoch to 0.001670, 68.48, and 116.04 at 24 epochs (333M training positions). At 30 epochs max output weight reached 127 at loss 0.001631, cp MAE 68.10, and RMSE 115.30. In a 200-game depth-6 match on `tools/openings_random.txt`, the 24-epoch network scored 59.8% (+68.6 Elo, 95% CI +19.7 to +117.6) against the embedded network. The earlier 10M to 20M guidance came from 0.4M to 1.2M pools and under-trains the full public dataset; 24 epochs leaves headroom below the fast-kernel output weight limit of 127.

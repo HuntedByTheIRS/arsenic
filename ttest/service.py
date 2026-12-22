@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from typing import Any
 from . import nnue, selfplay, telemetry
 from .auth import hash_password, token_hash
 from .builds import BuildManager
-from .config import Config, host_target
+from .config import Config, SOURCE_ROOT, host_target
 from .db import TERMINAL_STATUSES, Database
 from .github import GitHubClient, GitHubError
 from .repo import GitError, GitRepo
@@ -76,6 +77,7 @@ class TTestService:
         self._selfplay_lock = threading.Lock()
         try:
             self._backfill_selfplay_binary()
+            self._backfill_selfplay_arsp()
             self._write_selfplay_publish()
         except OSError as error:
             self.note(f"selfplay publish init skipped: {error}")
@@ -2266,6 +2268,176 @@ class TTestService:
                 return published
         return self._manifest_from_snapshot(self.db.selfplay_snapshot(), {})
 
+    def _selfplay_arsp_binary(self) -> Path | None:
+        name = "arsp.exe" if os.name == "nt" else "arsp"
+        candidates: list[Path] = []
+        override = os.environ.get("TTEST_ARSP_BINARY")
+        if override:
+            candidates.append(Path(override))
+        candidates.append(SOURCE_ROOT / "build" / "arsp" / name)
+        for candidate in candidates:
+            if candidate.is_file() and (
+                os.name == "nt" or os.access(candidate, os.X_OK)
+            ):
+                return candidate
+        return None
+
+    def _selfplay_arsp_manifest(self) -> dict[str, Any] | None:
+        path = self._selfplay_root() / "arsp" / "manifest.json"
+        if not path.is_file():
+            return None
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(manifest, dict):
+            return None
+        if manifest.get("format") != "arsp" or not isinstance(manifest.get("shards"), list):
+            return None
+        return manifest
+
+    def _write_selfplay_arsp_batch(
+        self, batch_id: int, lines: list[str]
+    ) -> bool:
+        binary = self._selfplay_arsp_binary()
+        if binary is None or not lines:
+            return False
+        root = self._selfplay_root()
+        arsp_root = root / "arsp"
+        temporary = root / f".arsp-batch-{batch_id}.tmp.{os.getpid()}"
+        if temporary.exists():
+            shutil.rmtree(temporary)
+        try:
+            payload = ("\n".join(lines) + "\n").encode("utf-8")
+            result = subprocess.run(
+                [str(binary), "pack", "--input", "-", "--dataset", str(temporary)],
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=300,
+                check=False,
+            )
+            if result.returncode != 0:
+                detail = result.stderr.decode("utf-8", "replace").strip()
+                raise OSError(f"arsp pack failed: {detail}")
+            temporary_manifest = json.loads(
+                (temporary / "manifest.json").read_text(encoding="utf-8")
+            )
+            if temporary_manifest.get("format") != "arsp":
+                raise OSError("arsp pack produced an unexpected manifest")
+            schema_id = int(temporary_manifest.get("schema_id") or 0)
+            arsp_root.mkdir(parents=True, exist_ok=True)
+            (arsp_root / "models").mkdir(parents=True, exist_ok=True)
+            (arsp_root / "shards").mkdir(parents=True, exist_ok=True)
+            manifest = self._selfplay_arsp_manifest()
+            if manifest is None:
+                manifest = {
+                    "format": "arsp",
+                    "version": int(temporary_manifest.get("version") or 1),
+                    "schema_id": schema_id,
+                    "models": [],
+                    "shards": [],
+                    "positions": 0,
+                }
+            elif int(manifest.get("schema_id") or 0) != schema_id:
+                raise OSError(
+                    f"ARSP dataset schema {manifest.get('schema_id')} does not match {schema_id}"
+                )
+            models = manifest.get("models")
+            if not isinstance(models, list):
+                models = []
+                manifest["models"] = models
+            known_models = {
+                str(entry.get("sha256") or ""): entry
+                for entry in models if isinstance(entry, dict)
+            }
+            for entry in temporary_manifest.get("models", []):
+                if not isinstance(entry, dict):
+                    continue
+                relative = str(entry.get("file") or "")
+                if not relative or relative.startswith("/") or ".." in Path(relative).parts:
+                    raise OSError(f"invalid ARSP model path {relative!r}")
+                source = temporary / relative
+                destination = arsp_root / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                digest = str(entry.get("sha256") or "")
+                if digest not in known_models:
+                    if not destination.is_file() or sha256_file(destination) != digest:
+                        if destination.exists():
+                            destination.unlink()
+                        shutil.copy2(source, destination)
+                    models.append(dict(entry))
+                    known_models[digest] = entry
+            shards = manifest.get("shards")
+            if not isinstance(shards, list):
+                shards = []
+                manifest["shards"] = shards
+            new_shards = [
+                entry for entry in temporary_manifest.get("shards", [])
+                if isinstance(entry, dict)
+            ]
+            for index, entry in enumerate(new_shards):
+                suffix = "" if len(new_shards) == 1 else f"-{index}"
+                relative = f"shards/shard-{batch_id:06d}{suffix}.arsp"
+                source_relative = str(entry.get("file") or "")
+                source = temporary / source_relative
+                if not source.is_file():
+                    raise OSError(f"missing ARSP shard {source_relative!r}")
+                destination = arsp_root / relative
+                shards[:] = [
+                    existing for existing in shards
+                    if not (
+                        isinstance(existing, dict)
+                        and str(existing.get("file") or "") == relative
+                    )
+                ]
+                os.replace(source, destination)
+                shard_entry = dict(entry)
+                shard_entry["file"] = relative
+                shards.append(shard_entry)
+            manifest["positions"] = sum(
+                int(entry.get("positions") or 0)
+                for entry in shards if isinstance(entry, dict)
+            )
+            manifest_path = arsp_root / "manifest.json"
+            temporary_manifest_path = arsp_root / f"manifest.json.tmp.{os.getpid()}"
+            temporary_manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary_manifest_path, manifest_path)
+            return True
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
+
+    def _backfill_selfplay_arsp(self) -> None:
+        if self._selfplay_arsp_binary() is None:
+            return
+        root = self._selfplay_root()
+        state = self.db.get_selfplay_state()
+        manifest = self._selfplay_arsp_manifest()
+        if (
+            manifest is not None
+            and int(manifest.get("positions") or 0) == int(state.get("positions") or 0)
+        ):
+            return
+        for row in self.db.selfplay_shards():
+            batch_id = int(row["id"])
+            shard_path = root / str(row.get("shard_path") or "")
+            if not row.get("shard_path") or not shard_path.is_file():
+                continue
+            try:
+                with gzip.open(shard_path, "rt", encoding="utf-8") as archive:
+                    lines = [
+                        line for line in archive.read().splitlines() if line.strip()
+                    ]
+                if lines:
+                    self._write_selfplay_arsp_batch(batch_id, lines)
+            except Exception as error:  # noqa: BLE001
+                self.note(
+                    f"selfplay ARSP backfill skipped for shard {batch_id}: {error}"
+                )
+
     def _manifest_from_snapshot(
         self, snapshot: dict[str, Any], combined: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2299,6 +2471,19 @@ class TTestService:
                 "created_at": row["completed_at"] or row["created_at"],
             })
         binary_entries = [entry for entry in shard_entries if entry["binary_url"]]
+        arsp_manifest = self._selfplay_arsp_manifest() or {}
+        arsp_models: list[dict[str, Any]] = []
+        arsp_shards: list[dict[str, Any]] = []
+        raw_arsp_models = arsp_manifest.get("models")
+        if isinstance(raw_arsp_models, list):
+            arsp_models = [
+                entry for entry in raw_arsp_models if isinstance(entry, dict)
+            ]
+        raw_arsp_shards = arsp_manifest.get("shards")
+        if isinstance(raw_arsp_shards, list):
+            arsp_shards = [
+                entry for entry in raw_arsp_shards if isinstance(entry, dict)
+            ]
         return {
             "format": "ARSELFPLAY",
             "format_version": 1,
@@ -2324,6 +2509,22 @@ class TTestService:
             "binary_dataset_sha256": hashlib.sha256(
                 "\n".join(str(entry["binary_sha256"]) for entry in binary_entries).encode("ascii")
             ).hexdigest() if binary_entries else "",
+            "arsp_format": "arsp",
+            "arsp_format_version": int(arsp_manifest.get("version") or 1) if arsp_manifest else 1,
+            "arsp_schema_id": int(arsp_manifest.get("schema_id") or 0) if arsp_manifest else 0,
+            "arsp_positions": sum(int(entry.get("positions") or 0) for entry in arsp_shards),
+            "arsp_bytes": sum(int(entry.get("bytes") or 0) for entry in arsp_shards),
+            "arsp_shards_count": len(arsp_shards),
+            "arsp_manifest_url": f"{publish_url}/arsp/manifest.json",
+            "arsp_models": [
+                {
+                    "file": str(entry.get("file") or ""),
+                    "sha256": str(entry.get("sha256") or ""),
+                    "bytes": int(entry.get("bytes") or 0),
+                    "url": f"{publish_url}/arsp/{str(entry.get('file') or '').lstrip('/')}",
+                }
+                for entry in arsp_models if isinstance(entry, dict)
+            ],
             "manifest_url": f"{publish_url}/manifest.json",
             "worker_script_url": f"{public_url}/worker/selfplay_worker.py",
             "openings_url": f"{public_url}/worker/openings_random.txt",
@@ -2541,6 +2742,7 @@ class TTestService:
                 binary_path: Path | None = None
                 binary_bytes = 0
                 binary_sha = ""
+                normalized_lines: list[str] = []
                 recipe_json = json.dumps(recipe, sort_keys=True, separators=(",", ":"))
                 openings_path = self.config.selfplay_openings_path
                 openings_sha = sha256_file(openings_path) if openings_path.is_file() else ""
@@ -2596,6 +2798,13 @@ class TTestService:
                     if binary_path is not None:
                         binary_path.unlink(missing_ok=True)
                     raise
+                if normalized_lines:
+                    try:
+                        self._write_selfplay_arsp_batch(batch_id, normalized_lines)
+                    except Exception as error:  # noqa: BLE001
+                        self.note(
+                            f"selfplay ARSP publish skipped for batch {batch_id}: {error}"
+                        )
                 try:
                     self._write_selfplay_publish()
                 except Exception as error:  # noqa: BLE001
@@ -2745,6 +2954,13 @@ class TTestService:
                 )
             except Exception as error:
                 self.note(f"selfplay binary backfill skipped for shard {row['id']}: {error}")
+
+    def selfplay_arsp_path(self, relative: str) -> Path | None:
+        relative_path = Path(relative)
+        if relative_path.is_absolute() or ".." in relative_path.parts:
+            return None
+        path = self.config.selfplay_publish_dir / "arsp" / relative_path
+        return path if path.is_file() else None
 
     def selfplay_shard_paths(self) -> list[Path]:
         paths: list[Path] = []
