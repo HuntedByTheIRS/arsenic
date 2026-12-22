@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "arsp/binary.hpp"
+#include "arsp/bullet.hpp"
 #include "arsp/dedup.hpp"
 #include "arsp/format.hpp"
 #include "arsp/frame.hpp"
@@ -51,6 +53,7 @@ void print_usage(std::ostream& out) {
       << "  decode   decode a dataset or shard to canonical text lines\n"
       << "  inspect  print dataset or shard metadata\n"
       << "  verify   check checksums and decode every record\n"
+      << "  bullet   convert a dataset to 32-byte BulletFormat records\n"
       << "  model    train or inspect a model file\n"
       << "\n"
       << "pack options:\n"
@@ -74,6 +77,12 @@ void print_usage(std::ostream& out) {
       << "verify options:\n"
       << "  --dataset DIR | --shard FILE\n"
       << "  --model FILE            model for --shard\n"
+      << "\n"
+      << "bullet options:\n"
+      << "  --dataset DIR\n"
+      << "  --output FILE\n"
+      << "  --shuffle-seed N        shuffle frame order and records with seed N\n"
+      << "  --limit N               stop after N records\n"
       << "\n"
       << "model options:\n"
       << "  train --input FILE --output FILE [--schema 1|2] [--limit N]\n"
@@ -1135,6 +1144,188 @@ int command_verify(int argc, char** argv) {
   return 0;
 }
 
+int command_bullet(int argc, char** argv) {
+  std::string dataset_path;
+  std::string output_path;
+  std::uint64_t limit = 0;
+  std::uint64_t shuffle_seed = 0;
+  bool shuffle = false;
+  std::string error;
+  for (int index = 2; index < argc; ++index) {
+    const std::string flag = argv[index];
+    std::string value;
+    if (flag == "--dataset") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      dataset_path = value;
+    } else if (flag == "--output") {
+      if (!take_value(argc, argv, index, flag, value, error)) {
+        std::cerr << "error: " << error << '\n';
+        return 1;
+      }
+      output_path = value;
+    } else if (flag == "--shuffle-seed") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, shuffle_seed)) {
+        std::cerr << "error: invalid --shuffle-seed value\n";
+        return 1;
+      }
+      shuffle = true;
+    } else if (flag == "--limit") {
+      if (!take_value(argc, argv, index, flag, value, error) ||
+          !parse_u64(value, limit)) {
+        std::cerr << "error: invalid --limit value\n";
+        return 1;
+      }
+    } else {
+      std::cerr << "error: unknown bullet option: " << flag << '\n';
+      return 1;
+    }
+  }
+  if (dataset_path.empty() || output_path.empty()) {
+    std::cerr << "error: bullet needs --dataset DIR and --output FILE\n";
+    return 1;
+  }
+  const fs::path dataset(dataset_path);
+  DatasetManifest manifest;
+  if (!arsp::load_manifest((dataset / "manifest.json").string(), manifest,
+                           error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+
+  struct ShardSource {
+    std::unique_ptr<arsp::ShardReader> reader;
+    Model* model = nullptr;
+  };
+  struct FrameRef {
+    std::uint32_t shard = 0;
+    std::uint32_t frame = 0;
+  };
+  std::map<std::string, Model> cache;
+  std::vector<ShardSource> sources;
+  std::vector<FrameRef> frames;
+  sources.reserve(manifest.shards.size());
+  for (const ShardEntry& entry : manifest.shards) {
+    Model* model = nullptr;
+    if (!load_dataset_model(dataset, manifest, entry.model, cache, model,
+                            error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    auto reader = std::make_unique<arsp::ShardReader>();
+    const fs::path shard_file = dataset / entry.file;
+    if (!reader->open(shard_file.string(), error)) {
+      std::cerr << "error: " << error << '\n';
+      return 1;
+    }
+    if (reader->file_size() != entry.bytes ||
+        reader->record_count() != entry.positions ||
+        reader->frame_count() != entry.frames ||
+        reader->header().schema_id != manifest.schema_id ||
+        arsp::to_hex(reader->header().model_sha256) != entry.model ||
+        reader->header().shard_id != entry.shard_id) {
+      std::cerr << "error: " << shard_file.string()
+                << ": shard metadata does not match manifest\n";
+      return 1;
+    }
+    const std::uint32_t source_index =
+        static_cast<std::uint32_t>(sources.size());
+    for (std::uint32_t frame = 0; frame < reader->frame_count(); ++frame) {
+      frames.push_back(FrameRef{source_index, frame});
+    }
+    sources.push_back(ShardSource{std::move(reader), model});
+  }
+
+  std::mt19937_64 rng(shuffle_seed);
+  if (shuffle) {
+    std::shuffle(frames.begin(), frames.end(), rng);
+  }
+
+  const fs::path temporary = fs::path(output_path + ".tmp");
+  if (!ensure_parent_directory(temporary, error)) {
+    std::cerr << "error: " << error << '\n';
+    return 1;
+  }
+  std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    std::cerr << "error: cannot write " << temporary.string() << '\n';
+    return 1;
+  }
+
+  std::uint64_t written = 0;
+  bool ok = true;
+  std::vector<Record> records;
+  std::array<std::uint8_t, arsp::kBulletRecordBytes> bytes{};
+  for (const FrameRef& ref : frames) {
+    if (limit > 0 && written >= limit) {
+      break;
+    }
+    ShardSource& source = sources[ref.shard];
+    if (!source.reader->read_frame(ref.frame, *source.model, records, error)) {
+      std::cerr << "error: " << error << '\n';
+      ok = false;
+      break;
+    }
+    if (shuffle) {
+      std::shuffle(records.begin(), records.end(), rng);
+    }
+    for (const Record& record : records) {
+      if (limit > 0 && written >= limit) {
+        break;
+      }
+      if (!arsp::encode_bullet_record(record, bytes, error)) {
+        std::cerr << "error: " << error << '\n';
+        ok = false;
+        break;
+      }
+      output.write(reinterpret_cast<const char*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+      if (!output) {
+        std::cerr << "error: failed while writing " << temporary.string()
+                  << '\n';
+        ok = false;
+        break;
+      }
+      ++written;
+    }
+    if (!ok) {
+      break;
+    }
+  }
+  output.flush();
+  if (ok && !output) {
+    std::cerr << "error: failed while writing " << temporary.string() << '\n';
+    ok = false;
+  }
+  output.close();
+  if (!ok) {
+    std::error_code remove_error;
+    fs::remove(temporary, remove_error);
+    return 1;
+  }
+  std::error_code rename_error;
+  fs::rename(temporary, output_path, rename_error);
+  if (rename_error) {
+    std::error_code remove_error;
+    fs::remove(output_path, remove_error);
+    rename_error.clear();
+    fs::rename(temporary, output_path, rename_error);
+    if (rename_error) {
+      fs::remove(temporary, remove_error);
+      std::cerr << "error: cannot replace " << output_path << ": "
+                << rename_error.message() << '\n';
+      return 1;
+    }
+  }
+  std::cout << "wrote " << written << " BulletFormat records to "
+            << output_path << " (" << written * arsp::kBulletRecordBytes
+            << " bytes)\n";
+  return 0;
+}
+
 int command_model(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "error: model needs train or inspect\n";
@@ -1323,6 +1514,9 @@ int main(int argc, char** argv) {
   }
   if (command == "verify") {
     return command_verify(argc, argv);
+  }
+  if (command == "bullet") {
+    return command_bullet(argc, argv);
   }
   if (command == "model") {
     return command_model(argc, argv);

@@ -10,6 +10,7 @@
 
 #include "arsp/arithmetic.hpp"
 #include "arsp/binary.hpp"
+#include "arsp/bullet.hpp"
 #include "arsp/coding.hpp"
 #include "arsp/dedup.hpp"
 #include "arsp/format.hpp"
@@ -258,6 +259,30 @@ std::vector<arsp::Record> sample_records() {
   return records;
 }
 
+void test_bullet_encoding() {
+  const std::vector<std::pair<std::string_view, std::string_view>> cases = {
+      {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 25 | 1-0",
+       "ffff00000000ffff1342253100000000888888889bcaadb91900020404000000"},
+      {"r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 | -15 | 0-1",
+       "910000000000009153b3bd000000000000000000000000000f00020404000000"},
+      {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 | 120 | 1/2-1/2",
+       "100000001800001085d000000000000000000000000000007800010404000000"},
+      {"4k3/8/8/8/8/8/8/4K3 b - - 0 1 | 50 | 0.2500",
+       "1000000000000010d5000000000000000000000000000000ceff020404000000"},
+      {"4k3/8/8/8/8/8/8/4K3 w - - 0 1 | 0.75",
+       "1000000000000010d50000000000000000000000000000002a01010404000000"},
+  };
+  for (const auto& [line, expected] : cases) {
+    const arsp::Record record = must_parse(line);
+    std::array<std::uint8_t, arsp::kBulletRecordBytes> bytes{};
+    std::string error;
+    const bool ok = arsp::encode_bullet_record(record, bytes, error);
+    check(ok, "bullet encode: " + error);
+    check(arsp::to_hex(bytes) == expected,
+          "bullet encoding for " + std::string(line));
+  }
+}
+
 void test_model_and_frame_roundtrip() {
   const std::vector<arsp::Record> records = sample_records();
   arsp::ModelTrainer trainer;
@@ -332,6 +357,7 @@ int main() {
   test_arithmetic_roundtrip();
   test_text_canonicalization();
   test_dedup_keys();
+  test_bullet_encoding();
   test_model_and_frame_roundtrip();
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";

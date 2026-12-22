@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "arsp/binary.hpp"
 #include "arsp/format.hpp"
 #include "arsp/manifest.hpp"
 
@@ -147,6 +149,27 @@ int main(int argc, char** argv) {
   check(run_command(cli_q + " model train --schema 1 --input " + input_q +
                     " --output " + quote(directory / "legacy.arspm")) != 0,
         "cli schema 1 model rejects two-column input");
+
+  const fs::path bullet_out = directory / "out.data";
+  check(run_command(cli_q + " bullet --dataset " + dataset_q + " --output " +
+                    quote(bullet_out)) == 0,
+        "cli bullet");
+  check(fs::file_size(bullet_out, error) == kInputRecords * 2 * 32,
+        "cli bullet output size");
+  {
+    std::ifstream in(bullet_out, std::ios::binary);
+    std::array<std::uint8_t, 32> record{};
+    in.read(reinterpret_cast<char*>(record.data()), 32);
+    check(arsp::to_hex(record) ==
+              "ffff00000000ffff1342253100000000888888889bcaadb91900020404000000",
+          "cli bullet first record");
+  }
+  const fs::path bullet_shuffled = directory / "shuffled.data";
+  check(run_command(cli_q + " bullet --dataset " + dataset_q + " --output " +
+                    quote(bullet_shuffled) + " --shuffle-seed 7 --limit 5") == 0,
+        "cli bullet shuffle");
+  check(fs::file_size(bullet_shuffled, error) == 5 * 32,
+        "cli bullet shuffle limit size");
 
   const fs::path shard_file = dataset / manifest.shards[1].file;
   check(run_command(cli_q + " inspect --shard " + quote(shard_file)) == 0,

@@ -68,6 +68,15 @@ rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 | 0.5
 
 Two-column labels without search scores write a dummy `0.5` in the result column, so keep the default constant WDL blend of `0.0`. Scored game data from `--write-scores` also trains best with `--wdl 0.0` and `--eval-scale 400` in the 2026-12-21 tuning study: blending in the self-play result at 0.05 or higher hurt both the sigmoid loss and centipawn accuracy against held-out deep HCE labels, and the earlier 0.3 to 0.75 taper hurt more. Pass `--wdl F` alone for a constant blend if a mixed dataset calls for it, and keep the eval scale consistent across training, export, and evaluation.
 
+ARSP datasets convert directly to BulletFormat without the intermediate text files:
+
+```bash
+build/arsp/arsp bullet --dataset build/nnue/selfplay.arsp \
+  --output build/nnue/selfplay.data --shuffle-seed 1
+```
+
+`arsp bullet` writes the same 32-byte records as `bullet_data.py` followed by `arsenic-bullet convert`, handles two-column records with the same WDL-scale rule, and shuffles frame order and records within each frame in constant memory. Shards keep the dataset at about 11 bytes per position until this training cache is built.
+
 ## Training with Bullet
 
 Convert the data to Bullet's binary format, shuffle it, then train the v4 network:

@@ -59,9 +59,18 @@ build/arsp/arsp inspect --dataset build/arsp-data
 build/arsp/arsp verify --dataset build/arsp-data
 build/arsp/arsp decode --dataset build/arsp-data --out build/nnue/selfplay.canon.txt
 
+# Convert straight to 32-byte BulletFormat records without text intermediates.
+build/arsp/arsp bullet --dataset build/arsp-data --output build/nnue/selfplay.data --shuffle-seed 1
+
 # Append more positions: this seals a new shard and leaves old shards untouched.
 build/arsp/arsp pack --input build/nnue/more.txt --dataset build/arsp-data
 ```
+
+`arsp bullet` writes the same BulletFormat records as `bullet_data.py`
+followed by `arsenic-bullet convert`. Two-column records without scores use
+the same WDL-scale conversion as `bullet_data.py`. `--shuffle-seed N` shuffles
+frame order and records within each frame deterministically using constant
+memory, so it can replace a separate full-file shuffle copy.
 
 `pack` accepts `-` as `--input` for standard input. `--frame-records N` sets
 the records per frame (default 16384), and `--shard-bytes N` starts a new shard
