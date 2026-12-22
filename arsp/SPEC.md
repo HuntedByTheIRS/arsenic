@@ -104,6 +104,14 @@ Reflecting a result replaces basis points `b` with `10000 - b`; loss and win
 therefore swap and a draw stays a draw. Text output prints exact results with
 the tokens above and probabilities with four decimal places.
 
+### Duplicate records
+
+The format permits duplicate records. The canonical key for exact
+deduplication is the canonical board placement together with the canonical
+castling mask and en passant file; score presence, score, and result are not
+part of the key. Encoders may drop records with a duplicate canonical key,
+keeping the first occurrence. Readers must not assume records are unique.
+
 ## Shard container
 
 A shard file is laid out as a 64-byte header, one or more frames, a frame
