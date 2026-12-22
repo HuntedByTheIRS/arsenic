@@ -321,8 +321,9 @@ square:
 
 - piece symbol is the board code minus one, `0..11`;
 - context row is `square * 33 + N`;
-- line item is allowed when `used[symbol % 6]` is below the cap for that type:
-  pawn 8, knight 10, bishop 10, rook 10, queen 9, king 1;
+- line item is allowed when `used[symbol]` is below the cap for that symbol:
+  pawns (`0`, `6`) 8, knights (`1`, `7`) 10, bishops (`2`, `8`) 10, rooks
+  (`3`, `9`) 10, queens (`4`, `10`) 9, kings (`5`, `11`) 1;
 - encode the symbol with that row, then increment `used[symbol]`.
 
 The decoder knows the occupied squares and `N` from column 1 and fills the
