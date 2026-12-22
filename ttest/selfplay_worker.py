@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.5"
+VERSION = "1.6"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -253,6 +253,19 @@ def priority_kwargs() -> dict[str, Any]:
     return {}
 
 
+def datagen_build_optimized(binary: Path) -> bool | None:
+    """Check the build tree that produced binary for debug or sanitizer flags."""
+    build_ninja = binary.parent.parent / "build.ninja"
+    try:
+        text = build_ninja.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("cxxflags ="):
+            return " -O0" not in line and "-fsanitize" not in line
+    return None
+
+
 def find_datagen(explicit: str, repo: str, nice: int) -> Path:
     candidates: list[Path] = []
     if explicit:
@@ -260,20 +273,37 @@ def find_datagen(explicit: str, repo: str, nice: int) -> Path:
     env_path = os.environ.get("ARSENIC_DATAGEN", "")
     if env_path:
         candidates.append(Path(env_path).expanduser())
+    explicit_candidates = len(candidates)
     roots = [Path(repo).expanduser()] if repo else []
     roots.append(Path.cwd())
     names = ("datagen.exe", "datagen") if os.name == "nt" else ("datagen",)
     for root in roots:
         for name in names:
             candidates.append(root / "build" / "datagen" / name)
-    for candidate in candidates:
-        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
-            return candidate.resolve()
+    for index, candidate in enumerate(candidates):
+        if not (
+            candidate.is_file()
+            and (os.name == "nt" or os.access(candidate, os.X_OK))
+        ):
+            continue
+        if datagen_build_optimized(candidate) is False:
+            if index < explicit_candidates:
+                log(
+                    f"warning: datagen {candidate} was built without "
+                    "optimization; rebuild it with --release --native"
+                )
+                return candidate.resolve()
+            log(
+                f"datagen {candidate} was built without optimization; "
+                "rebuilding with --release --native"
+            )
+            continue
+        return candidate.resolve()
     for root in roots:
         build_script = root / "build.py"
         if not build_script.is_file():
             continue
-        log(f"datagen missing; building it with {build_script}")
+        log(f"datagen missing or unoptimized; building it with {build_script}")
         build_command = [sys.executable, str(build_script)]
         jobs = max(1, (os.cpu_count() or 2) // 2)
         command = priority_prefix(nice) + build_command + [

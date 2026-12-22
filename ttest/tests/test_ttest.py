@@ -2676,6 +2676,30 @@ class TTestCase(unittest.TestCase):
         with self.assertRaises(SystemExit):
             selfplay_worker.validate_openings(bad)
 
+    def test_selfplay_worker_detects_unoptimized_datagen_build(self) -> None:
+        from ttest import selfplay_worker
+
+        work = self.data_dir / "worker-build"
+        tree = work / "build"
+        binary = work / "build" / "datagen" / "datagen"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"")
+        ninja = tree / "build.ninja"
+        ninja.write_text(
+            "cxx = g++\n"
+            "cxxflags = -std=c++23 -O0 -g3 -DDEBUG -fsanitize=address\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(selfplay_worker.datagen_build_optimized(binary))
+        ninja.write_text(
+            "cxx = g++\n"
+            "cxxflags = -std=c++23 -O3 -DNDEBUG -march=native\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(selfplay_worker.datagen_build_optimized(binary))
+        ninja.unlink()
+        self.assertIsNone(selfplay_worker.datagen_build_optimized(binary))
+
     def test_index_workers_guide_and_profile_pages(self) -> None:
         self.make_user("viewer")
         for path in ("/", "/?filter=active", "/?filter=finished", "/workers", "/worker", "/users/viewer"):
