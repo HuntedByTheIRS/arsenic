@@ -83,6 +83,27 @@ pack invocations are not tracked globally. Each sealed shard is written to a
 temporary path and renamed after its footer, model file, and manifest entry
 are ready.
 
+## Native datagen output
+
+`build/datagen/datagen --format arsp --out DIR` writes an ARSP dataset directly
+from self-play games. `--out` is a dataset directory; if it already exists,
+datagen appends a new shard rather than replacing old ones.
+
+```bash
+python3 build.py --release --native datagen
+build/datagen/datagen --out build/nnue/selfplay.arsp --format arsp \
+  --games 3200 --depth 4 --label-depth 6 --positions-per-game 32 \
+  --workers 16 --eval handcrafted --openings tools/openings_random.txt
+```
+
+`--model FILE` overrides the default schema 2 model, `--frame-records N` sets
+records per frame (default 16384), `--shard-bytes N` sets the shard size target
+(default 64 MiB, 0 for one shard per run), and `--dedup none|frame|shard`
+selects duplicate tracking within the new shard (default shard). Datagen streams
+games in game-index order, so output does not depend on worker scheduling.
+`tools/nnue/train_big.py` uses this path for its chunks, hardlinks shards into
+a merged dataset, and runs `arsp bullet` to produce shuffled BulletFormat data.
+
 ## Models
 
 Two models are committed. `arsp/models/default-v2.arspm` (schema 2, SHA-256

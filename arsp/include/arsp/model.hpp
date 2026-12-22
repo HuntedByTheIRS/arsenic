@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -76,5 +77,6 @@ bool load_model_file(const std::string& path, Model& model, std::string& error);
 bool save_model_file(const std::string& path, const Model& model,
                      std::string& error);
 Sha256Digest model_sha256(const Model& model);
+std::string default_model_path(const char* argv0, std::uint16_t schema_id);
 
 }  // namespace arsp

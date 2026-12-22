@@ -147,30 +147,6 @@ std::string format_hex_u64(std::uint64_t value) {
   return arsp::to_hex(bytes);
 }
 
-std::string default_model_path(const char* argv0, std::uint16_t schema_id) {
-  if (const char* env = std::getenv("ARSP_MODEL"); env != nullptr && *env != 0) {
-    return env;
-  }
-  const char* name =
-      schema_id == arsp::kSchemaIdV1 ? "default-v1.arspm" : "default-v2.arspm";
-  std::vector<fs::path> candidates;
-  candidates.push_back(fs::path("arsp") / "models" / name);
-  std::error_code error;
-  const fs::path exe = fs::weakly_canonical(fs::path(argv0), error);
-  if (!error) {
-    candidates.push_back(exe.parent_path().parent_path().parent_path() /
-                         "arsp" / "models" / name);
-    candidates.push_back(exe.parent_path() / ".." / ".." / "arsp" / "models" /
-                         name);
-  }
-  for (const fs::path& candidate : candidates) {
-    if (fs::is_regular_file(candidate, error)) {
-      return candidate.string();
-    }
-  }
-  return candidates.front().string();
-}
-
 bool ensure_parent_directory(const fs::path& path, std::string& error) {
   if (path.has_parent_path() && !path.parent_path().empty()) {
     std::error_code directory_error;
@@ -579,7 +555,7 @@ int command_pack(int argc, char** argv) {
   const std::uint16_t desired_schema =
       manifest_exists ? state.manifest.schema_id : arsp::kCurrentSchemaId;
   if (model_path.empty()) {
-    model_path = default_model_path(argv0, desired_schema);
+    model_path = arsp::default_model_path(argv0, desired_schema);
   }
   state.model_path = model_path;
   if (!load_model_file_with_digest(model_path, state.model, state.model_digest,
@@ -856,7 +832,7 @@ int command_decode(int argc, char** argv) {
       return 1;
     }
     if (model_path.empty()) {
-      model_path = default_model_path(argv0, reader.header().schema_id);
+      model_path = arsp::default_model_path(argv0, reader.header().schema_id);
     }
     Model model;
     Sha256Digest digest{};
@@ -1117,7 +1093,7 @@ int command_verify(int argc, char** argv) {
     return 1;
   }
   if (model_path.empty()) {
-    model_path = default_model_path(argv0, reader.header().schema_id);
+    model_path = arsp::default_model_path(argv0, reader.header().schema_id);
   }
   Model model;
   Sha256Digest digest{};

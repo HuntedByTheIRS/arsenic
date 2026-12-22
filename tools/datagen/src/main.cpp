@@ -2,11 +2,14 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,6 +19,9 @@
 #include <thread>
 #include <vector>
 
+#include "arsp/dataset_writer.hpp"
+#include "arsp/model.hpp"
+#include "arsp/text.hpp"
 #include "datagen/format.hpp"
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
@@ -33,6 +39,10 @@ struct Config {
   std::string out;
   std::string format = "text";
   std::string openings;
+  std::string model;
+  std::string dedup = "shard";
+  int frame_records = 16384;
+  std::uint64_t shard_bytes = 67108864;
   std::string start_fen;
   std::string eval = "nnue";
   std::string net;
@@ -64,9 +74,13 @@ void print_usage(std::ostream& out) {
       << "write labeled quiet positions for NNUE training.\n"
       << "\n"
       << "Output:\n"
-      << "  --out PATH              output file (required)\n"
-      << "  --format text|bin       text lines or binary records (default text)\n"
-      << "  --append                merge into an existing output file\n"
+      << "  --out PATH              output file, or dataset directory for arsp (required)\n"
+      << "  --format text|bin|arsp  text lines, binary records, or ARSP dataset (default text)\n"
+      << "  --append                merge into an existing output file (arsp always appends a shard)\n"
+      << "  --model FILE            ARSP model file (default arsp/models/default-v2.arspm)\n"
+      << "  --frame-records N       ARSP records per frame (default 16384)\n"
+      << "  --shard-bytes N         ARSP shard target bytes (default 67108864, 0 unlimited)\n"
+      << "  --dedup none|frame|shard  ARSP duplicate scope (default shard)\n"
       << "\n"
       << "Games and search:\n"
       << "  --games N               games to play (default 20)\n"
@@ -172,6 +186,22 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
     } else if (argument == "--format") {
       if (!take_value()) return false;
       config.format = value;
+    } else if (argument == "--model") {
+      if (!take_value()) return false;
+      config.model = value;
+    } else if (argument == "--frame-records") {
+      if (!take_value() || !parse_int(value, config.frame_records)) {
+        error = "invalid --frame-records value: " + value;
+        return false;
+      }
+    } else if (argument == "--shard-bytes") {
+      if (!take_value() || !parse_u64(value, config.shard_bytes)) {
+        error = "invalid --shard-bytes value: " + value;
+        return false;
+      }
+    } else if (argument == "--dedup") {
+      if (!take_value()) return false;
+      config.dedup = value;
     } else if (argument == "--games") {
       if (!take_value() || !parse_int(value, config.games)) {
         error = "invalid --games value: " + value;
@@ -287,8 +317,17 @@ bool validate_config(const Config& config, std::string& error) {
     return false;
   }
   if (config.format != "text" && config.format != "bin" &&
-      config.format != "binary") {
-    error = "--format must be text or bin";
+      config.format != "binary" && config.format != "arsp") {
+    error = "--format must be text, bin, or arsp";
+    return false;
+  }
+  if (config.frame_records < 1) {
+    error = "--frame-records must be positive";
+    return false;
+  }
+  if (config.dedup != "none" && config.dedup != "frame" &&
+      config.dedup != "shard") {
+    error = "--dedup must be none, frame, or shard";
     return false;
   }
   if (config.games < 1) {
@@ -470,9 +509,38 @@ int main(int argc, char** argv) {
 
   const bool binary =
       config.format == "bin" || config.format == "binary";
+  const bool arsp_output = config.format == "arsp";
   datagen::OutcomeMap outcomes;
-  if (config.append && std::filesystem::exists(config.out)) {
+  if (!arsp_output && config.append && std::filesystem::exists(config.out)) {
     if (!datagen::read_outcomes_file(config.out, binary, outcomes, error)) {
+      std::cerr << "datagen: " << error << '\n';
+      return 1;
+    }
+  }
+
+  std::unique_ptr<arsp::DatasetWriter> arsp_writer;
+  if (arsp_output) {
+    const std::string model_path =
+        config.model.empty()
+            ? arsp::default_model_path(argv[0], arsp::kCurrentSchemaId)
+            : config.model;
+    arsp::Model model;
+    if (!arsp::load_model_file(model_path, model, error)) {
+      std::cerr << "datagen: " << error << '\n';
+      return 1;
+    }
+    arsp::DatasetWriteOptions options;
+    options.frame_records = static_cast<std::uint32_t>(config.frame_records);
+    options.shard_bytes = config.shard_bytes;
+    if (config.dedup == "none") {
+      options.dedup = arsp::DedupMode::None;
+    } else if (config.dedup == "frame") {
+      options.dedup = arsp::DedupMode::Frame;
+    } else {
+      options.dedup = arsp::DedupMode::Shard;
+    }
+    arsp_writer = std::make_unique<arsp::DatasetWriter>();
+    if (!arsp_writer->open(config.out, model, std::move(options), error)) {
       std::cerr << "datagen: " << error << '\n';
       return 1;
     }
@@ -503,6 +571,7 @@ int main(int argc, char** argv) {
     std::vector<datagen::Sample> samples;
     double result = 0.5;
     int plies = 0;
+    int game_index = -1;
     std::atomic<int> pending_labels{0};
   };
   struct LabelTask {
@@ -517,22 +586,82 @@ int main(int argc, char** argv) {
   std::deque<LabelTask> label_tasks;
   int next_game_index = 0;
   int active_tasks = 0;
+  std::map<int, std::shared_ptr<GameState>> completed_games;
+  int next_write_index = 0;
+  std::string write_error;
 
-  const auto finalize_game = [&](const std::shared_ptr<GameState>& state) {
-    std::lock_guard<std::mutex> lock(outcomes_mutex);
-    for (const datagen::Sample& sample : state->samples) {
+  const auto flush_game_samples = [&](const GameState& state) {
+    if (!arsp_writer || !write_error.empty()) {
+      return;
+    }
+    char result_buffer[16];
+    std::snprintf(result_buffer, sizeof(result_buffer), "%.4f",
+                  state.result);
+    for (const datagen::Sample& sample : state.samples) {
       if (datagen::fen_key(sample.fen).empty()) {
         continue;
       }
-      datagen::merge_sample(outcomes, sample.fen, sample.score,
-                            state->result);
+      std::string line;
+      line.reserve(sample.fen.size() + 32);
+      line += sample.fen;
+      line += " | ";
+      line += std::to_string(sample.score);
+      line += " | ";
+      line += result_buffer;
+      arsp::Record record;
+      std::string parse_error;
+      if (!arsp::parse_text_line(line, record, parse_error)) {
+        write_error = "cannot encode sample: " + parse_error;
+        return;
+      }
+      std::string add_error;
+      if (!arsp_writer->add(record, add_error)) {
+        write_error = add_error;
+        return;
+      }
       ++sampled_positions;
+    }
+  };
+
+  const auto finalize_game = [&](const std::shared_ptr<GameState>& state) {
+    std::lock_guard<std::mutex> lock(outcomes_mutex);
+    if (arsp_output) {
+      if (write_error.empty()) {
+        completed_games.emplace(state->game_index, state);
+        for (;;) {
+          const auto current = completed_games.find(next_write_index);
+          if (current == completed_games.end()) {
+            break;
+          }
+          const std::shared_ptr<GameState> game_state = current->second;
+          completed_games.erase(current);
+          ++next_write_index;
+          flush_game_samples(*game_state);
+          if (!write_error.empty()) {
+            break;
+          }
+        }
+      }
+    } else {
+      for (const datagen::Sample& sample : state->samples) {
+        if (datagen::fen_key(sample.fen).empty()) {
+          continue;
+        }
+        datagen::merge_sample(outcomes, sample.fen, sample.score,
+                              state->result);
+        ++sampled_positions;
+      }
     }
     const int completed = games_done.fetch_add(1) + 1;
     if (config.games >= 10 &&
         (completed % progress_interval == 0 || completed == config.games)) {
-      std::cerr << "datagen " << completed << '/' << config.games
-                << " games, " << outcomes.size() << " unique positions\n";
+      if (arsp_output) {
+        std::cerr << "datagen " << completed << '/' << config.games
+                  << " games, " << sampled_positions << " positions\n";
+      } else {
+        std::cerr << "datagen " << completed << '/' << config.games
+                  << " games, " << outcomes.size() << " unique positions\n";
+      }
     }
   };
 
@@ -589,6 +718,7 @@ int main(int argc, char** argv) {
       state->samples = std::move(game.samples);
       state->result = game.result;
       state->plies = game.plies;
+      state->game_index = game_index;
       const int label_count =
           labels_enabled ? static_cast<int>(state->samples.size()) : 0;
       if (label_count > 0) {
@@ -622,6 +752,26 @@ int main(int argc, char** argv) {
   }
   for (std::thread& thread : threads) {
     thread.join();
+  }
+
+  if (arsp_output) {
+    if (!write_error.empty()) {
+      std::cerr << "datagen: " << write_error << '\n';
+      return 1;
+    }
+    if (!arsp_writer->finish(error)) {
+      std::cerr << "datagen: " << error << '\n';
+      return 1;
+    }
+    const arsp::DatasetWriteStats& stats = arsp_writer->stats();
+    std::cout << "wrote " << config.out << " with "
+              << arsp_writer->dataset_positions() << " positions ("
+              << stats.appended_positions << " appended in "
+              << stats.appended_shards << " shard(s), "
+              << stats.skipped_duplicates << " duplicates skipped, "
+              << stats.input_positions << " sampled from " << config.games
+              << " self-play games)\n";
+    return 0;
   }
 
   if (!datagen::write_outcomes_file(config.out, binary, outcomes, error)) {

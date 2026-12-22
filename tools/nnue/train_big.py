@@ -6,6 +6,7 @@ Data chunks and the final checkpoint are reused, so rerunning resumes.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -23,6 +24,7 @@ BULLET = (
     ROOT / "tools" / "nnue" / "bullet" / "target" / "release" / f"arsenic-bullet{EXE}"
 ).as_posix()
 DATAGEN = (ROOT / "build" / "datagen" / f"datagen{EXE}").as_posix()
+ARSP = (ROOT / "build" / "arsp" / f"arsp{EXE}").as_posix()
 
 LOG_HANDLE = None
 
@@ -31,9 +33,9 @@ def usage() -> None:
     print(
         """usage: tools/nnue/train_big.py [options]
 
-Generates HCE self-play data in chunks, converts and shuffles it for Bullet,
-trains a network, exports a TROXNNUE file, and inspects it. Existing data
-chunks, converted data, and a finished checkpoint are reused on rerun.
+Generates HCE self-play data in ARSP chunks, converts straight to shuffled
+BulletFormat, trains a network, exports a TROXNNUE file, and inspects it.
+Existing data chunks, converted data, and a finished checkpoint are reused on rerun.
 
 Options:
   --games N               total self-play games (default 160000, about 4.8M positions)
@@ -124,8 +126,94 @@ def is_executable(path: str | Path) -> bool:
     return candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK))
 
 
-def count_lines(path: Path) -> int:
-    return path.read_bytes().count(b"\n")
+def arsp_positions(dataset: Path) -> int:
+    manifest_path = dataset / "manifest.json"
+    if not manifest_path.is_file():
+        return 0
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    positions = manifest.get("positions", 0)
+    return positions if isinstance(positions, int) and positions > 0 else 0
+
+
+def merge_arsp_datasets(chunks: list[Path], target: Path) -> int:
+    """Combine chunk datasets by hardlinking shards and merging manifests."""
+    manifests = []
+    for chunk in chunks:
+        manifest_path = chunk / "manifest.json"
+        if not manifest_path.is_file():
+            raise SystemExit(f"error: missing manifest in {chunk}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifests.append((chunk, manifest))
+    if not manifests:
+        return 0
+    schema_id = manifests[0][1].get("schema_id")
+    format_id = manifests[0][1].get("format")
+    version = manifests[0][1].get("version")
+    for chunk, manifest in manifests:
+        if (
+            manifest.get("format") != format_id
+            or manifest.get("version") != version
+            or manifest.get("schema_id") != schema_id
+        ):
+            raise SystemExit(f"error: ARSP manifest mismatch in {chunk}")
+    temporary = Path(f"{target}.tmp.{os.getpid()}")
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    (temporary / "models").mkdir(parents=True)
+    (temporary / "shards").mkdir(parents=True)
+    models: dict[str, dict] = {}
+    shards: list[dict] = []
+    seen_shards: set[str] = set()
+
+    def link_or_copy(source: Path, destination: Path) -> None:
+        if destination.exists():
+            destination.unlink()
+        try:
+            os.link(source, destination)
+        except OSError:
+            shutil.copy2(source, destination)
+
+    for chunk, manifest in manifests:
+        for model in manifest.get("models", []):
+            sha = model["sha256"]
+            if sha in models:
+                continue
+            relative = model["file"]
+            source = chunk / relative
+            destination = temporary / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            link_or_copy(source, destination)
+            models[sha] = model
+        for shard in manifest.get("shards", []):
+            key = f"{shard['sha256']}:{shard['file']}"
+            if key in seen_shards:
+                continue
+            seen_shards.add(key)
+            relative = shard["file"]
+            source = chunk / relative
+            destination = temporary / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            link_or_copy(source, destination)
+            shards.append(shard)
+    positions = sum(shard["positions"] for shard in shards)
+    merged_manifest = {
+        "format": format_id,
+        "version": version,
+        "schema_id": schema_id,
+        "models": sorted(models.values(), key=lambda entry: entry["file"]),
+        "shards": shards,
+        "positions": positions,
+    }
+    (temporary / "manifest.json").write_text(
+        json.dumps(merged_manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    if target.exists():
+        shutil.rmtree(target)
+    temporary.rename(target)
+    return positions
 
 
 def main() -> int:
@@ -283,9 +371,16 @@ def main() -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     LOG_HANDLE = (log_dir / "train.log").open("w", encoding="utf-8", buffering=1)
 
-    say("Building datagen (no-op if current)...")
+    say("Building datagen and arsp (no-op if current)...")
     result = subprocess.run(
-        [sys.executable, str(ROOT / "build.py"), "--release", "--native", "datagen"],
+        [
+            sys.executable,
+            str(ROOT / "build.py"),
+            "--release",
+            "--native",
+            "datagen",
+            "arsp",
+        ],
         cwd=str(ROOT),
         stdout=subprocess.DEVNULL,
         check=False,
@@ -330,17 +425,43 @@ def main() -> int:
         games = min(chunk_games, remaining)
         chunk_seed = seed + index
         label = f"{index:04d}"
-        chunk = data_dir / f"chunk-{label}-seed-{chunk_seed}.txt"
-        if chunk.is_file() and chunk.stat().st_size > 0:
-            say(f"[{index + 1}/{chunks}] reusing {chunk} ({count_lines(chunk)} positions)")
+        chunk = data_dir / f"chunk-{label}-seed-{chunk_seed}.arsp"
+        legacy = data_dir / f"chunk-{label}-seed-{chunk_seed}.txt"
+        if chunk.is_dir() and arsp_positions(chunk) > 0:
+            say(
+                f"[{index + 1}/{chunks}] reusing {chunk} "
+                f"({arsp_positions(chunk)} positions)"
+            )
+            continue
+        if legacy.is_file() and legacy.stat().st_size > 0:
+            say(f"[{index + 1}/{chunks}] packing legacy text chunk {legacy}")
+            tmp = Path(f"{chunk}.tmp.{os.getpid()}")
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            run_checked(
+                [ARSP, "pack", "--input", str(legacy), "--dataset", str(tmp)]
+            )
+            if arsp_positions(tmp) < 1:
+                shutil.rmtree(tmp, ignore_errors=True)
+                return fail(f"error: packing legacy chunk {legacy} produced no positions")
+            if chunk.exists():
+                shutil.rmtree(chunk)
+            os.replace(tmp, chunk)
+            say(
+                f"[{index + 1}/{chunks}] wrote {arsp_positions(chunk)} positions to {chunk}"
+            )
             continue
         tmp = Path(f"{chunk}.tmp.{os.getpid()}")
+        if tmp.exists():
+            shutil.rmtree(tmp)
         say(f"[{index + 1}/{chunks}] generating {games} games, seed {chunk_seed}")
         chunk_log = log_dir / f"chunk-{label}.log"
         command = nice_cmd + [
             DATAGEN,
             "--out",
             str(tmp),
+            "--format",
+            "arsp",
             "--games",
             str(games),
             "--depth",
@@ -369,78 +490,63 @@ def main() -> int:
                 check=False,
             )
         if result.returncode != 0:
+            shutil.rmtree(tmp, ignore_errors=True)
             return result.returncode
-        if not tmp.is_file() or tmp.stat().st_size == 0:
-            try:
-                tmp.unlink()
-            except FileNotFoundError:
-                pass
+        if not tmp.is_dir() or arsp_positions(tmp) < 1:
+            shutil.rmtree(tmp, ignore_errors=True)
             return fail(
                 f"error: chunk generation produced no positions; see {chunk_log}"
             )
+        if chunk.exists():
+            shutil.rmtree(chunk)
         os.replace(tmp, chunk)
-        say(f"[{index + 1}/{chunks}] wrote {count_lines(chunk)} positions to {chunk}")
+        say(
+            f"[{index + 1}/{chunks}] wrote {arsp_positions(chunk)} positions to {chunk}"
+        )
 
     chunks_done = sorted(
-        (path for path in data_dir.glob("chunk-*.txt") if path.is_file()),
+        (
+            path
+            for path in data_dir.glob("chunk-*.arsp")
+            if path.is_dir() and arsp_positions(path) > 0
+        ),
         key=lambda path: path.as_posix(),
     )
     if not chunks_done:
         return fail(f"error: no data chunks found in {data_dir}")
 
-    merged = out_dir / "merged.txt"
+    merged = out_dir / "merged.arsp"
+    expected_positions = sum(arsp_positions(chunk) for chunk in chunks_done)
+    merged_manifest = merged / "manifest.json"
     needs_merge = (
-        not merged.is_file()
-        or merged.stat().st_size == 0
-        or any(chunk.stat().st_mtime > merged.stat().st_mtime for chunk in chunks_done)
+        not merged_manifest.is_file()
+        or arsp_positions(merged) != expected_positions
+        or any(
+            (chunk / "manifest.json").stat().st_mtime
+            > merged_manifest.stat().st_mtime
+            for chunk in chunks_done
+        )
     )
     if needs_merge:
-        say(f"Merging {len(chunks_done)} chunks into {merged}")
-        tmp = Path(f"{merged}.tmp.{os.getpid()}")
-        with tmp.open("wb") as target:
-            for chunk in chunks_done:
-                with chunk.open("rb") as source:
-                    shutil.copyfileobj(source, target)
-        os.replace(tmp, merged)
+        say(f"Merging {len(chunks_done)} ARSP chunks into {merged}")
+        merge_arsp_datasets(chunks_done, merged)
 
-    bullet_text = out_dir / "merged.bullet.txt"
-    if (
-        not bullet_text.is_file()
-        or bullet_text.stat().st_size == 0
-        or merged.stat().st_mtime > bullet_text.stat().st_mtime
-    ):
-        say("Converting text data for Bullet...")
-        run_checked(
-            [PY, str(ROOT / "tools" / "nnue" / "bullet_data.py"), str(merged), str(bullet_text)]
-        )
-
-    raw_data = out_dir / "merged.data"
-    if (
-        not raw_data.is_file()
-        or raw_data.stat().st_size == 0
-        or bullet_text.stat().st_mtime > raw_data.stat().st_mtime
-    ):
-        say("Converting to BulletFormat...")
-        run_checked(
-            [BULLET, "convert", "--input", str(bullet_text), "--output", str(raw_data)]
-        )
-
-    shuf_data = out_dir / "merged.shuf.data"
+    shuf_data = out_dir / "merged.arsp.shuf.data"
     if (
         not shuf_data.is_file()
         or shuf_data.stat().st_size == 0
-        or raw_data.stat().st_mtime > shuf_data.stat().st_mtime
+        or merged_manifest.stat().st_mtime > shuf_data.stat().st_mtime
     ):
-        say("Shuffling BulletFormat data...")
+        say("Converting ARSP shards directly to shuffled BulletFormat...")
         run_checked(
             [
-                BULLET,
-                "shuffle",
-                "--input",
-                str(raw_data),
+                ARSP,
+                "bullet",
+                "--dataset",
+                str(merged),
                 "--output",
                 str(shuf_data),
-                "--seed",
+                "--shuffle-seed",
                 "1",
             ]
         )

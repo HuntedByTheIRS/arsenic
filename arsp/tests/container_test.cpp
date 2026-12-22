@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "arsp/binary.hpp"
+#include "arsp/dataset_writer.hpp"
 #include "arsp/format.hpp"
 #include "arsp/frame.hpp"
 #include "arsp/manifest.hpp"
@@ -216,12 +217,83 @@ void test_manifest_roundtrip(const fs::path& directory) {
         "valid manifest path accepted");
 }
 
+void test_dataset_writer(const fs::path& directory) {
+  const std::vector<arsp::Record> records = sample_records();
+  arsp::ModelTrainer trainer;
+  for (const arsp::Record& record : records) {
+    trainer.add(record);
+  }
+  const arsp::Model model = trainer.finish();
+  const std::string dataset_dir = (directory / "writer-dataset").string();
+  std::string error;
+
+  arsp::DatasetWriteOptions options;
+  options.frame_records = 2;
+  options.shard_bytes = 1;
+  options.dedup = arsp::DedupMode::Shard;
+  arsp::DatasetWriter writer;
+  check(writer.open(dataset_dir, model, options, error),
+        "dataset writer open: " + error);
+  check(writer.add(records[0], error), "writer add record 0: " + error);
+  check(writer.add(records[0], error), "writer add duplicate: " + error);
+  check(writer.add(records[1], error), "writer add record 1: " + error);
+  check(writer.add(records[2], error), "writer add record 2: " + error);
+  check(writer.finish(error), "dataset writer finish: " + error);
+  check(writer.stats().input_positions == 4, "writer input positions");
+  check(writer.stats().appended_positions == 3, "writer appended positions");
+  check(writer.stats().skipped_duplicates == 1, "writer duplicate count");
+  check(writer.stats().appended_shards == 2, "writer shard count");
+
+  arsp::DatasetManifest manifest;
+  const std::string manifest_path = (fs::path(dataset_dir) / "manifest.json").string();
+  check(arsp::load_manifest(manifest_path, manifest, error),
+        "writer manifest load: " + error);
+  check(manifest.shards.size() == 2, "writer manifest shards");
+  check(manifest.positions == 3, "writer manifest positions");
+  check(manifest.models.size() == 1, "writer manifest models");
+  arsp::Sha256Digest first_hash{};
+  check(arsp::sha256_file((fs::path(dataset_dir) / manifest.shards[0].file).string(),
+                          first_hash, error),
+        "hash first shard: " + error);
+
+  arsp::DatasetWriteOptions append_options;
+  append_options.frame_records = 2;
+  append_options.shard_bytes = 0;
+  append_options.dedup = arsp::DedupMode::Frame;
+  arsp::DatasetWriter appender;
+  check(appender.open(dataset_dir, model, append_options, error),
+        "dataset appender open: " + error);
+  check(appender.add(records[3], error), "appender add record: " + error);
+  check(appender.add(records[3], error), "appender duplicate: " + error);
+  check(appender.finish(error), "dataset appender finish: " + error);
+  check(appender.dataset_positions() == 4, "appender dataset positions");
+  check(appender.stats().skipped_duplicates == 1,
+        "appender duplicate count");
+  check(appender.stats().appended_shards == 1, "appender shard count");
+
+  check(arsp::load_manifest(manifest_path, manifest, error),
+        "appended manifest load: " + error);
+  check(manifest.shards.size() == 3, "appended manifest shards");
+  check(manifest.positions == 4, "appended manifest positions");
+  arsp::Sha256Digest after_hash{};
+  check(arsp::sha256_file((fs::path(dataset_dir) / manifest.shards[0].file).string(),
+                          after_hash, error),
+        "hash first shard after append: " + error);
+  check(after_hash == first_hash, "appending leaves old shard unchanged");
+
+  arsp::Model old_model(arsp::kSchemaIdV1);
+  arsp::DatasetWriter wrong_schema;
+  check(!wrong_schema.open(dataset_dir, old_model, options, error),
+        "dataset writer rejects schema mismatch");
+}
+
 }  // namespace
 
 int main() {
   const fs::path directory = test_directory();
   test_shard_roundtrip(directory);
   test_manifest_roundtrip(directory);
+  test_dataset_writer(directory);
   std::error_code error;
   fs::remove_all(directory, error);
   if (failures != 0) {

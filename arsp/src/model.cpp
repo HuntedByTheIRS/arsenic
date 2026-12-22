@@ -5,6 +5,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <numeric>
 #include <span>
@@ -455,6 +457,31 @@ bool save_model_file(const std::string& path, const Model& model,
 Sha256Digest model_sha256(const Model& model) {
   const std::vector<std::uint8_t> bytes = serialize_model(model);
   return sha256(bytes);
+}
+
+std::string default_model_path(const char* argv0, std::uint16_t schema_id) {
+  if (const char* env = std::getenv("ARSP_MODEL"); env != nullptr && *env != 0) {
+    return env;
+  }
+  namespace fs = std::filesystem;
+  const char* name =
+      schema_id == kSchemaIdV1 ? "default-v1.arspm" : "default-v2.arspm";
+  std::vector<fs::path> candidates;
+  candidates.push_back(fs::path("arsp") / "models" / name);
+  std::error_code error;
+  const fs::path exe = fs::weakly_canonical(fs::path(argv0), error);
+  if (!error) {
+    candidates.push_back(exe.parent_path().parent_path().parent_path() /
+                         "arsp" / "models" / name);
+    candidates.push_back(exe.parent_path() / ".." / ".." / "arsp" / "models" /
+                         name);
+  }
+  for (const fs::path& candidate : candidates) {
+    if (fs::is_regular_file(candidate, error)) {
+      return candidate.string();
+    }
+  }
+  return candidates.front().string();
 }
 
 }  // namespace arsp
