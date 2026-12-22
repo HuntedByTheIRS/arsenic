@@ -1,0 +1,454 @@
+# ARSP data format specification
+
+This document is the specification for ARSP, a compressed and append-only
+container for labeled chess positions. The implementation in this directory
+must follow it. Change this document before changing the implementation.
+
+## Purpose
+
+ARSP stores training positions for networks such as TROXNNUE without keeping a
+decompressed text copy on disk. A dataset is a directory of immutable shard
+files plus a small manifest. Appending trains or downloads writes new shards
+and updates the manifest; existing shard files are never decoded, rewritten, or
+deleted.
+
+The format targets datasets of millions to billions of positions. Positions
+are stored as canonical evaluation keys, not as reversible FEN records, so
+fields that do not affect evaluation are removed and the remaining board is
+normalized to white to move. Columns inside a frame are compressed with static
+arithmetic models shared by the whole shard.
+
+All multi-byte integers are little-endian unless stated otherwise.
+
+## Files
+
+- `.arsp` shard: immutable sealed sequence of frames with a footer directory.
+- `.arspm` model: static frequency tables used to encode and decode frames.
+- `manifest.json`: dataset index written as UTF-8 JSON.
+
+## Canonical record
+
+A record contains a position key and its labels. Input lines follow the
+existing datagen text form:
+
+```
+FEN | score | result
+```
+
+The FEN must have at least four fields. The score is a signed 32-bit integer
+in white-relative centipawns. The result is white-relative: `1-0`, `0-1`,
+`1/2-1/2`, `draw`, or a decimal in `[0, 1]`.
+
+### Normalization
+
+1. Parse the FEN placement, side to move, castling rights, and en passant
+   square. Halfmove and fullmove fields are ignored.
+2. If the side to move is black, transform the board by swapping piece colors
+   and flipping ranks (`square(file, rank)` moves to `square(file, 7 - rank)`).
+   Negate the score. Reflect the result value (`1 - value`). Castling rights
+   swap sides: white kingside becomes black kingside, white queenside becomes
+   black queenside, and the reverse. The en passant file is unchanged. After
+   this step the canonical side to move is white.
+3. Compute the feasible castling mask from the canonical board:
+   - bit 0 (`K`, value 1): white king on e1 and white rook on h1;
+   - bit 1 (`Q`, value 2): white king on e1 and white rook on a1;
+   - bit 2 (`k`, value 4): black king on e8 and black rook on h8;
+   - bit 3 (`q`, value 8): black king on e8 and black rook on a8.
+   The canonical castling field is the transformed rights AND the feasible
+   mask. Rights that cannot be carried out from the placement are dropped.
+4. Compute the en passant candidate mask from the canonical board. On a
+   white-to-move board, bit `f` (`0` to `7`) is set when:
+   - rank index 4 (rank 5), file `f` holds a black pawn;
+   - rank index 5 (rank 6), file `f` is empty;
+   - rank index 4 (rank 5) holds a white pawn on file `f - 1` or `f + 1` when
+     that file exists.
+   The canonical en passant file is the input file when the input has an en
+   passant square and that bit is in the candidate mask, and none otherwise.
+5. The canonical en passant field is therefore either none or a file `0` to
+   `7`. It never carries a rank.
+
+The canonical record is not a reversible FEN. Decoding produces a position
+with white to move, canonical score, canonical result, feasible castling
+rights, a candidate en passant file if present, and `0 1` counters.
+
+### Board codes
+
+Squares are numbered `rank * 8 + file`, with a1 = 0 and h8 = 63. Rank 0 is
+rank 1 and file 0 is file a. Each square holds a code: `0` is empty and
+`1..12` are `P N B R Q K p n b r q k` in that order.
+
+The pieces column uses piece symbols `0..11`, equal to the board code minus
+one: `0` is a white pawn and `11` is a black king. The piece type of a symbol
+is `symbol % 6` (`0` pawn, `1` knight, `2` bishop, `3` rook, `4` queen,
+`5` king) and the color is `symbol < 6` for white.
+
+A position must have at most 32 pieces (`N`, the occupancy popcount, in
+`0..32`) and at most the following counts per side: pawn 8, knight 10, bishop
+10, rook 10, queen 9, king 1. Positions outside those limits are rejected.
+
+### Result values
+
+A result is stored as one of:
+
+- loss: basis points `0`, text `0-1`;
+- draw: basis points `5000`, text `1/2-1/2`;
+- win: basis points `10000`, text `1-0`;
+- probability: basis points `1..4999` or `5001..9999`, stored as a
+  probability with a text form such as `0.2500`.
+
+Decimal input is rounded to the nearest basis point (`value * 10000`).
+Reflecting a result replaces basis points `b` with `10000 - b`; loss and win
+therefore swap and a draw stays a draw. Text output prints exact results with
+the tokens above and probabilities with four decimal places.
+
+## Shard container
+
+A shard file is laid out as a 64-byte header, one or more frames, a frame
+directory, and a 32-byte trailer. Offsets are byte offsets from the start of
+the file.
+
+### Shard header (64 bytes)
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | magic `ARSP` |
+| 4 | 2 | format version, `1` |
+| 6 | 2 | header bytes, `64` |
+| 8 | 2 | schema id, `1` |
+| 10 | 2 | flags, `0` |
+| 12 | 4 | nominal frame record count |
+| 16 | 8 | shard id (opaque, nonzero) |
+| 24 | 32 | SHA-256 of the model file used by every frame |
+| 56 | 8 | reserved, `0` |
+
+The nominal frame record count is informational. A reader must use the record
+count stored in each frame directory entry and frame header.
+
+### Frame
+
+A frame is independently decodable in one pass with one model. Its layout is:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | frame bytes, including this header and all payloads |
+| 4 | 4 | record count, at least 1 |
+| 8 | 2 | column count, `5` |
+| 10 | 2 | flags, `0` |
+| 12 | 40 | five column descriptors, 8 bytes each |
+| 52 | variable | column payloads in descriptor order |
+
+Each column descriptor is:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | column id |
+| 1 | 1 | codec id |
+| 2 | 2 | reserved, `0` |
+| 4 | 4 | stored payload bytes |
+
+Schema 1 has exactly five columns, written and stored in this order:
+
+| Column id | Name | Codec id |
+|---:|---|---:|
+| 1 | occupancy | 1 |
+| 2 | pieces | 1 |
+| 3 | meta | 1 |
+| 4 | score | 1 |
+| 5 | result | 1 |
+
+The payloads follow the descriptors in the same order. A column with no
+symbols may have a stored length of zero. `frame_bytes` must equal
+`52 + sum(stored bytes)`.
+
+Codec `1` is the static arithmetic codec described below. Any other codec id
+is unsupported in version 1.
+
+### Directory and trailer
+
+After the last frame, the frame directory holds one 16-byte entry per frame in
+file order:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 8 | frame file offset |
+| 8 | 4 | frame bytes |
+| 12 | 4 | record count |
+
+The 32-byte trailer follows the directory:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 8 | total record count |
+| 8 | 4 | frame count |
+| 12 | 4 | flags, `0` |
+| 16 | 8 | directory offset |
+| 24 | 8 | end magic `ARSPEND\0` (bytes `41 52 53 50 45 4e 44 00`) |
+
+A shard must contain at least one frame. The first frame starts at offset 64.
+Frames are contiguous and appear in directory order. The directory offset is
+`64 + sum(frame bytes)` and the file size is
+`directory offset + 16 * frame count + 32`. A file without a valid trailer is
+not a sealed shard and must be rejected.
+
+### Shard integrity
+
+The manifest stores the SHA-256 of each complete shard file. Readers and
+verification tools check it before trusting the file. Structural validation
+also checks every field above, including reserved fields, sizes, frame
+offsets, and record totals.
+
+## Model file
+
+A model file carries the complete static frequency tables for one model and
+schema. It is shared by any number of shards and is identified by the SHA-256
+of its complete bytes.
+
+### Header (64 bytes)
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | magic `ARSM` |
+| 4 | 2 | model version, `1` |
+| 6 | 2 | schema id, `1` |
+| 8 | 2 | normalization total, `32768` |
+| 10 | 2 | flags, `0` |
+| 12 | 12 | six `uint16` material values for pawn, knight, bishop, rook, queen, king |
+| 24 | 4 | table entry count, `97667` |
+| 28 | 4 | reserved, `0` |
+| 32 | 32 | reserved, all zero |
+
+The default material values are `100, 320, 330, 500, 900, 0`. The sum of the
+six material values must not exceed `65535`, which keeps every score residual
+within 33 zigzag bits.
+
+### Frequency tables
+
+After the header come `97667` `uint16` frequencies in this fixed order:
+
+| Table | Rows | Symbols per row | Entry count |
+|---|---:|---:|---:|
+| N | 1 | 33 | 33 |
+| occupancy | `8 * 33 = 264` | 256 | 67584 |
+| pieces | `64 * 33 = 2112` | 12 | 25344 |
+| castling | 16 | 16 | 256 |
+| en passant | 256 | 9 | 2304 |
+| score | 1 | 34 | 34 |
+| result | `33 * 16 = 528` | 4 | 2112 |
+
+Every row must sum exactly to `32768`, and every frequency must be at least
+`1`. The model file size is exactly `64 + 97667 * 2 = 195398` bytes.
+
+## Static arithmetic codec
+
+Codec `1` encodes each column as one arithmetic-coded bitstream. It uses the
+classic 32-bit arithmetic coder with bits emitted most significant first. The
+model supplies a frequency row for every symbol. Allowed symbols can be
+masked by the decoder state, in which case the encoder and decoder both
+compute the cumulative totals over the allowed symbols only.
+
+### Arithmetic coder
+
+State is `low = 0`, `high = 0xFFFFFFFF`, and a pending underflow counter. For
+a symbol with frequency `f`, cumulative frequency `c` among allowed symbols,
+and allowed total `t`, with `0 <= c < c + f <= t <= 32768`:
+
+```
+range = high - low + 1
+high = low + (range * (c + f)) / t - 1
+low  = low + (range * c) / t
+```
+
+The coder then renormalizes until the interval does not fall entirely in one
+half or straddle the middle quarter. With top bit 31, half `0x80000000`,
+quarter `0x40000000`, and upper quarter `0xC0000000`:
+
+- if `high < half`: emit bit `0` followed by pending bits `1`, then shift
+  both bounds left one bit and set the low bit of `high` to 1;
+- else if `low >= half`: emit bit `1` followed by pending bits `0`, subtract
+  half from both bounds, shift left one bit, and set the low bit of `high` to
+  1;
+- else if `low >= quarter` and `high < 3 * quarter`: increment pending, subtract
+  the quarter from both bounds, shift left one bit, and set the low bit of
+  `high` to 1;
+- otherwise stop.
+
+The bounds stay within 32 bits. To finish, increment pending once and emit
+bit `0` followed by pending `1` bits when `low < quarter`, otherwise emit bit
+`1` followed by pending `0` bits. The final byte is padded with zero bits.
+
+The decoder initializes its 32-bit `code` from the first 32 bits of the
+stream, treating bits past the payload end as zero. To find a symbol it
+computes:
+
+```
+value = ((code - low + 1) * t - 1) / (high - low + 1)
+```
+
+and picks the allowed symbol whose cumulative interval contains `value`. It
+then applies the same interval update and renormalization as the encoder,
+reading one bit into the bottom of `code` for each left shift.
+
+Uniform raw bits are encoded with the same coder using total `2` and
+cumulative intervals `[0, 1)` for bit 0 and `[1, 2)` for bit 1. Multi-bit
+values are written most significant bit first.
+
+### Symbol encoding rules
+
+Every column encodes exactly `record_count` records in order. Columns are
+decoded in column id order and later columns may depend on earlier ones.
+
+#### Column 1, occupancy
+
+For each record:
+
+1. Let `N` be the occupancy popcount. Encode `N` with the N row, symbol
+   `0..32`.
+2. Set `remaining = N`. For rank `r = 0` to `7`:
+   - let `byte` be occupancy bits for that rank, with file 0 in bit 0;
+   - context row is `r * 33 + remaining`;
+   - allowed symbols are bytes whose popcount is at most `remaining`;
+   - encode `byte` with that row;
+   - subtract `popcount(byte)` from `remaining`.
+
+The decoder mirrors this, filling the occupancy bitboard. After rank 7,
+`remaining` must be `0`.
+
+#### Column 2, pieces
+
+For each record, visit occupied squares in ascending square order `0..63`.
+Maintain `used[12]` initialized to zero for the record. For each occupied
+square:
+
+- piece symbol is the board code minus one, `0..11`;
+- context row is `square * 33 + N`;
+- line item is allowed when `used[symbol % 6]` is below the cap for that type:
+  pawn 8, knight 10, bishop 10, rook 10, queen 9, king 1;
+- encode the symbol with that row, then increment `used[symbol]`.
+
+The decoder knows the occupied squares and `N` from column 1 and fills the
+board.
+
+#### Column 3, meta
+
+For each record, after the board is known:
+
+1. Compute the feasible castling mask `feasible` from the board. If
+   `feasible` is zero, encode nothing and set castling to zero. Otherwise let
+   `k = popcount(feasible)` and build the symbol by walking bits `0..3`: for
+   each feasible bit, append the corresponding bit of the record's castling
+   field as the next bit of the symbol. Allowed symbols are
+   `0 .. (1 << k) - 1`. Encode with context row `feasible` in the castling
+   table.
+2. Compute the en passant candidate mask `mask`. If `mask` is zero, encode
+   nothing and set en passant to none. Otherwise the symbol is `0` for none
+   or `file + 1` for a candidate file. Allowed symbols are `0` and every
+   `f + 1` whose bit `f` is set in `mask`. Encode with context row `mask` in
+   the en passant table.
+
+#### Column 4, score
+
+For each record, after the board is known:
+
+1. Compute `material`, the sum over occupied squares of white piece values
+   minus black piece values from the model's material table. The king value
+   is included in the table and is normally zero.
+2. Let `residual = score - material` in 64-bit signed arithmetic. Map it to an
+   unsigned zigzag value `z`: `2 * residual` when nonnegative, otherwise
+   `-2 * residual - 1`.
+3. Let `k` be the bit length of `z` (`0` when `z == 0`), in `0..33`. Encode `k`
+   with the score row, symbol `0..33`.
+4. When `k > 0`, encode the low `k - 1` bits of `z`, most significant bit
+   first, using uniform raw bits. The leading one bit is implicit.
+
+The decoder reconstructs `z`, unzigzags it, adds `material`, and rejects a
+score outside the signed 32-bit range or a `k` outside `0..33`.
+
+#### Column 5, result
+
+For each record, after the score is known, compute the score bucket as
+`clamp(floor(score / 128), -8, 7) + 8`, in `0..15`, using floor division for
+negative scores. Context row is `N * 16 + score_bucket`. Encode the result
+symbol: `0` loss, `1` draw, `2` win, `3` probability, using the result table.
+When the symbol is `3`, encode the basis point value `1..9999` as a 16-bit
+uniform raw value. The decoder rejects an escape value outside `1..9999`.
+
+## Dataset manifest
+
+A dataset is a directory containing `manifest.json` and the files it names.
+Paths are relative to the dataset directory and use `/` separators.
+
+```json
+{
+  "format": "arsp",
+  "version": 1,
+  "schema_id": 1,
+  "models": [
+    {
+      "file": "models/<sha256>.arspm",
+      "sha256": "<64 lowercase hex>",
+      "bytes": 195398
+    }
+  ],
+  "shards": [
+    {
+      "file": "shards/shard-<16 hex>.arsp",
+      "sha256": "<64 lowercase hex>",
+      "bytes": 73400320,
+      "positions": 4900000,
+      "frames": 300,
+      "shard_id": "<16 lowercase hex>",
+      "model": "<model sha256 hex>"
+    }
+  ],
+  "positions": 4900000
+}
+```
+
+Rules:
+
+- `format` is `arsp`, `version` is `1`, and `schema_id` is `1`.
+- Every shard names a model sha256 present in `models`. A dataset may hold
+  shards produced with more than one model; appending with a new model adds a
+  model entry and leaves old shards untouched.
+- Shard files are content-addressed by sha256 in the manifest. When merging
+  two manifests, shard entries with the same sha256 refer to the same sealed
+  file and are included once.
+- `positions` equals the sum of shard `positions`, which equals the sum of
+  frame record counts.
+- `shard_id` matches the shard header field when the entry is added.
+- Writers update the manifest atomically by writing a temporary file and
+  renaming it over `manifest.json`. Readers ignore unknown JSON fields.
+
+## Workflow rules
+
+### Appending
+
+Adding positions never rewrites an existing shard. A writer creates new shard
+files, seals them with a footer, copies the model file into the dataset if its
+sha256 is not already present, and then appends manifest entries atomically.
+If a process stops between sealing a shard and updating the manifest, the
+sealed shard is simply unreferenced; no existing data is damaged. A partial
+shard without a trailer is ignored.
+
+### Downloading
+
+Downloaders fetch the model files and sealed shards named by a manifest,
+verify each SHA-256 and byte count, store them at their relative paths, and
+write the manifest atomically. Shards already present with the matching hash
+are skipped. No download step decompresses positions to disk.
+
+### Reading
+
+A shard can be read frame by frame through the footer directory. Decoding one
+frame needs only the shard header's model and the frame bytes. Training tools
+shuffle frame ids and records inside a frame without materializing a
+decompressed copy of the dataset.
+
+## Versioning
+
+Version 1 defines format version 1, schema 1, model version 1, and codec 1.
+Readers reject any unknown version, schema, codec id, or nonzero reserved
+field. Adding a codec, column, schema field, or container field requires a
+specification change and a version or schema bump. The frame descriptor's
+reserved fields exist so that a future codec can piggyback on the same frame
+structure after the specification is updated.
