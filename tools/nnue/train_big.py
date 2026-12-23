@@ -35,10 +35,10 @@ def usage() -> None:
 
 Generates HCE self-play data in ARSP chunks, merges them into one ARSP dataset,
 decodes and curates it into a BulletFormat .data file (dedup by board key, drop
-clamped mate labels, append horizontal mirror copies, shuffle), trains a network
-directly from that file with the legacy --data loader, exports a TROXNNUE file,
-and inspects it. Existing chunks, the curated dataset, and a finished checkpoint
-are reused on rerun.
+clamped mate labels, shuffle), trains a network directly from that file with
+the legacy --data loader (the trainer mirrors positions on the fly), exports a
+TROXNNUE file, and inspects it. Existing chunks, the curated dataset, and a
+finished checkpoint are reused on rerun.
 
 Options:
   --games N               total self-play games (default 160000, about 4.8M positions)
