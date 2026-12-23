@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,7 @@ sys.path.insert(0, str(TOOLS / "nnue"))
 import board_key  # noqa: E402
 import check_overlap  # noqa: E402
 import fastchess_ab  # noqa: E402
+import gate  # noqa: E402
 import labels  # noqa: E402
 import match  # noqa: E402
 import openings_to_epd  # noqa: E402
@@ -1233,6 +1236,470 @@ class ToolsSmokeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Games: 2", proc.stdout)
         self.assertNotIn("SPRT:", proc.stdout)
+
+    def test_gate_presets_and_statistics(self) -> None:
+        self.assertEqual(gate.PRESETS["stc"]["tc"], "10+0.1")
+        self.assertEqual(gate.PRESETS["ltc"]["tc"], "60+0.6")
+        for preset in gate.PRESETS.values():
+            self.assertTrue(str(preset["openings"]).endswith("tools/openings_random.txt"))
+        self.assertGreater(
+            int(gate.PRESETS["stc"]["pairs"]), int(gate.PRESETS["ltc"]["pairs"])
+        )
+
+        results = [
+            {"game": 1, "winner": "A"},
+            {"game": 2, "winner": None},
+            {"game": 3, "winner": None},
+            {"game": 4, "winner": None},
+            {"game": 5, "winner": None},
+            {"game": 6, "winner": "B"},
+        ]
+        self.assertEqual(gate.pair_scores(results), [1.5, 1.0, 0.5])
+        self.assertEqual(gate.pentanomial_counts([1.5, 1.0, 0.5]), [0, 1, 1, 1, 0])
+        stats = gate.score_statistics(results, 0.95)
+        self.assertEqual(stats["games"], 6)
+        self.assertEqual(stats["pairs"], 3)
+        self.assertEqual(stats["wins"], 1)
+        self.assertEqual(stats["draws"], 4)
+        self.assertEqual(stats["losses"], 1)
+        self.assertAlmostEqual(stats["score_fraction"], 0.5)
+        self.assertAlmostEqual(stats["elo"], 0.0, places=9)
+        lo, hi = stats["score_ci_pentanomial"]
+        self.assertLess(lo, 0.5)
+        self.assertGreater(hi, 0.5)
+        self.assertEqual(stats["interval_kind"], "pentanomial")
+        scores = [1.5, 1.0, 0.5]
+        mean = sum(scores) / 3.0
+        variance = sum((score - mean) ** 2 for score in scores) / 2.0
+        self.assertAlmostEqual(stats["mean_pair_score"], mean)
+        self.assertAlmostEqual(stats["pair_variance"], variance)
+        z = statistics.NormalDist().inv_cdf(0.975)
+        self.assertAlmostEqual(lo, 0.5 - z * math.sqrt(variance / 12.0))
+        self.assertAlmostEqual(hi, 0.5 + z * math.sqrt(variance / 12.0))
+        self.assertEqual(
+            stats["score_ci_wilson"], list(match.wilson_interval(0.5, 6, z))
+        )
+
+        all_wins = [
+            {"game": index, "winner": "A"} for index in range(1, 5)
+        ]
+        win_stats = gate.score_statistics(all_wins, 0.95)
+        self.assertIsNone(win_stats["elo"])
+        self.assertEqual(win_stats["pair_counts"], [0, 0, 0, 0, 2])
+        self.assertEqual(win_stats["score_ci"], [1.0, 1.0])
+
+    def test_gate_pentanomial_sprt(self) -> None:
+        sprt = gate.PentanomialSprt(0.0, 400.0, 0.05, 0.05, 0.0)
+        self.assertAlmostEqual(sprt.lower, math.log(0.05 / 0.95))
+        self.assertAlmostEqual(sprt.upper, math.log(0.95 / 0.05))
+        self.assertEqual(sprt.decision_for_llr(sprt.upper), "accept_h1")
+        self.assertEqual(sprt.decision_for_llr(sprt.lower), "accept_h0")
+        self.assertEqual(sprt.decision_for_llr(0.0), "continue")
+        self.assertGreater(sprt.llr([0, 0, 0, 0, 3]), sprt.upper)
+        self.assertLess(sprt.llr([3, 0, 0, 0, 0]), sprt.lower)
+        report = sprt.report([0, 0, 0, 0, 3])
+        self.assertEqual(report["decision"], "accept_h1")
+        self.assertEqual(report["pairs"], 3)
+        self.assertAlmostEqual(sum(report["pair_probabilities_h0"]), 1.0)
+        self.assertAlmostEqual(sum(report["pair_probabilities_h1"]), 1.0)
+        with self.assertRaises(gate.GateError):
+            sprt.llr([1, 2])
+        with self.assertRaises(gate.GateError):
+            sprt.llr([-1, 0, 0, 0, 0])
+
+        self.assertAlmostEqual(sum(gate.pair_probabilities(0.0, 0.0)), 1.0)
+        self.assertAlmostEqual(
+            gate.pair_probabilities(0.0, 0.0)[0],
+            gate.pair_probabilities(0.0, 0.0)[4],
+        )
+        draw_elo = gate.draw_elo_from_rate(0.4)
+        pwin, pdraw, ploss = gate.elo_to_prob(0.0, draw_elo)
+        self.assertAlmostEqual(pdraw, 0.4)
+        self.assertAlmostEqual(pwin, ploss)
+        self.assertAlmostEqual(
+            sum(gate.pair_probabilities(10.0, draw_elo)), 1.0
+        )
+        with self.assertRaises(gate.GateError):
+            gate.PentanomialSprt(5.0, 5.0)
+        with self.assertRaises(gate.GateError):
+            gate.PentanomialSprt(0.0, 5.0, alpha=0.0)
+        with self.assertRaises(gate.GateError):
+            gate.PentanomialSprt(0.0, 5.0, beta=1.0)
+        with self.assertRaises(gate.GateError):
+            gate.PentanomialSprt(0.0, 5.0, draw_elo=-1.0)
+
+    def test_gate_verdict_rule(self) -> None:
+        self.assertEqual(gate.decide_verdict("accept_h1", 0.4, 0.6)[0], "accept")
+        self.assertEqual(gate.decide_verdict("continue", 0.51, 0.6)[0], "accept")
+        self.assertEqual(gate.decide_verdict("accept_h0", 0.4, 0.6)[0], "reject")
+        self.assertEqual(gate.decide_verdict("continue", 0.4, 0.49)[0], "reject")
+        self.assertEqual(gate.decide_verdict("continue", 0.4, 0.5)[0], "continue")
+        self.assertEqual(gate.decide_verdict("continue", 0.5, 0.6)[0], "continue")
+        self.assertEqual(gate.decide_verdict("continue", 0.4, 0.6)[0], "continue")
+
+    def test_gate_match_parsing_and_options(self) -> None:
+        output = "\n".join(
+            [
+                "game 1: arsenic (W) vs arsenic (B) | italian | 1-0 arsenic wins (checkmate) | 1 plies | 0.1s",
+                "game 2: arsenic (W) vs arsenic (B) | italian | 1-0 arsenic wins (checkmate) | 2 plies | 0.1s",
+                "game 3: arsenic (W) vs arsenic (B) | italian | 1/2-1/2 draw (move limit) | 4 plies | 0.2s",
+                "game 4: arsenic (W) vs arsenic (B) | italian | 0-1 arsenic wins (checkmate) | 3 plies | 0.1s",
+            ]
+        )
+        results = gate.parse_match_results(output)
+        self.assertEqual(
+            [result["winner"] for result in results], ["A", "B", None, "A"]
+        )
+
+        merged = gate.merge_options(
+            {"UCI_LimitStrength": True, "UCI_Elo": 2200},
+            ["UCI_Elo=2400", "EvalFile=/tmp/v5.nnue"],
+        )
+        self.assertEqual(
+            merged,
+            [
+                ("EvalFile", "/tmp/v5.nnue"),
+                ("UCI_Elo", "2400"),
+                ("UCI_LimitStrength", "true"),
+            ],
+        )
+        with self.assertRaises(gate.GateError):
+            gate.merge_options([], ["BadOption"])
+
+        side_a = {
+            "path": str(self.fake_engine),
+            "options": [("EvalFile", "/tmp/net.nnue"), ("Hash", "64")],
+        }
+        side_b = {"path": str(self.fake_engine), "options": []}
+        argv = gate.build_match_argv(
+            side_a,
+            side_b,
+            7,
+            "10+0.1",
+            str(TOOLS / "openings_random.txt"),
+            11,
+            2,
+            0.95,
+        )
+        self.assertEqual(argv[argv.index("--a-tc") + 1], "10+0.1")
+        self.assertEqual(argv[argv.index("--b-tc") + 1], "10+0.1")
+        self.assertEqual(argv[argv.index("--games") + 1], "14")
+        self.assertIn("EvalFile=/tmp/net.nnue", argv)
+        self.assertIn("Hash=64", argv)
+        self.assertEqual(argv[argv.index("--openings") + 1], str(TOOLS / "openings_random.txt"))
+
+    def test_gate_ladder_loading_and_listing(self) -> None:
+        ladder = gate.load_ladder(TOOLS / "ladder.json")
+        names = [rung["name"] for rung in ladder["rungs"]]
+        self.assertIn("arsenic-previous", names)
+        previous = gate.find_rung(ladder, "arsenic-previous")
+        self.assertEqual(previous["kind"], "previous-arsenic")
+        self.assertEqual(previous.get("env"), "ARSENIC_BASELINE")
+        external = [
+            rung for rung in ladder["rungs"] if rung.get("kind") == "external"
+        ]
+        self.assertTrue(external)
+        self.assertTrue(all(rung["engine"] == "stockfish" for rung in external))
+        for rung in external:
+            self.assertIn("UCI_LimitStrength", rung["options"])
+            self.assertIn("UCI_Elo", rung["options"])
+
+        proc = self.run_tool("gate.py", ["--list-ladder"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Opponent ladder:", proc.stdout)
+        self.assertIn("arsenic-previous:", proc.stdout)
+
+        missing_ladder = self.temp / "gate_missing_ladder.json"
+        missing_binary = self.temp / "missing_engine_binary"
+        missing_ladder.write_text(
+            json.dumps(
+                {
+                    "rungs": [
+                        {
+                            "name": "ghost",
+                            "kind": "external",
+                            "engine": str(missing_binary),
+                            "env": "GATE_TEST_ENGINE",
+                            "description": "missing engine",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = self.run_tool(
+            "gate.py",
+            ["--list-ladder", "--ladder", str(missing_ladder)],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ghost: missing", proc.stdout)
+        self.assertIn("set GATE_TEST_ENGINE to override", proc.stdout)
+
+        proc = self.run_tool(
+            "gate.py",
+            ["--list-ladder", "--ladder", str(missing_ladder)],
+            env={"GATE_TEST_ENGINE": str(self.fake_engine)},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(str(self.fake_engine), proc.stdout)
+
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                "ladder:ghost",
+                "--tc",
+                "1+0.01",
+                "--games",
+                "2",
+                "--ladder",
+                str(missing_ladder),
+                "--openings",
+                str(TOOLS / "openings_random.txt"),
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("skipped for baseline B", proc.stderr)
+        self.assertIn("never installs", proc.stderr)
+
+        bad_ladder = self.temp / "gate_bad_ladder.json"
+        bad_ladder.write_text(
+            json.dumps(
+                {"rungs": [{"name": "dup", "engine": "x"}, {"name": "dup", "engine": "y"}]}
+            ),
+            encoding="utf-8",
+        )
+        proc = self.run_tool(
+            "gate.py", ["--list-ladder", "--ladder", str(bad_ladder)]
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("duplicate ladder rung", proc.stderr)
+
+    def test_gate_cli_fake_accept_and_report(self) -> None:
+        openings = self.temp / "gate_openings.txt"
+        openings.write_text("e2e4 e7e5\nd2d4 d7d5\n", encoding="utf-8")
+        report_path = self.temp / "gate_accept.json"
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--a-option",
+                "Skill=5",
+                "--b-option",
+                "Skill=-1",
+                "--a-option",
+                "EvalFile=/tmp/a.nnue",
+                "--b-option",
+                "Hash=16",
+                "--tc",
+                "2+0.02",
+                "--pairs",
+                "3",
+                "--openings",
+                str(openings),
+                "--seed",
+                "3",
+                "--parallel",
+                "2",
+                "--max-moves",
+                "10",
+                "--elo0",
+                "0",
+                "--elo1",
+                "400",
+                "--report",
+                str(report_path),
+            ],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Verdict: ACCEPT", proc.stdout)
+        self.assertIn("SPRT (pentanomial): accept H1", proc.stdout)
+        self.assertIn("Elo (A - B", proc.stdout)
+        self.assertTrue(report_path.exists())
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["format"], "arsenic-gate-report")
+        self.assertEqual(report["preset"], "stc")
+        self.assertEqual(report["time_control"], "2+0.02")
+        self.assertEqual(report["results"]["games"], 6)
+        self.assertEqual(report["results"]["pairs"], 3)
+        self.assertEqual(report["results"]["wins"], 6)
+        self.assertEqual(report["results"]["draws"], 0)
+        self.assertEqual(report["results"]["losses"], 0)
+        self.assertEqual(report["results"]["pair_counts"], [0, 0, 0, 0, 3])
+        self.assertEqual(report["sprt"]["decision"], "accept_h1")
+        self.assertEqual(report["sprt"]["elo1"], 400.0)
+        self.assertEqual(report["verdict"], "accept")
+        self.assertEqual(report["exit_code"], 0)
+        self.assertIn(["EvalFile", "/tmp/a.nnue"], report["engines"]["a"]["options"])
+        self.assertIn(["Hash", "16"], report["engines"]["b"]["options"])
+
+    def test_gate_cli_fake_reject_and_continue(self) -> None:
+        openings = self.temp / "gate_verdict_openings.txt"
+        openings.write_text("e2e4 e7e5\nd2d4 d7d5\n", encoding="utf-8")
+        reject_report = self.temp / "gate_reject.json"
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--a-option",
+                "Skill=-1",
+                "--b-option",
+                "Skill=5",
+                "--tc",
+                "2+0.02",
+                "--pairs",
+                "2",
+                "--openings",
+                str(openings),
+                "--max-moves",
+                "10",
+                "--elo0",
+                "0",
+                "--elo1",
+                "400",
+                "--report",
+                str(reject_report),
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.REJECT, proc.stderr)
+        self.assertIn("Verdict: REJECT", proc.stdout)
+        report = json.loads(reject_report.read_text(encoding="utf-8"))
+        self.assertEqual(report["verdict"], "reject")
+        self.assertEqual(report["exit_code"], gate.REJECT)
+        self.assertEqual(report["sprt"]["decision"], "accept_h0")
+        self.assertEqual(report["results"]["losses"], 4)
+
+        continue_report = self.temp / "gate_continue.json"
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--a-option",
+                "Skill=0",
+                "--b-option",
+                "Skill=0",
+                "--tc",
+                "2+0.02",
+                "--pairs",
+                "2",
+                "--openings",
+                str(openings),
+                "--max-moves",
+                "4",
+                "--elo1",
+                "400",
+                "--report",
+                str(continue_report),
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.CONTINUE, proc.stderr)
+        self.assertIn("Verdict: CONTINUE", proc.stdout)
+        report = json.loads(continue_report.read_text(encoding="utf-8"))
+        self.assertEqual(report["verdict"], "continue")
+        self.assertEqual(report["exit_code"], gate.CONTINUE)
+        self.assertEqual(report["sprt"]["decision"], "continue")
+
+    def test_gate_cli_errors(self) -> None:
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--games",
+                "3",
+                "--tc",
+                "1+0.01",
+            ],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--games must be even", proc.stderr)
+
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--tc",
+                "1+0.01",
+                "--elo0",
+                "5",
+                "--elo1",
+                "5",
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("elo0 < elo1", proc.stderr)
+
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--tc",
+                "1+0.01",
+                "--games",
+                "2",
+                "--openings",
+                str(self.temp / "does_not_exist.txt"),
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("opening file not found", proc.stderr)
+
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                str(self.fake_engine),
+                "--tc",
+                "1+0.01",
+                "--games",
+                "2",
+                "--openings",
+                str(TOOLS / "openings_random.txt"),
+                "--a-option",
+                "BadOption",
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("option must be NAME=VALUE", proc.stderr)
+
+        proc = self.run_tool(
+            "gate.py",
+            [
+                "--a",
+                str(self.fake_engine),
+                "--b",
+                "ladder:no-such-rung",
+                "--tc",
+                "1+0.01",
+                "--games",
+                "2",
+                "--openings",
+                str(TOOLS / "openings_random.txt"),
+            ],
+        )
+        self.assertEqual(proc.returncode, gate.ERROR)
+        self.assertIn("unknown ladder rung", proc.stderr)
 
     def test_board_key_normalizes_side_castling_and_en_passant(self) -> None:
         white = "4k3/8/8/3p4/8/8/4P3/4K3 w KQkq e3 12 34"

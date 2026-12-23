@@ -123,6 +123,75 @@ tools/match.py --a arsenic --b stockfish --games 400 \
   --openings tools/openings_random.txt --sprt 0 10 --alpha 0.05 --beta 0.05
 ```
 
+## Strength gate
+
+`tools/gate.py` wraps `tools/match.py` as an acceptance gate for strength
+changes. It runs a paired match, where each opening is played twice with colors
+swapped, and turns the results into pentanomial pair statistics, a pentanomial
+SPRT, Elo with confidence intervals, and an accept, reject, or continue
+verdict. Only the Python standard library is required.
+
+```bash
+tools/gate.py --a build/arsenic/arsenic --b ladder:arsenic-previous \
+  --preset stc --pairs 20 --report build/gate.json
+tools/gate.py --a build/arsenic/arsenic --b ladder:stockfish-2400 \
+  --preset ltc --pairs 10 --a-option EvalFile=build/nnue/v5.nnue
+tools/gate.py --list-ladder
+```
+
+Presets set the time control, opening file, default pair count, and SPRT
+bounds. The strict STC preset uses `10+0.1` with
+`tools/openings_random.txt` and 100 pairs (200 games). The LTC confirmation
+preset uses `60+0.6` with the same opening file and 50 pairs (100 games). Both
+default to SPRT bounds `elo0=0` and `elo1=5`, `alpha=0.05`, and
+`beta=0.05`. Override the time control with `--tc SEC+INC`, the opening file
+with `--openings FILE`, the count with `--pairs N` or `--games N` (even and at
+least 2), or the SPRT settings with `--elo0`, `--elo1`, `--alpha`, and
+`--beta`. `--seed` defaults to 11 and `--parallel` defaults to 2, which keeps
+a paired run at four engine processes. `--parallel 4` is available for larger
+machines.
+
+`--a-option NAME=VALUE` and `--b-option NAME=VALUE` are repeatable and pass
+through to `tools/match.py`. Use them to set custom engine options, including a
+network with `--a-option EvalFile=/absolute/path/to/net.nnue`. When an engine
+is a ladder rung, rung options are applied first and command-line options
+override any option with the same name.
+
+`tools/ladder.json` names comparable-strength opponents. The
+`arsenic-previous` rung is the previous-Arsenic baseline concept: it resolves
+to `build/arsenic/arsenic` by default, and setting `ARSENIC_BASELINE` points it
+at a saved prior release binary. The Stockfish rungs set
+`UCI_LimitStrength=true` and `UCI_Elo` at 2000, 2200, 2400, and 2600. Only
+Stockfish was present on the development machine, so no missing external
+engine is listed. `--list-ladder` prints every rung with its resolved path or
+a missing-binary reason and the environment override hint. A missing rung is
+skipped with an `error:` message and a non-zero exit code; the gate never
+installs engines.
+
+The SPRT uses pentanomial pair outcomes with pair scores 0, 0.5, 1, 1.5, and 2
+for A and pair probabilities derived from a shared drawElo parameter. The
+default drawElo is computed from the match draw rate, and `--draw-elo ELO`
+overrides it. The verdict follows this acceptance rule:
+
+- Accept when the SPRT accepts H1 (`LLR >= upper`) or the score confidence
+  interval lower bound is strictly above 0.5, which is positive Elo.
+- Reject when the candidate is not accepted and the SPRT accepts H0
+  (`LLR <= lower`) or the score confidence interval upper bound is strictly
+  below 0.5, which is negative Elo.
+- Continue when the SPRT lies between its bounds and the score interval
+  includes 0.5. This verdict is inconclusive.
+
+The score confidence interval uses the sample variance of the pentanomial pair
+scores, with the Wilson interval as a fallback when there are fewer than two
+pairs. The Elo point estimate and interval come from the logistic 400-scale
+conversion of the score and its interval endpoints. `--report FILE` writes a
+JSON report with the engine paths and options, the `match.py` command, game
+results, pair counts, score and Elo intervals, SPRT values, verdict, and exit
+code. The report defaults to `gate-report.json` in the working directory. The
+human summary goes to standard output. Exit codes are 0 for accept,
+1 for reject, 2 for continue, and 3 for a ladder, runner, or argument error.
+The gate exits non-zero on reject and on inconclusive results.
+
 ## fastchess runner
 
 `tools/fastchess_ab.py` wraps fastchess alpha for paired candidate and baseline
@@ -335,6 +404,10 @@ the committed random suite, the EPD converter, SPRT decisions, parallel SPRT
 early stopping and engine cleanup, the fastchess command builder, parser, and
 fake-runner path, SPSA math, config validation, the mock-runner driver, and the
 SPSA CLI with a fake fastchess, plus the normal match path without `--sprt`.
+The strength gate tests cover presets, pentanomial statistics, SPRT decisions,
+verdict rules, ladder loading and missing-binary skipping, option merging,
+match output parsing, JSON report writing, and fake-engine accept, reject, and
+continue paths.
 `tools/nnue/test_nnue.py` covers the training recipe helper and the output
 weight saturation checks in `bullet_export.py`.
 
