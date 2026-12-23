@@ -2,6 +2,24 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.1
+
+### Added
+
+- `tools/nnue/check_overlap.py`, `tools/nnue/board_key.py`, and `tools/nnue/make_validation_set.py` compare validation rows with BulletFormat `.data` or ARSP datasets by side-to-move normalized NNUE board key, ignoring castling, en passant, and move counters. `tools/nnue/val_deep.json` records the frozen snapshot 811 recipe and the 16,864-position checksum, and `validate.py` adds `--mate-threshold` and `--bullet-labels` and reports `mate_threshold`, `mate_labels`, and `clipped_10000` so clipped mate labels do not skew centipawn error (`a2f3a2b`, `a0add9a`, `a61a287`).
+- Trioxide Test self-play submissions also skip lines that share a normalized NNUE board key within a batch and record `board_duplicate_groups`, `board_duplicate_lines`, and `board_conflict_groups` in the database, submit response, and admin pages. ARSP shard entries in manifests and index pages carry `recipe_sha256`, `openings_sha256`, `worker_version`, `contributor`, and `created_at`, older version 2 pages rebuild once to add the fields, and the C++ manifest parser accepts fractional JSON timestamps (`1fdfb07`, `b4b8412`).
+- Trioxide Test computes per-batch and aggregate self-play quality metrics for score distribution, result rates, Brier and log loss at eval scale 400, clip rate, piece and material histograms, and board duplicate rates. `manifest.json` includes a compact `quality` object with a `quality_url`, `GET /api/selfplay/quality` and `GET /selfplay/quality.json` return the aggregate with paginated batch summaries (`limit`, `before_id`), and the public and admin self-play pages show the metrics (`ce339c8`).
+- Native datagen adds `--label-endgame-depth N` and `--label-endgame-pieces P` to use a deeper label search at or below a piece count, with the adaptive option off by default. The server recipe includes `label_nodes`, `label_endgame_depth`, and `label_endgame_pieces`, worker 1.8 forwards set fields to datagen, and tests cover the depth choice, label output, and argument mapping (`7810d9b`).
+- `tools/nnue/recipe.py` and the Bullet trainer accept `--target-positions N` to compute `--batches-per-superbatch` and `--superbatches` from the ARSP manifest position count, with a default `--max-epochs 100` ceiling and rejection of explicit superbatch flags in combination. `bullet_export.py` and the trainer report maximum output weights and near-limit (`>= 120`), at-limit (`+/-127`), and above-limit counts, warn at each saved checkpoint, and tests cover the recipe and saturation checks (`07dc619`).
+
+### Changed
+
+- NNUE and tool documentation describes the target-position recipe, output weight warnings, board-key overlap checks, mate-label thresholds, self-play provenance, quality endpoints, and the ARSP-only public dataset download. Contributor and Trioxide Test training examples use `--target-positions 330000000` (`58ff2f6`, `e69d9e8`).
+
+### Fixed
+
+- Self-play quality summary merges keep zero score, piece, and material minima and maxima instead of dropping them as unset (`a28b9cf`).
+
 ## 0.5.0
 
 ### Added
