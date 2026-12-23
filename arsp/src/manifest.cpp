@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -26,11 +28,12 @@ namespace arsp {
 namespace {
 
 struct JsonValue {
-  enum class Type { Null, Bool, Number, String, Array, Object };
+  enum class Type { Null, Bool, Number, Float, String, Array, Object };
 
   Type type = Type::Null;
   bool boolean = false;
   std::int64_t number = 0;
+  double real = 0.0;
   std::string string;
   std::vector<JsonValue> array;
   std::map<std::string, JsonValue> object;
@@ -215,12 +218,47 @@ class JsonParser {
         ++position_;
       }
     }
+    bool fractional = false;
+    if (position_ < text_.size() && text_[position_] == '.') {
+      fractional = true;
+      ++position_;
+      if (position_ >= text_.size() ||
+          !std::isdigit(static_cast<unsigned char>(text_[position_]))) {
+        return fail("invalid number");
+      }
+      while (position_ < text_.size() &&
+             std::isdigit(static_cast<unsigned char>(text_[position_]))) {
+        ++position_;
+      }
+    }
     if (position_ < text_.size() &&
-        (text_[position_] == '.' || text_[position_] == 'e' ||
-         text_[position_] == 'E')) {
-      return fail("non-integer numbers are not supported");
+        (text_[position_] == 'e' || text_[position_] == 'E')) {
+      fractional = true;
+      ++position_;
+      if (position_ < text_.size() &&
+          (text_[position_] == '+' || text_[position_] == '-')) {
+        ++position_;
+      }
+      if (position_ >= text_.size() ||
+          !std::isdigit(static_cast<unsigned char>(text_[position_]))) {
+        return fail("invalid number");
+      }
+      while (position_ < text_.size() &&
+             std::isdigit(static_cast<unsigned char>(text_[position_]))) {
+        ++position_;
+      }
     }
     const std::string digits(text_.substr(start, position_ - start));
+    if (fractional) {
+      char* end = nullptr;
+      const double parsed = std::strtod(digits.c_str(), &end);
+      if (end != digits.c_str() + digits.size() || !std::isfinite(parsed)) {
+        return fail("invalid number");
+      }
+      value.type = JsonValue::Type::Float;
+      value.real = parsed;
+      return true;
+    }
     try {
       std::size_t consumed = 0;
       const long long parsed = std::stoll(digits, &consumed, 10);

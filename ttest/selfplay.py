@@ -11,6 +11,20 @@ PIECES = frozenset("pnbrqkPNBRQK")
 MAX_LINE_CHARS = 512
 MAX_ABS_SCORE = 32000
 CASTLING_ORDER = "KQkq"
+PIECE_CODES = {
+    "P": 0,
+    "N": 1,
+    "B": 2,
+    "R": 3,
+    "Q": 4,
+    "K": 5,
+    "p": 8,
+    "n": 9,
+    "b": 10,
+    "r": 11,
+    "q": 12,
+    "k": 13,
+}
 
 
 class PositionFormatError(ValueError):
@@ -167,8 +181,42 @@ def _validate_fen(fen: str) -> list[str]:
     return fields
 
 
-def parse_position_line(line: str) -> tuple[str, str]:
-    """Validate one ``FEN | score | result`` line and return ``(key, line)``."""
+def nnue_board_key(fen: str) -> str:
+    """Return the 48-character NNUE board key for a validated FEN.
+
+    The key is the side-to-move normalized occupancy and packed piece nibbles
+    used by ARSP and BulletFormat. Castling rights, en passant, and move
+    counters do not contribute.
+    """
+    fields = fen.split()
+    placement, side = fields[0], fields[1]
+    pieces: list[tuple[int, int]] = []
+    for row, rank_text in enumerate(placement.split("/")):
+        rank = 7 - row
+        file_index = 0
+        for char in rank_text:
+            if char in "12345678":
+                file_index += int(char)
+            else:
+                square = rank * 8 + file_index
+                code = PIECE_CODES[char]
+                if side == "b":
+                    square ^= 56
+                    code ^= 8
+                pieces.append((square, code))
+                file_index += 1
+    pieces.sort(key=lambda item: item[0])
+    occupancy = 0
+    packed = bytearray(16)
+    for index, (square, code) in enumerate(pieces):
+        occupancy |= 1 << square
+        packed[index // 2] |= code << (4 * (index & 1))
+    return (occupancy.to_bytes(8, "little") + bytes(packed)).hex()
+
+
+def _parse_position_line_details(
+    line: str,
+) -> tuple[str, str, str, int, float]:
     text = " ".join(str(line).strip().split())
     if not text:
         raise PositionFormatError("empty position line")
@@ -186,38 +234,93 @@ def parse_position_line(line: str) -> tuple[str, str]:
     if abs(score) > MAX_ABS_SCORE:
         raise PositionFormatError(f"score must be between -{MAX_ABS_SCORE} and {MAX_ABS_SCORE}")
     result_key = result_text.lower()
-    if result_key not in RESULT_TOKENS:
+    if result_key in RESULT_TOKENS:
+        result_value = {
+            "1-0": 1.0,
+            "0-1": 0.0,
+            "1/2-1/2": 0.5,
+            "draw": 0.5,
+        }[result_key]
+    else:
         if not re.fullmatch(r"[01](?:\.\d{1,4})?", result_key):
             raise PositionFormatError(f"invalid result '{result_text}'")
         value = float(result_key)
         if not 0.0 <= value <= 1.0:
             raise PositionFormatError("numeric result must be in [0, 1]")
+        result_value = value
     key = " ".join(fields[:4])
     canonical_fen = " ".join(fields)
-    return key, f"{canonical_fen} | {score} | {result_text}"
+    board_key = nnue_board_key(canonical_fen)
+    return key, f"{canonical_fen} | {score} | {result_text}", board_key, score, result_value
 
 
-def parse_submission_text(
+def parse_position_line(line: str) -> tuple[str, str]:
+    """Validate one ``FEN | score | result`` line and return ``(key, line)``."""
+    key, normalized, _, _, _ = _parse_position_line_details(line)
+    return key, normalized
+
+
+def parse_submission_text_with_stats(
     text: str, max_positions: int | None = None
-) -> list[tuple[str, str]]:
-    """Validate text data and deduplicate positions within the submission."""
+) -> tuple[list[tuple[str, str]], dict[str, int]]:
+    """Validate text, deduplicate positions, and report NNUE board duplicates.
+
+    Exact-key duplicates are skipped as before. Lines that share a normalized
+    NNUE board key with an earlier line but differ in castling or en passant
+    are also skipped and counted in the returned board metrics.
+    """
     seen: set[str] = set()
     parsed: list[tuple[str, str]] = []
+    board_first: dict[str, tuple[int, float]] = {}
+    board_group_counted: set[str] = set()
+    board_conflict_counted: set[str] = set()
+    duplicate_groups = 0
+    duplicate_lines = 0
+    conflict_groups = 0
     for line_number, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
             continue
         try:
-            key, normalized = parse_position_line(raw)
+            key, normalized, board_key, score, result_value = (
+                _parse_position_line_details(raw)
+            )
         except PositionFormatError as error:
             raise PositionFormatError(f"line {line_number}: {error}") from error
         if key in seen:
+            continue
+        if board_key in board_first:
+            duplicate_lines += 1
+            if board_key not in board_group_counted:
+                duplicate_groups += 1
+                board_group_counted.add(board_key)
+            first_score, first_result = board_first[board_key]
+            if (
+                board_key not in board_conflict_counted
+                and (score != first_score or result_value != first_result)
+            ):
+                conflict_groups += 1
+                board_conflict_counted.add(board_key)
             continue
         if max_positions is not None and len(parsed) >= max_positions:
             raise PositionFormatError(
                 f"submission exceeds the maximum of {max_positions} positions for this batch"
             )
         seen.add(key)
+        board_first[board_key] = (score, result_value)
         parsed.append((key, normalized))
+    stats = {
+        "board_duplicate_groups": duplicate_groups,
+        "board_duplicate_lines": duplicate_lines,
+        "board_conflict_groups": conflict_groups,
+    }
+    return parsed, stats
+
+
+def parse_submission_text(
+    text: str, max_positions: int | None = None
+) -> list[tuple[str, str]]:
+    """Validate text data and deduplicate positions within the submission."""
+    parsed, _ = parse_submission_text_with_stats(text, max_positions)
     return parsed
 
 

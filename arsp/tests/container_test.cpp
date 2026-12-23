@@ -215,6 +215,33 @@ void test_manifest_roundtrip(const fs::path& directory) {
         "parent manifest path rejected");
   check(arsp::valid_manifest_relative_path("shards/shard-1.arsp"),
         "valid manifest path accepted");
+
+  const fs::path provenance_path = directory / "provenance-manifest.json";
+  {
+    std::ofstream out(provenance_path, std::ios::binary | std::ios::trunc);
+    out << "{\n"
+        << "  \"format\": \"arsp\",\n"
+        << "  \"version\": 1,\n"
+        << "  \"schema_id\": " << arsp::kCurrentSchemaId << ",\n"
+        << "  \"models\": [{\"file\": \"models/abc.arspm\", \"sha256\": \""
+        << model_entry.sha256 << "\", \"bytes\": " << model_entry.bytes
+        << "}],\n"
+        << "  \"shards\": [{\"file\": \"shards/shard-0000000000000001.arsp\", "
+        << "\"sha256\": \"" << shard_entry.sha256
+        << "\", \"bytes\": 1234, \"positions\": 10, \"frames\": 2, "
+        << "\"shard_id\": \"0000000000000001\", \"model\": \""
+        << model_entry.sha256 << "\", "
+        << "\"recipe_sha256\": \"\", \"openings_sha256\": \"\", "
+        << "\"worker_version\": \"1.7\", \"contributor\": \"alice\", "
+        << "\"created_at\": 1797965983.5}],\n"
+        << "  \"positions\": 10\n"
+        << "}\n";
+  }
+  arsp::DatasetManifest provenance_loaded;
+  check(arsp::load_manifest(provenance_path.string(), provenance_loaded, error),
+        "manifest with provenance metadata loads: " + error);
+  check(provenance_loaded.shards.size() == 1,
+        "provenance manifest shard count");
 }
 
 void test_dataset_writer(const fs::path& directory) {
