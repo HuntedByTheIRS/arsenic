@@ -905,6 +905,55 @@ int main() {
           "plan ordering changes search order");
   }
 
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    clear_tables();
+    for (int iteration = 0; iteration < 3; ++iteration) {
+      Limits limits{.max_depth = 3};
+      limits.threads = (iteration % 2 == 0) ? 4 : 2;
+      const auto result = search(start, limits);
+      check(result.best_move.is_null() || is_legal(start, result.best_move),
+            "reused worker pool returns a legal move");
+      check(result.nodes > 0, "reused worker pool counts nodes");
+    }
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    clear_tables();
+    Stats stats;
+    Limits limits{.max_depth = 3};
+    limits.threads = 5;
+    limits.stats = &stats;
+    const auto result = search(start, limits);
+    check(result.best_move.is_null() || is_legal(start, result.best_move),
+          "pooled stats search returns a legal move");
+    check(stats.nodes == result.nodes,
+          "pooled stats merge into total node count");
+  }
+
+  {
+    const Position start = must_parse(trioxide::fen::kStartFen);
+    clear_tables();
+    std::atomic<int> completed{0};
+    const auto run = [&start, &completed]() {
+      Limits limits{.max_depth = 4};
+      limits.threads = 2;
+      const auto result = search(start, limits);
+      if ((result.best_move.is_null() ||
+           is_legal(start, result.best_move)) &&
+          result.nodes > 0) {
+        completed.fetch_add(1, std::memory_order_relaxed);
+      }
+    };
+    std::thread first(run);
+    std::thread second(run);
+    first.join();
+    second.join();
+    check(completed.load() == 2,
+          "concurrent multithreaded searches fall back safely");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
