@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.3
+
+### Added
+
+- `tools/nnue/teacher_loop.py` runs network-as-teacher self-play iterations end to end: shallow play with deep labels through datagen, curation, v4 512 training, export, held-out validation, and an STC SPRT gate against the teacher. The bounded pilot generated 188,515 positions at 380 positions per second in 22 minutes and the gate rejected its 178k-position candidate, so the teacher defaults remain. Nineteen fake-runner tests cover the command builders and promotion flow, and `tools/nnue/README.md` documents the recipe and the 100M-position scaling command (`4054d22`).
+
 ## 0.5.2
 
 ### Added
