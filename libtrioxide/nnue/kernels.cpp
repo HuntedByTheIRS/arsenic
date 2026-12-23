@@ -1737,32 +1737,109 @@ void apply_feature_changes16(std::int16_t* dst_white, std::int16_t* dst_black,
   const std::int16_t* current_black = src_black;
   bool applied = false;
   int index = 0;
-  while (index < count) {
-    int chunk = 0;
-    while (chunk < 4 && index < count) {
-      const FeatureChange change = changes[index++];
-      if (change.piece == Piece::None) {
-        continue;
+  if (network.format_version != static_cast<int>(kFormatVersionV5)) {
+    const bool color_relative = network.format_version >= 2;
+    const std::size_t hidden = static_cast<std::size_t>(network.hidden);
+    const std::int16_t* base = network.feature_weights.data();
+    if (count <= 4) {
+      int chunk = 0;
+      for (int entry = 0; entry < count; ++entry) {
+        const FeatureChange change = changes[entry];
+        const int piece_value = static_cast<int>(change.piece);
+        const int square_value = static_cast<int>(change.square);
+        if (piece_value < 1 || piece_value > 12 || square_value >= 64) {
+          continue;
+        }
+        const int white_piece = piece_value - 1;
+        const int black_piece =
+            color_relative
+                ? (white_piece < 6 ? white_piece + 6 : white_piece - 6)
+                : white_piece;
+        white_rows[chunk] =
+            base + static_cast<std::size_t>(white_piece * 64 + square_value) *
+                       hidden;
+        black_rows[chunk] =
+            base + static_cast<std::size_t>(black_piece * 64 +
+                                            (square_value ^ 56)) *
+                       hidden;
+        signs[chunk] = change.add ? 1 : -1;
+        ++chunk;
       }
-      const std::int16_t* white_row = feature_row(
-          network, change.piece, change.square, Color::White, white_bucket);
-      const std::int16_t* black_row = feature_row(
-          network, change.piece, change.square, Color::Black, black_bucket);
-      if (white_row == nullptr || black_row == nullptr) {
-        continue;
+      if (chunk > 0) {
+        kernels.update_dual16(dst_white, dst_black, src_white, src_black,
+                              white_rows, black_rows, signs, chunk,
+                              network.hidden);
+      } else if (dst_white != src_white) {
+        std::copy_n(src_white, network.hidden, dst_white);
+        if (dst_black != src_black) {
+          std::copy_n(src_black, network.hidden, dst_black);
+        }
+      } else if (dst_black != src_black) {
+        std::copy_n(src_black, network.hidden, dst_black);
       }
-      white_rows[chunk] = white_row;
-      black_rows[chunk] = black_row;
-      signs[chunk] = change.add ? 1 : -1;
-      ++chunk;
+      return;
     }
-    if (chunk > 0) {
-      kernels.update_dual16(dst_white, dst_black, current_white, current_black,
-                            white_rows, black_rows, signs, chunk,
-                            network.hidden);
-      current_white = dst_white;
-      current_black = dst_black;
-      applied = true;
+    while (index < count) {
+      int chunk = 0;
+      while (chunk < 4 && index < count) {
+        const FeatureChange change = changes[index++];
+        const int piece_value = static_cast<int>(change.piece);
+        const int square_value = static_cast<int>(change.square);
+        if (piece_value < 1 || piece_value > 12 || square_value >= 64) {
+          continue;
+        }
+        const int white_piece = piece_value - 1;
+        const int black_piece =
+            color_relative
+                ? (white_piece < 6 ? white_piece + 6 : white_piece - 6)
+                : white_piece;
+        white_rows[chunk] =
+            base + static_cast<std::size_t>(white_piece * 64 + square_value) *
+                       hidden;
+        black_rows[chunk] =
+            base + static_cast<std::size_t>(black_piece * 64 +
+                                            (square_value ^ 56)) *
+                       hidden;
+        signs[chunk] = change.add ? 1 : -1;
+        ++chunk;
+      }
+      if (chunk > 0) {
+        kernels.update_dual16(dst_white, dst_black, current_white,
+                             current_black, white_rows, black_rows, signs,
+                             chunk, network.hidden);
+        current_white = dst_white;
+        current_black = dst_black;
+        applied = true;
+      }
+    }
+  } else {
+    while (index < count) {
+      int chunk = 0;
+      while (chunk < 4 && index < count) {
+        const FeatureChange change = changes[index++];
+        if (change.piece == Piece::None) {
+          continue;
+        }
+        const std::int16_t* white_row = feature_row(
+            network, change.piece, change.square, Color::White, white_bucket);
+        const std::int16_t* black_row = feature_row(
+            network, change.piece, change.square, Color::Black, black_bucket);
+        if (white_row == nullptr || black_row == nullptr) {
+          continue;
+        }
+        white_rows[chunk] = white_row;
+        black_rows[chunk] = black_row;
+        signs[chunk] = change.add ? 1 : -1;
+        ++chunk;
+      }
+      if (chunk > 0) {
+        kernels.update_dual16(dst_white, dst_black, current_white,
+                              current_black, white_rows, black_rows, signs,
+                              chunk, network.hidden);
+        current_white = dst_white;
+        current_black = dst_black;
+        applied = true;
+      }
     }
   }
   if (!applied) {
@@ -2036,6 +2113,13 @@ void update_accumulators(Accumulator16& dst_white, Accumulator16& dst_black,
                          const Network& network, const FeatureChange* changes,
                          int count, Square white_king,
                          Square black_king) noexcept {
+  if (network.format_version != static_cast<int>(kFormatVersionV5)) {
+    apply_feature_changes16(dst_white.values.data(), dst_black.values.data(),
+                            src_white.values.data(), src_black.values.data(),
+                            network, changes, count, BucketContext{},
+                            BucketContext{});
+    return;
+  }
   const Square inferred_white =
       network.format_version == static_cast<int>(kFormatVersionV5)
           ? infer_new_king(changes, count, Piece::WhiteKing, white_king)
