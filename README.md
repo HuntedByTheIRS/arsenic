@@ -39,7 +39,7 @@ Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline
 
 ## Strength
 
-Against Stockfish 19 at fixed depth 5, Arsenic scored **72.0% (+164 Elo)** in 400 games against Stockfish depth 2, and **56.2% (+44 Elo)** in 200 games against Stockfish depth 3. Both matches used the committed 400-opening random suite. At depth 7 it scored **86.8% (+326 Elo)** over 200 games against Stockfish depth 2 and **71.5% (+160 Elo)** over 200 games against Stockfish depth 4.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **72.0% (+164 Elo)** in 400 games against Stockfish depth 2, and **56.2% (+44 Elo)** in 200 games against Stockfish depth 3. With the promoted snapshot 811 network at depth 7, it scored **95.8% (+541 Elo)** over 200 games against Stockfish depth 2, **86.0% (+315 Elo)** over 200 games against Stockfish depth 4, and **58.0% (+56 Elo)** over 400 games against Stockfish depth 6. All matches used `tools/openings_random.txt`.
 
 Ratsbane single-threaded `bench 12` runs at 3.05M NPS on the development machine with the cached evaluation, up from 2.87M in 0.3.9.
 
@@ -48,6 +48,7 @@ tools/match.py --a arsenic --b stockfish --games 400 --a-depth 5 --b-depth 2 --o
 tools/match.py --a arsenic --b stockfish --games 200 --a-depth 5 --b-depth 3 --openings tools/openings_random.txt
 tools/match.py --a arsenic --b stockfish --games 200 --a-depth 7 --b-depth 2 --openings tools/openings_random.txt
 tools/match.py --a arsenic --b stockfish --games 200 --a-depth 7 --b-depth 4 --openings tools/openings_random.txt
+tools/match.py --a arsenic --b stockfish --games 400 --a-depth 7 --b-depth 6 --openings tools/openings_random.txt
 ```
 
 The same harness runs fixed depth, movetime, or full clock time controls between any two UCI engines, with parallel games, confidence intervals, SPRT, and PGN output.
