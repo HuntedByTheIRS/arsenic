@@ -4,6 +4,7 @@ Arsenic's NNUE pipeline has three parts:
 
 - `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It converts text data, shuffles BulletFormat data, and trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet), then writes TROXNNUE v4 or v5 weights through `bullet_export.py`. Version 5 uses Bullet's `ChessBucketsMirrored` inputs. The learning rate schedule defaults to cosine decay and can be switched to a step schedule.
 - `tools/nnue/arsenic_nnue.py` is the Python helper for generating self-play data, inspecting a network, and submitting a finished network to Trioxide Test.
+- `tools/nnue/recipe.py` computes `--superbatches` and `--batches-per-superbatch` from an ARSP dataset position count and a target total training positions. The trainer accepts `--target-positions N` for the same calculation.
 - `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly.
 
 `trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, v4, and v5 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets. Version 5 adds configurable mirrored king buckets, with one feature-weight copy per king bucket per perspective and a Finny accumulator cache for cheap bucket switches.
@@ -103,11 +104,21 @@ The native ARSP loader decodes frames asynchronously in worker threads, prefetch
 
 The defaults are a 16384 batch size, per-batch cosine learning-rate decay from 0.001 to 0.00001 across the whole run, evaluation scale 271.5856, and a constant WDL blend of 0.0, which matches two-column probability or result labels converted by `bullet_data.py`. For scored game data from `--write-scores`, keep `--wdl 0.0` and pass `--eval-scale 400`, then export on that scale. The hidden layer defaults to 512 and the engine and trainer accept up to 1024. The 2026-12-21 tuning sweeps found 128 to 768 hidden units within about 1% cp MAE up to 1.2M positions, with 1024 no better, so widen only after benchmarking a much larger dataset. Output buckets stay at eight.
 
-A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to the dataset size divided by 16384 so one superbatch is roughly one pass over the data, then pick `--superbatches` so total positions stay around 10M to 20M for hidden 512 (about 50 to 100 epochs on 100k positions, 20 to 30 on 400k). More training than that overfits the label noise. Check each candidate on a held-out deep-labeled set with `validate.py` rather than trusting the training loss.
+A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to about the dataset size divided by 16384 so one superbatch is roughly one pass over the data, and choose `--superbatches` from the dataset size rather than a fixed total position cap. On snapshot 811 (32,438,586 positions, 1980 batches per superbatch), 10 superbatches train 324M positions; on dataset v488 (13,885,109 positions, 847 batches per superbatch), 24 superbatches train 333M positions. Small pools of 0.4M to 1.2M positions overfit past about 10M to 20M training positions, while the full public dataset improved through about 250M to 330M positions and then flattened.
+
+For ARSP datasets, pass `--target-positions N` and let the trainer compute `--batches-per-superbatch` and `--superbatches` from the manifest position count. Both values are rounded to the nearest batch or whole superbatch, and the default `--max-epochs 100` ceiling rejects a target that would train more than 100 passes over the dataset. `--target-positions` cannot be combined with explicit `--superbatches` or `--batches-per-superbatch`. `tools/nnue/recipe.py` prints the same values and trainer flags before a run, or as JSON with `--json`:
+
+```bash
+python3 tools/nnue/recipe.py \
+  --dataset build/nnue/public-selfplay.arsp \
+  --target-positions 330000000
+```
+
+Check each candidate on a held-out deep-labeled set with `validate.py`, then compare it against the embedded network with a match. Do not trust training loss alone.
 
 The step schedule is available with `--lr-schedule step --lr-gamma 0.3 --lr-step N`, which starts at `--lr` and multiplies by gamma every N superbatches. The trainer prints the schedule and refuses one whose last drop cannot apply before `--superbatches`; lower `--lr-step` when that happens. On the 2026-12-21 tuning datasets the earlier per-superbatch cosine and step landed within noise of each other, so cosine stays the default; cosine now decays every batch across all superbatches, so `--superbatches 1` still runs the full learning-rate schedule. `shuffle` reorders the 32-byte records in memory with a fixed seed and rejects inputs over 4 GB, which should be split first. Shuffling mattered most early in training and after short runs on tall, narrow data.
 
-The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping keeps output weights inside `[-127, 127]`; the exporter warns when trained weights exceed that range because inference then uses the slower wide kernel. Set `batches-per-superbatch` to about the number of positions divided by the batch size; the trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
+The architecture is `(768 -> hidden) x2 -> 1` with shared feature weights across both perspectives, SCReLU activations, eight material output buckets, and quantization QA 255, QB 64, SCALE 400. The trainer uses AdamW, whose default clipping caps output weights at `[-127, 127]`, and the AVX2 fast kernel requires output weights in that signed int8 range. `bullet_export.py` prints the maximum, near-limit, at-limit, and above-limit output weight counts and warns when a weight reaches `+-127` or draws near it at `>= 120`. The trainer prints the same output weight check for each saved checkpoint after a run and warns with the first checkpoint that reached the limit, so use `--save-rate 1` on long runs if you want early warning. Stop or shorten the run when weights reach `+-127`; weights above that force the wide dual kernel, and one output weight reached 127 at epoch 10 on snapshot 811 and at epoch 30 on dataset v488. The trainer writes checkpoints under `build/nnue/bullet/<net-id>-<superbatch>/`. A small 512-hidden smoke run over 3.2M positions took 15.5 seconds on an RTX 5070 Ti at roughly 6.5M positions per second.
 
 A 2026-12-21 width benchmark trained v4 networks with 512, 768, and 1024 hidden units on 1,039,874 depth-4 self-play positions with identical settings. In 400-game depth-7 matches, 1024 scored -12.2 Elo against 512 and -30.5 against 768; in 200-game 2+0.02 matches it scored -33.1 against 512 and +10.4 against 768, all with confidence intervals crossing zero. `bench 8` NPS fell from 3.40M to 2.89M to 2.59M. Keep the 1024 cap, prioritize training data before widening further, and use the tuning results below when choosing data and run settings.
 
@@ -224,16 +235,16 @@ build/arsp/arsp verify --dataset build/nnue/public-selfplay.arsp
 The manifest lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP stores about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. Rerunning fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. An interrupted download is retried or removed, never trusted. Train directly from the dataset:
 
 ```bash
-POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.arsp/manifest.json'))['positions'])")
-BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
   --arsp build/nnue/public-selfplay.arsp \
   --out-dir build/nnue/bullet --net-id my-net \
-  --hidden 512 --superbatches 10 \
-  --batch-size 16384 --batches-per-superbatch "$BATCHES" \
+  --hidden 512 --target-positions 330000000 \
+  --batch-size 16384 \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400
 ```
+
+`--target-positions` uses the ARSP manifest position count to compute `--batches-per-superbatch` and `--superbatches`. On snapshot 811 (32,438,586 positions) the target of 330M gives 1980 batches per superbatch and 10 superbatches, 324M training positions. Run `tools/nnue/recipe.py --dataset build/nnue/public-selfplay.arsp --target-positions 330000000` to see the values before training, and raise `--max-epochs` only when a small dataset genuinely needs more than 100 passes.
 
 Set `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_JOBS` for the parallel shard thread count (default 32), or `NET_INCREMENTAL=0` to rebuild without a state file. ARSP is the only stored and downloaded format; `arsenic_nnue.py dataset` accepts no other `--format`. They refuse an empty dataset unless `--allow-empty` is passed. The recipe is handcrafted evaluation with depth 4 play, depth 6 labels, 32 positions per game, 4096-line openings suite, and 20/1000 random legal moves after the opening.
 

@@ -974,6 +974,10 @@ impl ArspDataLoader {
         })
     }
 
+    pub fn positions(&self) -> u64 {
+        self.dataset.total_positions
+    }
+
     pub fn summary(&self) -> String {
         format!(
             "ARSP dataset {}: {} positions, {} frames, {} shards, {} model(s), {} decode thread(s), prefetch {} frame(s), shuffle buffer {} positions, chunk {} positions, seed {}",

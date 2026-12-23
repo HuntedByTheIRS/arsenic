@@ -18,6 +18,56 @@ QB = 64
 K_MAX_OUTPUT_BUCKETS = 8
 K_MAX_KING_BUCKETS = 16
 K_KING_BUCKET_LAYOUT_SIZE = 32
+FAST_KERNEL_OUTPUT_WEIGHT_LIMIT = 127
+OUTPUT_WEIGHT_APPROACH_THRESHOLD = 120
+
+
+def output_weight_stats(output_weights: list[int]) -> dict[str, int]:
+    max_abs = max((abs(value) for value in output_weights), default=0)
+    at_limit = sum(
+        1 for value in output_weights if abs(value) == FAST_KERNEL_OUTPUT_WEIGHT_LIMIT
+    )
+    near_limit = sum(
+        1
+        for value in output_weights
+        if abs(value) >= OUTPUT_WEIGHT_APPROACH_THRESHOLD
+    )
+    above_limit = sum(
+        1
+        for value in output_weights
+        if abs(value) > FAST_KERNEL_OUTPUT_WEIGHT_LIMIT
+    )
+    return {
+        "max_abs": max_abs,
+        "at_limit": at_limit,
+        "near_limit": near_limit,
+        "above_limit": above_limit,
+    }
+
+
+def output_weight_warning(stats: dict[str, int]) -> str | None:
+    max_abs = stats["max_abs"]
+    if stats["above_limit"] > 0:
+        return (
+            f"warning: output weights exceed +-127 ({stats['above_limit']} weight(s) "
+            f"above the fast-kernel limit, max abs {max_abs}); inference will use "
+            "the wide dual kernel"
+        )
+    if stats["at_limit"] > 0:
+        return (
+            f"warning: output weights reached the +-127 fast-kernel limit "
+            f"({stats['at_limit']} weight(s) at the limit, max abs {max_abs}); "
+            "further training will exceed it and switch inference to the wide "
+            "dual kernel"
+        )
+    if stats["near_limit"] > 0:
+        return (
+            f"warning: output weights approaching the +-127 fast-kernel limit "
+            f"({stats['near_limit']} weight(s) at or above "
+            f"{OUTPUT_WEIGHT_APPROACH_THRESHOLD}, max abs {max_abs}); consider "
+            "fewer training positions"
+        )
+    return None
 
 
 def fnv1a(data: bytes) -> int:
@@ -137,13 +187,10 @@ def convert(
     if offset != weight_bytes:
         raise SystemExit("internal conversion size mismatch")
     output_biases = [int(value) for value in output_biases_i16]
-    max_output_weight = max((abs(value) for value in output_weights), default=0)
-    if max_output_weight > 127:
-        print(
-            "warning: output weights exceed +-127; "
-            "inference will use the wide dual kernel",
-            file=sys.stderr,
-        )
+    stats = output_weight_stats(output_weights)
+    warning = output_weight_warning(stats)
+    if warning is not None:
+        print(warning, file=sys.stderr)
     scale_q8 = int(round(eval_scale * 256.0))
 
     out = bytearray(MAGIC)
@@ -181,7 +228,10 @@ def convert(
         f"wrote {output} ({len(out)} bytes): format=v{format_version} "
         f"hidden={hidden} buckets={buckets}{layout_info} "
         f"eval_scale={eval_scale} (q8={scale_q8}) "
-        f"max_output_weight={max_output_weight} "
+        f"max_output_weight={stats['max_abs']} "
+        f"output_weight_near_limit={stats['near_limit']} "
+        f"output_weight_at_limit={stats['at_limit']} "
+        f"output_weight_above_limit={stats['above_limit']} "
         f"sha256={hashlib.sha256(out).hexdigest()} checksum={checksum:08x}"
     )
 
