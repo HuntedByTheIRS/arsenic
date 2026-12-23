@@ -18,6 +18,11 @@ from pathlib import Path
 DEFAULT_BATCH_SIZE = 16_384
 DEFAULT_TARGET_POSITIONS = 330_000_000
 DEFAULT_MAX_EPOCHS = 100
+LOW_DATA_TARGET_FLOOR = 4_000_000
+LOW_DATA_TARGET_SLOPE = 10
+LOW_DATA_TARGET_OFFSET = 3_500_000
+LOW_DATA_DATASET_CEILING = 8_000_000
+BULLET_RECORD_BYTES = 32
 
 
 class RecipeError(ValueError):
@@ -99,8 +104,39 @@ def compute_recipe(
     )
 
 
+def low_data_target_positions(dataset_positions: int) -> int:
+    """Return a measured low-data target total training position count.
+
+    Small pools overfit sooner than the full public dataset, and curation
+    changes the record count, so the target scales with the pool: ten passes
+    plus a 3.5M position floor, bounded below at 4M positions.  The profile
+    rejects pools above 8M positions, where the public 330M target applies.
+    """
+    if dataset_positions <= 0:
+        raise RecipeError(f"dataset positions must be positive, got {dataset_positions}")
+    if dataset_positions > LOW_DATA_DATASET_CEILING:
+        raise RecipeError(
+            f"low-data profile targets pools up to {LOW_DATA_DATASET_CEILING} "
+            f"positions, got {dataset_positions}; pass --target-positions for "
+            "a larger dataset"
+        )
+    target = dataset_positions * LOW_DATA_TARGET_SLOPE + LOW_DATA_TARGET_OFFSET
+    return min(DEFAULT_TARGET_POSITIONS, max(LOW_DATA_TARGET_FLOOR, target))
+
+
 def read_dataset_positions(path: Path) -> int:
-    """Read the position count from an ARSP dataset directory manifest."""
+    """Read positions from an ARSP manifest or a BulletFormat ``.data`` file."""
+    if path.is_file() and path.suffix == ".data":
+        size = path.stat().st_size
+        if size % BULLET_RECORD_BYTES:
+            raise RecipeError(
+                f"BulletFormat file {path} size {size} is not a multiple of "
+                f"{BULLET_RECORD_BYTES} bytes"
+            )
+        positions = size // BULLET_RECORD_BYTES
+        if positions <= 0:
+            raise RecipeError(f"BulletFormat file {path} has no positions")
+        return positions
     manifest = path if path.is_file() else path / "manifest.json"
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -150,8 +186,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target-positions",
         type=int,
-        default=DEFAULT_TARGET_POSITIONS,
-        help=f"target total training positions (default: {DEFAULT_TARGET_POSITIONS})",
+        default=None,
+        help=f"target total training positions (default: {DEFAULT_TARGET_POSITIONS}, "
+        "or the low-data profile value with --profile low-data)",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("default", "low-data"),
+        default="default",
+        help="recipe profile; low-data selects a pool-size target up to 8M positions",
     )
     parser.add_argument(
         "--batch-size",
@@ -177,9 +220,20 @@ def main(argv: list[str] | None = None) -> int:
             if args.dataset is not None
             else args.positions
         )
+        if args.target_positions is not None and args.profile == "low-data":
+            raise RecipeError(
+                "--target-positions cannot be combined with --profile low-data"
+            )
+        target_positions = args.target_positions
+        if target_positions is None:
+            target_positions = (
+                low_data_target_positions(positions)
+                if args.profile == "low-data"
+                else DEFAULT_TARGET_POSITIONS
+            )
         recipe = compute_recipe(
             positions,
-            args.target_positions,
+            target_positions,
             args.batch_size,
             args.max_epochs,
         )

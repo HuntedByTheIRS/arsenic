@@ -265,6 +265,20 @@ def main() -> None:
     )
     nonmate = np.abs(scores) < mate_threshold
     nonmate_count = int(np.count_nonzero(nonmate))
+    if nonmate_count:
+        nonmate_mse = float(np.mean((predicted[nonmate] - target[nonmate]) ** 2))
+        clipped_nonmate_mse = float(
+            np.mean(
+                (
+                    sigmoid(clipped_predictions[nonmate] / scale)
+                    - clipped_target[nonmate]
+                )
+                ** 2
+            )
+        )
+    else:
+        nonmate_mse = float("nan")
+        clipped_nonmate_mse = float("nan")
     mate_labels = len(fens) - nonmate_count
     clipped_10000 = clipped_label_count(scores.tolist())
     if clipped_10000 and mate_threshold > BULLET_SCORE_CLIP:
@@ -294,7 +308,9 @@ def main() -> None:
         + (f"..{args.wdl_end:g}" if args.wdl_end is not None else "")
     )
     print(
-        f"loss={mse:.8f} loss_clip{int(clip)}={clipped_mse:.8f} "
+        f"loss={mse:.8f} loss_nonmate={nonmate_mse:.8f} "
+        f"loss_clip{int(clip)}={clipped_mse:.8f} "
+        f"loss_clip{int(clip)}_nonmate={clipped_nonmate_mse:.8f} "
         f"cp_mae={np.mean(np.abs(error)):.2f} "
         f"cp_mae_nonmate={cp_mae_nonmate:.2f} "
         f"cp_rmse_nonmate={cp_rmse_nonmate:.2f} "

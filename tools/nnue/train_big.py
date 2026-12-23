@@ -34,8 +34,11 @@ def usage() -> None:
         """usage: tools/nnue/train_big.py [options]
 
 Generates HCE self-play data in ARSP chunks, merges them into one ARSP dataset,
-trains a network directly from ARSP with the native loader, exports a TROXNNUE
-file, and inspects it. Existing chunks and a finished checkpoint are reused on rerun.
+decodes and curates it into a BulletFormat .data file (dedup by board key, drop
+clamped mate labels, append horizontal mirror copies, shuffle), trains a network
+directly from that file with the legacy --data loader, exports a TROXNNUE file,
+and inspects it. Existing chunks, the curated dataset, and a finished checkpoint
+are reused on rerun.
 
 Options:
   --games N               total self-play games (default 160000, about 4.8M positions)
@@ -46,7 +49,7 @@ Options:
   --positions-per-game N  sampled positions per game (default 32)
   --seed N                base seed, incremented per chunk (default 20261221)
   --openings FILE         opening file (default tools/openings_random.txt)
-  --hidden N              hidden layer size, up to 1024 (default 1024)
+  --hidden N              hidden layer size, up to 1024 (default 512)
   --format v4|v5          network format (default v4)
   --epochs N              superbatches, one epoch each (default 4)
   --batch-size N          positions per batch (default 16384)
@@ -54,6 +57,8 @@ Options:
   --final-lr F            final cosine learning rate (default 0.00001)
   --eval-scale F          Bullet eval scale (default 400)
   --wdl F                 constant WDL blend (default 0.0)
+  --curate                dedup, drop mate labels, mirror, and shuffle training data (default)
+  --no-curate             train directly from the merged ARSP dataset
   --net-id NAME           run name (default big_v4_<hidden>)
   --out-dir DIR           output directory (default build/nnue/big)
   --val FILE              optional held-out text data for validate.py
@@ -228,7 +233,7 @@ def main() -> int:
     positions_per_game = 32
     seed = 20261221
     openings = ROOT / "tools" / "openings_random.txt"
-    hidden = 1024
+    hidden = 512
     fmt = "v4"
     epochs = 4
     batch_size = 16384
@@ -239,6 +244,7 @@ def main() -> int:
     net_id = ""
     nice_level = "10"
     val = ""
+    curate = True
 
     value_options = {
         "--games": "total_games",
@@ -283,6 +289,7 @@ def main() -> int:
         "out_dir": str(out_dir),
         "val": val,
         "nice_level": nice_level,
+        "curate": curate,
     }
 
     args = sys.argv[1:]
@@ -293,6 +300,12 @@ def main() -> int:
         if arg in ("-h", "--help"):
             usage()
             return 0
+        if arg == "--curate":
+            values["curate"] = True
+            continue
+        if arg == "--no-curate":
+            values["curate"] = False
+            continue
         if arg not in value_options:
             print(f"error: unknown option: {arg}", file=sys.stderr)
             usage()
@@ -346,6 +359,7 @@ def main() -> int:
     out_dir = Path(str(values["out_dir"]))
     val = str(values["val"])
     nice_level = str(values["nice_level"])
+    curate = bool(values["curate"])
 
     if not re.fullmatch(r"[0-9]+", nice_level):
         print("error: NICE_LEVEL must be a non-negative integer", file=sys.stderr)
@@ -531,9 +545,82 @@ def main() -> int:
         say(f"Merging {len(chunks_done)} ARSP chunks into {merged}")
         merge_arsp_datasets(chunks_done, merged)
 
-    positions = arsp_positions(merged)
-    if positions < 1:
+    source_positions = arsp_positions(merged)
+    if source_positions < 1:
         return fail("error: merged ARSP dataset is empty")
+
+    curated_data: Path | None = None
+    if curate:
+        decoded = out_dir / "merged.decoded.data"
+        curated_data = out_dir / "merged.curated.data"
+        curation_stats_path = out_dir / "merged.curated.json"
+        merged_mtime = merged_manifest.stat().st_mtime
+        needs_curation = (
+            not curated_data.is_file()
+            or curated_data.stat().st_size % 32 != 0
+            or not curation_stats_path.is_file()
+            or curated_data.stat().st_mtime < merged_mtime
+            or curation_stats_path.stat().st_mtime < merged_mtime
+        )
+        if needs_curation:
+            if (
+                not decoded.is_file()
+                or decoded.stat().st_size % 32 != 0
+                or decoded.stat().st_mtime < merged_mtime
+            ):
+                say(f"Decoding {merged} to {decoded}")
+                run_checked(
+                    nice_cmd
+                    + [
+                        ARSP,
+                        "bullet",
+                        "--dataset",
+                        str(merged),
+                        "--output",
+                        str(decoded),
+                    ]
+                )
+            say(f"Curating {decoded} to {curated_data}")
+            curate_flags = [
+                "--curate",
+                "--dedup",
+                "--drop-mates",
+            ]
+            if fmt == "v4":
+                # v5 inputs already mirror files around the king, so mirrored
+                # copies add no new feature patterns.
+                curate_flags.append("--mirror")
+            curate_flags.extend(
+                [
+                    "--shuffle-seed",
+                    "1",
+                    "--stats",
+                    str(curation_stats_path),
+                    str(decoded),
+                    str(curated_data),
+                ]
+            )
+            run_checked(
+                nice_cmd
+                + [
+                    PY,
+                    str(ROOT / "tools" / "nnue" / "bullet_data.py"),
+                    *curate_flags,
+                ]
+            )
+        else:
+            say(f"Reusing curated dataset {curated_data}")
+        positions = curated_data.stat().st_size // 32
+        if positions < 1:
+            return fail(f"error: curated dataset {curated_data} is empty")
+        say(
+            f"Curated {source_positions} ARSP positions into "
+            f"{positions} BulletFormat records"
+        )
+        training_source = ["--data", str(curated_data)]
+    else:
+        positions = source_positions
+        training_source = ["--arsp", str(merged)]
     batches_per_superbatch = max(1, positions // batch_size)
     train_positions = batches_per_superbatch * batch_size * epochs
 
@@ -543,13 +630,14 @@ def main() -> int:
     if ckpt.is_file() and ckpt.stat().st_size > 0:
         say(f"Reusing checkpoint {ckpt}")
     else:
+        training_format = "curated data" if curate else "ARSP"
         say(
             f"Training: hidden={hidden} format={fmt} positions={positions} "
-            f"epochs={epochs} total_training_positions={train_positions}"
+            f"source={training_format} epochs={epochs} "
+            f"total_training_positions={train_positions}"
         )
         train_args = [
-            "--arsp",
-            str(merged),
+            *training_source,
             "--out-dir",
             str(trainer_dir),
             "--net-id",
@@ -635,6 +723,11 @@ def main() -> int:
     say(
         f"Dataset: {positions} positions, {epochs} epochs, {train_positions} training positions"
     )
+    if curate and curated_data is not None:
+        say(
+            f"Curated from {source_positions} ARSP positions "
+            f"({out_dir / 'merged.curated.json'})"
+        )
     say("Test it with:")
     say(
         "  python3 tools/match.py --a build/arsenic/arsenic --b build/arsenic/arsenic \\"

@@ -1,11 +1,12 @@
 # NNUE tooling
 
-Arsenic's NNUE pipeline has three parts:
+Arsenic's NNUE pipeline has these parts:
 
 - `tools/nnue/bullet` is the Rust `arsenic-bullet` trainer. It converts text data, shuffles BulletFormat data, and trains the dual-perspective SCReLU network with eight material output buckets using [Bullet](https://github.com/jw1912/bullet), then writes TROXNNUE v4 or v5 weights through `bullet_export.py`. Version 5 uses Bullet's `ChessBucketsMirrored` inputs. The learning rate schedule defaults to cosine decay and can be switched to a step schedule.
+- `tools/nnue/bullet_data.py` converts text data to Bullet text and curates 32-byte BulletFormat `.data` records with board-key deduplication, clipped mate-label filtering, horizontal mirror augmentation, deterministic shuffling, and JSON statistics.
 - `tools/nnue/arsenic_nnue.py` is the Python helper for generating self-play data, inspecting a network, and submitting a finished network to Trioxide Test.
-- `tools/nnue/recipe.py` computes `--superbatches` and `--batches-per-superbatch` from an ARSP dataset position count and a target total training positions. The trainer accepts `--target-positions N` for the same calculation.
-- `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly.
+- `tools/nnue/recipe.py` computes `--superbatches` and `--batches-per-superbatch` from an ARSP manifest or BulletFormat `.data` position count and a target total training positions. It also provides a measured `--profile low-data` target for small pools. The trainer accepts `--target-positions N` for the same calculation.
+- `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly, and reports nonmate losses alongside the all-position losses.
 
 `trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, v4, and v5 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets. Version 5 adds configurable mirrored king buckets, with one feature-weight copy per king bucket per perspective and a Finny accumulator cache for cheap bucket switches.
 
@@ -41,7 +42,7 @@ build/datagen/datagen --out build/nnue/selfplay.txt \
 
 It supports startpos or `--openings`, depth and node budgets, quiet filtering, deduplication, append merging, and text, binary, or ARSP output. Pass `--format arsp --out build/nnue/selfplay.arsp` to write compressed shards directly; the writer streams records into frames, seals shards as they fill, and appends new shards without rewriting old ones. `--frame-records`, `--shard-bytes`, `--dedup none|frame|shard`, and `--model FILE` tune the ARSP dataset. Pass `--random-move-permille N` to replace a searched play move with a uniformly random legal move with probability N/1000 for position diversity while labels still use the deeper search; the default 0 keeps output byte-identical. The server recipe uses the committed 4096-line openings suite with `--random-plies 8` and `--random-move-permille 20`. See `tools/README.md` for the full option list and binary format.
 
-`tools/nnue/train_big.py` generates ARSP chunks, hardlinks their shards into `merged.arsp`, and trains directly from that directory with the native `--arsp` loader. Existing text chunks under `data/chunk-*.txt` are packed into ARSP on the next run.
+`tools/nnue/train_big.py` generates ARSP chunks, hardlinks their shards into `merged.arsp`, decodes the merged dataset to BulletFormat and curates it into `merged.curated.data`, and trains from the curated file with `--data`. Pass `--no-curate` to train directly from `merged.arsp` with the native `--arsp` loader. Existing text chunks under `data/chunk-*.txt` are packed into ARSP on the next run, and the decoded and curated files are reused on rerun.
 
 Label quality and volume drive network strength more than width. The generator can play games with one search budget and relabel the sampled positions with a deeper one: `--label-depth N` and `--label-nodes N` re-search each sampled position for its label, and `--label-interval K` keeps one position every K plies. Play moves still use `--depth` and `--nodes`, so cheap shallow games can supply positions labeled with a much stronger search. `--label-endgame-depth N` with `--label-endgame-pieces P` applies the deeper depth only at or below P pieces; this adaptive option is off by default. `--net FILE` loads a TROXNNUE network for `--eval nnue` instead of the embedded one, and `--eval handcrafted` uses the classical evaluator. The embedded v1 network is much weaker than the handcrafted evaluation, which won all 200 games of a depth-7 match against it, so generate self-play data with `--eval handcrafted` until a trained network is stronger.
 
@@ -80,6 +81,19 @@ build/arsp/arsp bullet --dataset build/nnue/selfplay.arsp \
 
 `arsp bullet` writes the same 32-byte records as `bullet_data.py` followed by `arsenic-bullet convert`, handles two-column records with the same WDL-scale rule, and shuffles frame order and records within each frame in constant memory. Shards keep the dataset at about 11 bytes per position until this training cache is built.
 
+### Curating a BulletFormat training set
+
+`bullet_data.py --curate` works on 32-byte BulletFormat `.data` files. It runs, in order, board-key deduplication, removal of labels at the `+/-10000` mate clip, horizontal mirror copies, and a deterministic shuffle:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/bullet_data.py --curate \
+  --dedup --drop-mates --mirror --shuffle-seed 1 \
+  --stats build/nnue/curated.json \
+  build/nnue/merged.data build/nnue/merged.curated.data
+```
+
+Deduplication keeps the first record for each side-to-move-normalized NNUE board key. Clipped mate labels are saturated sigmoid targets, and removing them improved nonmate centipawn MAE by 2 to 3.5 cp in the low-data study below. Horizontal mirroring doubles the effective positions for v4 because chess evaluation is left-right symmetric and BulletFormat records store no castling or en passant state. Version 5 input features already mirror files around the king, so pass `--mirror` only for v4. The shuffle seed makes the curated output reproducible, and `--stats` writes input and output counts, removed counts, and the output SHA-256.
+
 ## Training with Bullet
 
 Pack labeled positions into ARSP, then train the v4 network directly from the dataset:
@@ -106,12 +120,15 @@ The defaults are a 16384 batch size, per-batch cosine learning-rate decay from 0
 
 A superbatch is the unit the learning-rate schedule counts. Set `--batches-per-superbatch` to about the dataset size divided by 16384 so one superbatch is roughly one pass over the data, and choose `--superbatches` from the dataset size rather than a fixed total position cap. On snapshot 811 (32,438,586 positions, 1980 batches per superbatch), 10 superbatches train 324M positions; on dataset v488 (13,885,109 positions, 847 batches per superbatch), 24 superbatches train 333M positions. Small pools of 0.4M to 1.2M positions overfit past about 10M to 20M training positions, while the full public dataset improved through about 250M to 330M positions and then flattened.
 
-For ARSP datasets, pass `--target-positions N` and let the trainer compute `--batches-per-superbatch` and `--superbatches` from the manifest position count. Both values are rounded to the nearest batch or whole superbatch, and the default `--max-epochs 100` ceiling rejects a target that would train more than 100 passes over the dataset. `--target-positions` cannot be combined with explicit `--superbatches` or `--batches-per-superbatch`. `tools/nnue/recipe.py` prints the same values and trainer flags before a run, or as JSON with `--json`:
+For ARSP datasets or curated BulletFormat `.data` files, pass `--target-positions N` and let the trainer compute `--batches-per-superbatch` and `--superbatches` from the manifest position count or `.data` record count. Both values are rounded to the nearest batch or whole superbatch, and the default `--max-epochs 100` ceiling rejects a target that would train more than 100 passes over the dataset. `--target-positions` cannot be combined with explicit `--superbatches` or `--batches-per-superbatch`. `tools/nnue/recipe.py` prints the same values and trainer flags before a run, or as JSON with `--json`. For small pools, `--profile low-data` selects the measured target `min(330M, max(4M, 10 * N + 3.5M))` and rejects pools above 8M positions:
 
 ```bash
 python3 tools/nnue/recipe.py \
   --dataset build/nnue/public-selfplay.arsp \
   --target-positions 330000000
+python3 tools/nnue/recipe.py \
+  --dataset build/nnue/merged.curated.data \
+  --profile low-data
 ```
 
 Check each candidate on a held-out deep-labeled set with `validate.py`, then compare it against the embedded network with a match. Do not trust training loss alone.
@@ -136,7 +153,7 @@ Version 5 training is opt-in with `--format v5 --king-buckets 8` (or `16`). It s
   --data build/nnue/val_deep.txt
 ```
 
-It reads the eval scale from the network header unless `--eval-scale` overrides it, and `--wdl` with optional `--wdl-end` matches the trainer's target blend. The report includes the sigmoid MSE (`loss`), the same loss with scores and predictions clipped to 2000 cp (`loss_clip2000`), and centipawn error and correlation with mate scores excluded (`cp_mae_nonmate`, `cp_rmse_nonmate`, `corr_nonmate`). The clipped loss and nonmate centipawn metrics are the useful numbers across datasets because raw mate scores dominate the unclipped centipawn error and saturate the sigmoid loss. Keep one held-out dataset fixed across runs, label it much deeper than the training labels, and compare every candidate against the same file.
+It reads the eval scale from the network header unless `--eval-scale` overrides it, and `--wdl` with optional `--wdl-end` matches the trainer's target blend. The report includes the sigmoid MSE (`loss`), the same loss on nonmate labels (`loss_nonmate`), the same losses with scores and predictions clipped to 2000 cp (`loss_clip2000`, `loss_clip2000_nonmate`), and centipawn error and correlation with mate scores excluded (`cp_mae_nonmate`, `cp_rmse_nonmate`, `corr_nonmate`). The clipped and nonmate metrics are the useful numbers across datasets because raw mate scores dominate the unclipped centipawn error and saturate the sigmoid loss. Use `loss_nonmate` when comparing runs that drop or keep clipped mate labels. Keep one held-out dataset fixed across runs, label it much deeper than the training labels, and compare every candidate against the same file.
 
 Mate labels depend on where the text came from. Raw datagen text and ARSP decode keep scores near +/-30000, and the default `--mate-threshold 29000` excludes them from the cp metrics. BulletFormat records store an `int16` score and `arsp bullet` and Bullet's text parser clip labels at +/-10000 (`BULLET_SCORE_CLIP`), so text exported from BulletFormat records needs `--bullet-labels` (the same as `--mate-threshold 10000`). Without that flag those clamped mates look like ordinary 10000 cp labels and ruin the cp metrics. The report prints `mate_threshold`, `mate_labels`, and `clipped_10000` for every run, and notes on stderr when clamped labels are present without `--bullet-labels`. BulletFormat extra bytes stay zero and network files and `.data` records keep their existing layout.
 
@@ -162,7 +179,7 @@ python3 build.py --release arsp
   --arsp build/nnue/public-selfplay.arsp --out build/nnue/val_deep.txt
 ```
 
-The script runs datagen with the metadata recipe, removes the 1,854 lines whose board keys appear in snapshot 811, and fails if the filtered count or SHA-256 differs. The committed metadata and generator replace committing the 1.1 MB validation file; pass `--allow-mismatch` when filtering against a newer snapshot.
+The script runs datagen with the metadata recipe, removes the 1,854 lines whose board keys appear in snapshot 811, and fails if the filtered count or SHA-256 differs. The committed metadata and generator replace committing the 1.1 MB validation file; pass `--allow-mismatch` when filtering against a newer snapshot. Pass `--mirror-disjoint` with `--allow-mismatch` when training adds horizontal mirror copies, so held-out positions whose mirror appears in the training pool are removed too. The raw validation recipe shared 33 mirrored board keys with the 13,885,109-record public `.data` file and 11 with the merged small-pool `.data` file. The flag is off by default so the frozen checksum stays reproducible.
 
 ## Tuning results
 
@@ -215,6 +232,31 @@ Other settings, measured on the 99,547-position pool unless noted:
 - Shuffle: shuffling improved early loss on the older sorted 1M pool (0.00398 against 0.00483 at 5 epochs, 0.00333 against 0.00368 at 20 epochs) and made little difference after convergence. Keep it as the standard step.
 - Training length: 10M to 20M total positions was the sweet spot on 400k and 1.2M pools (20 to 30 epochs on 400k, 10 to 15 on 1.2M). 100k positions peaked around 50 to 100 epochs. Training longer raised validation loss. On the 13.9M-position public dataset validation kept improving through 24 epochs; see the public self-play section below.
 
+## Low-data data curation
+
+A 2026-12-22 study measured dataset curation on prefixes of `build/nnue/big/merged.shuf.data` (200k and 1M records), the full merged file (4,876,677 records), and `build/nnue/public-selfplay.shuf.data` (13,885,109 records). All runs were v4 512 hidden, batch 16384, cosine 0.001 to 0.00001, WDL 0.0, and eval scale 400. The held-out set was the raw `val_deep.json` recipe filtered by original and horizontal-mirror board keys against both `.data` pools, 17,695 positions. Curated datasets used `--dedup --drop-mates --mirror --shuffle-seed 1`. The merged pool had 698,802 duplicate board-key records (14.3%), the 1M prefix had 33,804 (3.4%), the 200k prefix had 1,442 (0.7%), and the public file had 31,718 (0.23%). Clipped mate labels made up 5.0% of the merged file and 4.5% of the public file.
+
+| Pool | Training positions | Model | `loss_nonmate` | cp MAE nonmate | cp RMSE nonmate |
+| --- | --- | --- | --- | --- | --- |
+| 200k prefix | 3.93M | baseline | 0.003071 | 100.38 | 161.58 |
+| 200k prefix | 4.15M | curated | 0.002769 | 93.83 | 155.38 |
+| 200k prefix | 7.91M | curated | 0.002689 | 91.85 | 151.52 |
+| 1M prefix | 11.99M | baseline | 0.002485 | 88.32 | 145.74 |
+| 1M prefix | 12.85M | curated | 0.002314 | 83.63 | 142.04 |
+| 1M prefix | 20.19M | curated | 0.002273 | 82.59 | 139.84 |
+| merged | 39.06M | baseline | 0.002289 | 83.42 | 137.87 |
+| merged | 39.73M | curated | 0.002083 | 78.24 | 133.74 |
+| merged | 78.12M | baseline | 0.002344 | 84.44 | 138.73 |
+| merged | 79.46M | curated | 0.002026 | 77.06 | 131.51 |
+| public | 55.51M | baseline | 0.002076 | 78.55 | 132.44 |
+| public | 52.95M | curated | 0.001992 | 76.32 | 132.19 |
+| public | 333.05M | baseline | 0.002027 | 77.91 | 131.73 |
+| public | 317.72M | curated | 0.001802 | 73.38 | 126.94 |
+
+Fixed 200-game depth-6 matches on `tools/openings_random.txt` with seed 1 and `EvalFile` confirmed the direction. On the 200k prefix, curated at 4.15M beat baseline at 3.93M 55.5% (+38.4 Elo, 95% CI -9.9 to +86.7). On the 1M prefix, curated at 20.19M beat baseline at 11.99M 60.5% (+74.1 Elo, 95% CI +25.0 to +123.1). On the merged pool, curated at 79.46M beat baseline at 39.06M 59.5% (+66.8 Elo, 95% CI +17.9 to +115.7). On the public dataset, curated at 317.72M scored 52.5% against baseline at 333.05M (+17.4 Elo, 95% CI -30.7 to +65.4).
+
+The default 16384 batch stayed best overall. Batches of 4096, 8192, and 32768 were neutral or worse across the 200k and 1M pools. Clipping all scores to +/-2000 or dropping nonmate scores at or above 2000 was neutral to slightly worse than dropping only the +/-10000 mate clip. Mirroring without deduplication or mate filtering already improved validation, and adding those stages improved it further.
+
 ## Training on the public self-play dataset
 
 Trioxide Test publishes a continuously growing, deduplicated self-play dataset contributed by workers running `ttest/selfplay_worker.py`. From an Arsenic checkout, download the compressed ARSP dataset with:
@@ -262,7 +304,7 @@ The promoted 512-hidden network beat the previous embedded 1024-hidden network i
 
 ## Larger runs in the background
 
-`tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation into ARSP, merging the chunks into `merged.arsp`, direct Bullet training through the native ARSP loader, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 1024-hidden v4 network for four epochs (about 20M training positions) with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Finished chunks and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
+`tools/nnue/train_big.py` wraps the full recipe: chunked HCE self-play generation into ARSP, merging the chunks into `merged.arsp`, decoding and curating the merged data into `merged.curated.data`, training through the `--data` loader, export, and inspection. Its defaults generate 160,000 games (about 4.8M positions) in resumable 20,000-game chunks and train a 512-hidden v4 network for four epochs with depth 6 labels, `--wdl 0.0`, and `--eval-scale 400`. Curated training deduplicates by board key, drops clipped mate labels, adds horizontal mirror copies for v4, and shuffles with seed 1; it writes `merged.decoded.data`, `merged.curated.data`, and `merged.curated.json` under `build/nnue/big/`. Pass `--no-curate` to train directly from `merged.arsp` with the native ARSP loader. Finished chunks, the curated dataset, and an existing checkpoint are reused when the script is rerun, and all progress is written to `logs/train.log` from startup.
 
 ```bash
 nohup python3 tools/nnue/train_big.py > build/nnue/big.log 2>&1 &
