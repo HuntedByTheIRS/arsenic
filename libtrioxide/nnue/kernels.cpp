@@ -1813,22 +1813,37 @@ void apply_feature_changes16(std::int16_t* dst_white, std::int16_t* dst_black,
       }
     }
   } else {
+    const std::size_t hidden = static_cast<std::size_t>(network.hidden);
+    const std::int16_t* base = network.feature_weights.data();
+    const std::size_t white_bucket_offset =
+        static_cast<std::size_t>(white_bucket.bucket) *
+        static_cast<std::size_t>(kInputs);
+    const std::size_t black_bucket_offset =
+        static_cast<std::size_t>(black_bucket.bucket) *
+        static_cast<std::size_t>(kInputs);
     while (index < count) {
       int chunk = 0;
       while (chunk < 4 && index < count) {
         const FeatureChange change = changes[index++];
-        if (change.piece == Piece::None) {
+        const int piece_value = static_cast<int>(change.piece);
+        const int square_value = static_cast<int>(change.square);
+        if (piece_value < 1 || piece_value > 12 || square_value >= 64) {
           continue;
         }
-        const std::int16_t* white_row = feature_row(
-            network, change.piece, change.square, Color::White, white_bucket);
-        const std::int16_t* black_row = feature_row(
-            network, change.piece, change.square, Color::Black, black_bucket);
-        if (white_row == nullptr || black_row == nullptr) {
-          continue;
-        }
-        white_rows[chunk] = white_row;
-        black_rows[chunk] = black_row;
+        const int white_piece = piece_value - 1;
+        const int black_piece =
+            white_piece < 6 ? white_piece + 6 : white_piece - 6;
+        const int white_square = square_value ^ white_bucket.flip;
+        const int black_square =
+            (square_value ^ 56) ^ black_bucket.flip;
+        white_rows[chunk] =
+            base + (white_bucket_offset +
+                    static_cast<std::size_t>(white_piece * 64 + white_square)) *
+                       hidden;
+        black_rows[chunk] =
+            base + (black_bucket_offset +
+                    static_cast<std::size_t>(black_piece * 64 + black_square)) *
+                       hidden;
         signs[chunk] = change.add ? 1 : -1;
         ++chunk;
       }
