@@ -6,6 +6,8 @@ import gzip
 import re
 from pathlib import Path
 
+from .selfplay_quality import PIECE_VALUES, QualityAccumulator
+
 RESULT_TOKENS = frozenset({"1-0", "0-1", "1/2-1/2", "draw"})
 PIECES = frozenset("pnbrqkPNBRQK")
 MAX_LINE_CHARS = 512
@@ -83,7 +85,7 @@ def _square_attacked(
     return False
 
 
-def _validate_board_position(fields: list[str]) -> None:
+def _validate_board_position(fields: list[str]) -> dict[str, int]:
     board: dict[tuple[int, int], str] = {}
     for row_index, rank in enumerate(reversed(fields[0].split("/"))):
         file_index = 0
@@ -106,12 +108,25 @@ def _validate_board_position(fields: list[str]) -> None:
     for (file_index, rank_index), piece in board.items():
         if piece in "Pp" and rank_index in (0, 7):
             raise PositionFormatError("pawns may not stand on the first or eighth rank")
-    white_pawns = sum(1 for piece in board.values() if piece == "P")
-    black_pawns = sum(1 for piece in board.values() if piece == "p")
+    white_pawns = 0
+    black_pawns = 0
+    white_pieces = 0
+    black_pieces = 0
+    white_material = 0
+    black_material = 0
+    for piece in board.values():
+        if piece == "P":
+            white_pawns += 1
+        elif piece == "p":
+            black_pawns += 1
+        if piece.isupper():
+            white_pieces += 1
+            white_material += PIECE_VALUES.get(piece, 0)
+        else:
+            black_pieces += 1
+            black_material += PIECE_VALUES.get(piece, 0)
     if white_pawns > 8 or black_pawns > 8:
         raise PositionFormatError("position has too many pawns")
-    white_pieces = sum(1 for piece in board.values() if piece.isupper())
-    black_pieces = sum(1 for piece in board.values() if piece.islower())
     if white_pieces > 16 or black_pieces > 16:
         raise PositionFormatError("position has too many pieces for one side")
     castling = fields[2]
@@ -143,9 +158,14 @@ def _validate_board_position(fields: list[str]) -> None:
     opponent_king = black_king[0] if fields[1] == "w" else white_king[0]
     if _square_attacked(board, opponent_king[0], opponent_king[1], fields[1] == "w"):
         raise PositionFormatError("side not to move is in check")
+    return {
+        "pieces": len(board),
+        "material_total": white_material + black_material,
+        "material_diff": white_material - black_material,
+    }
 
 
-def _validate_fen(fen: str) -> list[str]:
+def _validate_fen(fen: str) -> tuple[list[str], dict[str, int]]:
     fields = fen.split()
     if len(fields) != 6:
         raise PositionFormatError("FEN must have six fields")
@@ -177,8 +197,8 @@ def _validate_fen(fen: str) -> list[str]:
                 raise PositionFormatError(f"invalid FEN placement character '{char}'")
         if width != 8:
             raise PositionFormatError("FEN rank width must be eight squares")
-    _validate_board_position(fields)
-    return fields
+    info = _validate_board_position(fields)
+    return fields, info
 
 
 def nnue_board_key(fen: str) -> str:
@@ -214,9 +234,9 @@ def nnue_board_key(fen: str) -> str:
     return (occupancy.to_bytes(8, "little") + bytes(packed)).hex()
 
 
-def _parse_position_line_details(
+def _parse_position(
     line: str,
-) -> tuple[str, str, str, int, float]:
+) -> tuple[str, str, str, int, str, float, dict[str, int]]:
     text = " ".join(str(line).strip().split())
     if not text:
         raise PositionFormatError("empty position line")
@@ -226,7 +246,7 @@ def _parse_position_line_details(
     if len(parts) != 3:
         raise PositionFormatError("expected FEN | score | result")
     fen, score_text, result_text = parts
-    fields = _validate_fen(fen)
+    fields, info = _validate_fen(fen)
     try:
         score = int(score_text)
     except ValueError as error:
@@ -234,34 +254,43 @@ def _parse_position_line_details(
     if abs(score) > MAX_ABS_SCORE:
         raise PositionFormatError(f"score must be between -{MAX_ABS_SCORE} and {MAX_ABS_SCORE}")
     result_key = result_text.lower()
-    if result_key in RESULT_TOKENS:
-        result_value = {
-            "1-0": 1.0,
-            "0-1": 0.0,
-            "1/2-1/2": 0.5,
-            "draw": 0.5,
-        }[result_key]
+    if result_key == "1-0":
+        result_kind, result_value = "white_win", 1.0
+    elif result_key == "0-1":
+        result_kind, result_value = "black_win", 0.0
+    elif result_key in ("1/2-1/2", "draw"):
+        result_kind, result_value = "draw", 0.5
     else:
         if not re.fullmatch(r"[01](?:\.\d{1,4})?", result_key):
             raise PositionFormatError(f"invalid result '{result_text}'")
         value = float(result_key)
         if not 0.0 <= value <= 1.0:
             raise PositionFormatError("numeric result must be in [0, 1]")
-        result_value = value
+        result_kind, result_value = "numeric", value
     key = " ".join(fields[:4])
     canonical_fen = " ".join(fields)
     board_key = nnue_board_key(canonical_fen)
-    return key, f"{canonical_fen} | {score} | {result_text}", board_key, score, result_value
+    return (
+        key,
+        f"{canonical_fen} | {score} | {result_text}",
+        board_key,
+        score,
+        result_kind,
+        result_value,
+        info,
+    )
 
 
 def parse_position_line(line: str) -> tuple[str, str]:
     """Validate one ``FEN | score | result`` line and return ``(key, line)``."""
-    key, normalized, _, _, _ = _parse_position_line_details(line)
+    key, normalized, *_ = _parse_position(line)
     return key, normalized
 
 
 def parse_submission_text_with_stats(
-    text: str, max_positions: int | None = None
+    text: str,
+    max_positions: int | None = None,
+    quality: QualityAccumulator | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, int]]:
     """Validate text, deduplicate positions, and report NNUE board duplicates.
 
@@ -281,9 +310,15 @@ def parse_submission_text_with_stats(
         if not raw.strip():
             continue
         try:
-            key, normalized, board_key, score, result_value = (
-                _parse_position_line_details(raw)
-            )
+            (
+                key,
+                normalized,
+                board_key,
+                score,
+                result_kind,
+                result_value,
+                info,
+            ) = _parse_position(raw)
         except PositionFormatError as error:
             raise PositionFormatError(f"line {line_number}: {error}") from error
         if key in seen:
@@ -308,6 +343,16 @@ def parse_submission_text_with_stats(
         seen.add(key)
         board_first[board_key] = (score, result_value)
         parsed.append((key, normalized))
+        if quality is not None:
+            quality.add(
+                score=score,
+                result_kind=result_kind,
+                result_value=result_value,
+                board_key=board_key,
+                pieces=info["pieces"],
+                material_total=info["material_total"],
+                material_diff=info["material_diff"],
+            )
     stats = {
         "board_duplicate_groups": duplicate_groups,
         "board_duplicate_lines": duplicate_lines,
@@ -317,10 +362,14 @@ def parse_submission_text_with_stats(
 
 
 def parse_submission_text(
-    text: str, max_positions: int | None = None
+    text: str,
+    max_positions: int | None = None,
+    quality: QualityAccumulator | None = None,
 ) -> list[tuple[str, str]]:
     """Validate text data and deduplicate positions within the submission."""
-    parsed, _ = parse_submission_text_with_stats(text, max_positions)
+    parsed, _ = parse_submission_text_with_stats(
+        text, max_positions=max_positions, quality=quality
+    )
     return parsed
 
 

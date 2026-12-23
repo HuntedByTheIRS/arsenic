@@ -523,6 +523,39 @@ void test_games() {
   }
   check(label_same, "label search at the play budget matches play labels");
 
+  datagen::GameSettings adaptive_settings = label_settings;
+  adaptive_settings.label_endgame_depth = 3;
+  adaptive_settings.label_endgame_pieces = 10;
+  check(datagen::label_depth_for_position(adaptive_settings, 4) == 3,
+        "endgame label depth applies to low-piece positions");
+  check(datagen::label_depth_for_position(adaptive_settings, 10) == 3,
+        "endgame label depth includes the piece threshold");
+  check(datagen::label_depth_for_position(adaptive_settings, 11) == 1,
+        "base label depth applies above the piece threshold");
+  check(datagen::label_depth_for_position(label_settings, 4) == 1,
+        "base label depth applies when adaptive labeling is off");
+  datagen::GameSettings deep_label_settings = label_settings;
+  deep_label_settings.label_max_depth = 3;
+  datagen::Rng adaptive_low_rng(1234);
+  const datagen::GameResult adaptive_low =
+      datagen::play_game(mate_opening, adaptive_settings, adaptive_low_rng,
+                         evaluator);
+  datagen::Rng deep_low_rng(1234);
+  const datagen::GameResult deep_low =
+      datagen::play_game(mate_opening, deep_label_settings, deep_low_rng,
+                         evaluator);
+  check(adaptive_low.samples.size() == deep_low.samples.size(),
+        "adaptive endgame labels keep the sample count");
+  bool adaptive_same = adaptive_low.samples.size() == deep_low.samples.size();
+  for (std::size_t index = 0;
+       index < adaptive_low.samples.size() && adaptive_same; ++index) {
+    adaptive_same =
+        adaptive_low.samples[index].fen == deep_low.samples[index].fen &&
+        adaptive_low.samples[index].score == deep_low.samples[index].score;
+  }
+  check(adaptive_same,
+        "adaptive endgame labels match the configured deeper search");
+
   datagen::GameSettings random_move_settings = settings;
   random_move_settings.random_move_permille = 1000;
   datagen::Rng random_move_rng_a(1234);

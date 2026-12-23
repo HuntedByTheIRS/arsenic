@@ -27,6 +27,10 @@ struct GameSettings {
   // the play budget for labels.
   trioxide::types::Depth label_max_depth = 0;
   std::uint64_t label_max_nodes = 0;
+  // Optional deeper label depth for positions with at most this many pieces.
+  // Zero disables the adaptive endgame label budget.
+  trioxide::types::Depth label_endgame_depth = 0;
+  int label_endgame_pieces = 0;
   // Sample one position every label_interval plies.
   int label_interval = 1;
 };
@@ -51,6 +55,11 @@ GameResult play_game_unlabeled(
 // Runs the label search for one sampled position.
 void label_sample(Sample& sample, const GameSettings& settings,
                   const trioxide::search::Evaluator& evaluator);
+
+// Returns the search depth used to label a position with the given piece
+// count, applying the adaptive endgame depth when configured.
+trioxide::types::Depth label_depth_for_position(
+    const GameSettings& settings, int piece_count) noexcept;
 
 // Opening from a parsed FEN or the start position with no moves played.
 Opening make_fen_opening(const trioxide::position::Position& position);

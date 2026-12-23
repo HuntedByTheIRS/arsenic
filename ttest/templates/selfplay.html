@@ -29,6 +29,25 @@
 <div class="alert alert-error">The dataset has no positions yet. Run the worker below to contribute the first batch; training tools refuse an empty dataset unless explicitly allowed.</div>
 {% endif %}
 
+{% set quality = manifest.quality if manifest.quality is defined else none %}
+{% if quality and quality.covered_positions %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Dataset quality</h2>
+    <span class="muted small">{{ "{:,}".format(quality.covered_positions) }} positions across {{ quality.covered_batches }} batches with quality metrics</span>
+  </div>
+  <dl class="config-list" style="margin-top: 0">
+    <dt>Score</dt><dd>mean {{ "%.1f"|format(quality.score_mean) }} cp, abs mean {{ "%.1f"|format(quality.score_abs_mean) }} cp</dd>
+    <dt>Clip rate</dt><dd>{{ "%.2f"|format(quality.clip_rate * 100) }}% at +/-{{ quality.clip_threshold }}</dd>
+    <dt>Calibration</dt><dd>Brier {{ "%.4f"|format(quality.brier) }}, log loss {{ "%.4f"|format(quality.log_loss) }}</dd>
+    <dt>Results</dt><dd>white win {{ "%.1f"|format(quality.result_rates.white_win * 100) }}%, draw {{ "%.1f"|format(quality.result_rates.draw * 100) }}%, black win {{ "%.1f"|format(quality.result_rates.black_win * 100) }}%</dd>
+    <dt>Pieces / material</dt><dd>mean {{ "%.1f"|format(quality.piece_mean) }} pieces, {{ "%.1f"|format(quality.pieces_le16_rate * 100) }}% at 16 or fewer, material mean {{ "%.0f"|format(quality.material_mean_total) }} cp</dd>
+    <dt>Board duplicates</dt><dd>{{ "%.2f"|format(quality.board_duplicate_rate * 100) }}% duplicate records, {{ "%.2f"|format(quality.board_conflict_rate * 100) }}% conflict groups (within batch)</dd>
+  </dl>
+  <p class="muted small"><a href="{{ manifest.quality_url }}">Full batch quality API</a></p>
+</section>
+{% endif %}
+
 <section class="stat-grid">
   <div class="stat-card">
     <div class="stat-label">Dataset version</div>

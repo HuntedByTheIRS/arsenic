@@ -28,6 +28,11 @@ from .config import Config, SOURCE_ROOT, host_target
 from .db import TERMINAL_STATUSES, Database
 from .github import GitHubClient, GitHubError
 from .repo import GitError, GitRepo
+from .selfplay_quality import (
+    QualityAccumulator,
+    compact_quality_summary,
+    parse_quality_json,
+)
 from .stats import (
     elo_chart,
     elo_from_score,
@@ -2205,6 +2210,9 @@ class TTestService:
             "eval": "handcrafted",
             "depth": 4,
             "label_depth": 6,
+            "label_nodes": 0,
+            "label_endgame_depth": 0,
+            "label_endgame_pieces": 0,
             "label_interval": 1,
             "positions_per_game": 32,
             "skip_plies": 8,
@@ -2944,11 +2952,23 @@ class TTestService:
             ),
             "openings_url": f"{public_url}/worker/openings_random.txt",
             "dataset_sha256": dataset_sha256,
+            "quality": compact_quality_summary(
+                parse_quality_json(state.get("quality_json") or "")
+            ),
+            "quality_url": f"{public_url}/api/selfplay/quality",
             "recipe": self.selfplay_recipe(),
             "contributors_total": int(snapshot.get("contributor_count") or 0),
             "contributors": contributor_entries[:20],
             "contributors_url": contributors_url,
         }
+
+    @staticmethod
+    def attach_selfplay_quality(batch: dict[str, Any]) -> dict[str, Any]:
+        decorated = dict(batch)
+        decorated["quality"] = parse_quality_json(
+            str(batch.get("quality_json") or "")
+        )
+        return decorated
 
     def selfplay_state_view(self) -> dict[str, Any]:
         snapshot = self.db.selfplay_snapshot(contributor_limit=20)
@@ -2956,7 +2976,13 @@ class TTestService:
         return {
             "state": state,
             "manifest": self.selfplay_manifest(),
-            "batches": self.db.list_selfplay_batches(limit=100, status="accepted"),
+            "quality": parse_quality_json(str(state.get("quality_json") or "")),
+            "batches": [
+                self.attach_selfplay_quality(row)
+                for row in self.db.list_selfplay_batches(
+                    limit=100, status="accepted"
+                )
+            ],
             "contributors": snapshot["contributors"],
             "worker_available": self.config.selfplay_worker_script.is_file(),
             "openings_available": self.config.selfplay_openings_path.is_file(),
@@ -3126,8 +3152,11 @@ class TTestService:
                 global_cap = int(self.config.selfplay_max_positions)
                 if global_cap > 0:
                     max_positions = min(global_cap, max_positions)
+                quality_accumulator = QualityAccumulator()
                 parsed, board_stats = selfplay.parse_submission_text_with_stats(
-                    text, max_positions=max_positions
+                    text,
+                    max_positions=max_positions,
+                    quality=quality_accumulator,
                 )
                 if not parsed:
                     raise ValidationError("submission contains no positions")
@@ -3144,6 +3173,23 @@ class TTestService:
                 recipe_json = json.dumps(recipe, sort_keys=True, separators=(",", ":"))
                 openings_path = self.config.selfplay_openings_path
                 openings_sha = sha256_file(openings_path) if openings_path.is_file() else ""
+                resolved_worker_name = worker_name or str(batch.get("worker_name") or "")
+                resolved_worker_threads = worker_threads or int(batch.get("worker_threads") or 0)
+                resolved_cpu_model = cpu_model or str(batch.get("cpu_model") or "")
+                resolved_worker_version = worker_version or str(batch.get("worker_version") or "")
+                quality = quality_accumulator.summary(provenance={
+                    "recipe": recipe,
+                    "openings_sha256": openings_sha,
+                    "worker": {
+                        "name": resolved_worker_name,
+                        "version": resolved_worker_version,
+                        "threads": resolved_worker_threads,
+                        "cpu_model": resolved_cpu_model,
+                    },
+                })
+                batch_quality_json = json.dumps(
+                    quality, sort_keys=True, separators=(",", ":")
+                )
                 if new_items:
                     normalized_lines = [item[1] for item in new_items]
                     raw_bytes = sum(
@@ -3181,15 +3227,16 @@ class TTestService:
                         shard_sha256=shard_sha,
                         recipe_json=recipe_json,
                         openings_sha256=openings_sha,
-                        worker_version=worker_version or str(batch.get("worker_version") or ""),
+                        worker_version=resolved_worker_version,
                         board_duplicate_groups=board_stats["board_duplicate_groups"],
                         board_duplicate_lines=board_stats["board_duplicate_lines"],
                         board_conflict_groups=board_stats["board_conflict_groups"],
                         games=games,
                         duration_ms=duration_ms,
-                        worker_name=worker_name or str(batch.get("worker_name") or ""),
-                        worker_threads=worker_threads or int(batch.get("worker_threads") or 0),
-                        cpu_model=cpu_model or str(batch.get("cpu_model") or ""),
+                        worker_name=resolved_worker_name,
+                        worker_threads=resolved_worker_threads,
+                        cpu_model=resolved_cpu_model,
+                        quality_json=batch_quality_json,
                         now=now,
                     )
                 except Exception:
@@ -3246,6 +3293,7 @@ class TTestService:
             "bytes": int(batch["bytes"]),
             "shard_sha256": batch["shard_sha256"],
             "duration_ms": int(batch["duration_ms"]),
+            "quality": parse_quality_json(str(batch.get("quality_json") or "")),
         }
 
     def _write_selfplay_publish(self) -> None:

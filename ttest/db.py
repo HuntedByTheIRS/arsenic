@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .selfplay_quality import merge_quality_summaries, parse_quality_json
 from .stats import sprt_state
 
 TERMINAL_STATUSES = frozenset(
@@ -113,6 +114,14 @@ class Database:
             self._ensure_column(
                 "selfplay_batches", "board_conflict_groups",
                 "ALTER TABLE selfplay_batches ADD COLUMN board_conflict_groups INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "selfplay_batches", "quality_json",
+                "ALTER TABLE selfplay_batches ADD COLUMN quality_json TEXT NOT NULL DEFAULT ''",
+            )
+            self._ensure_column(
+                "selfplay_state", "quality_json",
+                "ALTER TABLE selfplay_state ADD COLUMN quality_json TEXT NOT NULL DEFAULT ''",
             )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
@@ -1510,7 +1519,8 @@ class Database:
                 "shard_path = '', shard_sha256 = '', binary_path = '', "
                 "binary_sha256 = '', binary_bytes = 0, recipe_json = '', "
                 "openings_sha256 = '', worker_version = '', duration_ms = 0, "
-                "completed_at = NULL WHERE id = ? AND status IN ('failed', 'expired')",
+                "quality_json = '', completed_at = NULL "
+                "WHERE id = ? AND status IN ('failed', 'expired')",
                 (int(batch_id),),
             )
             return int(cursor.rowcount) > 0
@@ -1598,6 +1608,7 @@ class Database:
         board_duplicate_groups: int = 0,
         board_duplicate_lines: int = 0,
         board_conflict_groups: int = 0,
+        quality_json: str = "",
     ) -> dict[str, Any]:
         with self.lock, self.conn:
             for offset in range(0, len(keys), 400):
@@ -1606,6 +1617,21 @@ class Database:
                     "INSERT OR IGNORE INTO selfplay_keys(key, batch_id) VALUES (?, ?)",
                     [(key, batch_id) for key in chunk],
                 )
+            state_row = self.conn.execute(
+                "SELECT quality_json FROM selfplay_state WHERE id = 1"
+            ).fetchone()
+            current_quality = parse_quality_json(
+                state_row["quality_json"] if state_row is not None else ""
+            )
+            batch_quality = parse_quality_json(quality_json)
+            merged_quality = merge_quality_summaries(current_quality, batch_quality)
+            merged_quality_json = (
+                json.dumps(merged_quality, sort_keys=True, separators=(",", ":"))
+                if merged_quality else ""
+            )
+            stored_quality = (
+                quality_json[:65536] if isinstance(quality_json, str) else ""
+            )
             self.conn.execute(
                 "UPDATE selfplay_batches SET status = 'accepted', games = ?, "
                 "positions = ?, added = ?, duplicates = ?, bytes = ?, "
@@ -1615,7 +1641,8 @@ class Database:
                 "binary_path = ?, binary_sha256 = ?, binary_bytes = ?, "
                 "recipe_json = ?, openings_sha256 = ?, worker_version = ?, "
                 "duration_ms = ?, worker_name = ?, worker_threads = ?, "
-                "cpu_model = ?, error = '', completed_at = ? WHERE id = ?",
+                "cpu_model = ?, quality_json = ?, error = '', completed_at = ? "
+                "WHERE id = ?",
                 (
                     games, positions, added, duplicates, raw_bytes,
                     max(0, int(board_duplicate_groups)),
@@ -1626,17 +1653,19 @@ class Database:
                     openings_sha256[:64], worker_version[:64],
                     max(0, int(duration_ms)),
                     worker_name[:64], max(0, int(worker_threads)),
-                    cpu_model[:128], now, batch_id,
+                    cpu_model[:128], stored_quality, now, batch_id,
                 ),
             )
             self.conn.execute(
                 "UPDATE selfplay_state SET version = version + 1, "
                 "positions = positions + ?, bytes = bytes + ?, "
                 "shards = shards + ?, batches = batches + 1, games = games + ?, "
-                "duplicates = duplicates + ?, updated_at = ? WHERE id = 1",
+                "duplicates = duplicates + ?, quality_json = ?, "
+                "updated_at = ? WHERE id = 1",
                 (
                     added, raw_bytes if added > 0 else 0,
-                    1 if added > 0 and shard_path else 0, games, duplicates, now,
+                    1 if added > 0 and shard_path else 0, games, duplicates,
+                    merged_quality_json, now,
                 ),
             )
             row = self.conn.execute(
@@ -1700,6 +1729,28 @@ class Database:
                 args,
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def selfplay_quality_batches(
+        self, limit: int = 20, before_id: int | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        clauses = ["status = 'accepted'", "quality_json != ''"]
+        args: list[Any] = []
+        if before_id is not None:
+            clauses.append("id < ?")
+            args.append(int(before_id))
+        args.append(max(1, min(int(limit), 100)) + 1)
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, username, seed, games, positions, added, duplicates, "
+                "bytes, shard_sha256, recipe_json, openings_sha256, "
+                "worker_version, worker_name, worker_threads, cpu_model, "
+                "duration_ms, quality_json, completed_at "
+                "FROM selfplay_batches WHERE " + " AND ".join(clauses) +
+                " ORDER BY id DESC LIMIT ?",
+                args,
+            ).fetchall()
+        has_more = len(rows) > max(1, min(int(limit), 100))
+        return [dict(row) for row in rows[:max(1, min(int(limit), 100))]], has_more
 
     def selfplay_snapshot(self, contributor_limit: int = 50) -> dict[str, Any]:
         """Read state, shard rows, and contributor data under one lock hold."""

@@ -80,6 +80,17 @@ Opening make_fen_opening(const Position& position) {
   return opening;
 }
 
+trioxide::types::Depth label_depth_for_position(
+    const GameSettings& settings, int piece_count) noexcept {
+  if (settings.label_endgame_depth > 0 &&
+      settings.label_endgame_pieces > 0 &&
+      piece_count <= settings.label_endgame_pieces) {
+    return settings.label_endgame_depth;
+  }
+  return settings.label_max_depth > 0 ? settings.label_max_depth
+                                      : settings.max_depth;
+}
+
 // Searches the sampled position at the configured label budget and replaces
 // the sample score with the deeper result when a move is found.
 void label_sample(Sample& sample, const GameSettings& settings,
@@ -88,10 +99,10 @@ void label_sample(Sample& sample, const GameSettings& settings,
   if (!parsed.has_value()) {
     return;
   }
+  const int piece_count = trioxide::bitboard::popcount(parsed->occupancy());
   trioxide::search::Limits label_limits;
-  label_limits.max_depth = settings.label_max_depth > 0
-                               ? settings.label_max_depth
-                               : settings.max_depth;
+  label_limits.max_depth =
+      label_depth_for_position(settings, piece_count);
   label_limits.max_nodes = settings.label_max_nodes > 0
                                ? settings.label_max_nodes
                                : settings.max_nodes;
@@ -227,7 +238,8 @@ GameResult play_game_impl(const Opening& start, const GameSettings& settings,
   }
 
   if (label_samples &&
-      (settings.label_max_depth > 0 || settings.label_max_nodes > 0)) {
+      (settings.label_max_depth > 0 || settings.label_max_nodes > 0 ||
+       settings.label_endgame_depth > 0)) {
     for (Sample& sample : collected) {
       label_sample(sample, settings, evaluator);
     }

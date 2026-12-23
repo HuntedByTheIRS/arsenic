@@ -11,6 +11,7 @@ from flask import (
     send_file,
 )
 
+from ..selfplay_quality import parse_quality_json
 from ..service import ServiceError
 from ..utils import now_ts
 from ..validation import ValidationError
@@ -45,6 +46,11 @@ def _manifest_response(payload: dict[str, Any]) -> Any:
 @bp.get("/selfplay/manifest.json")
 def download_manifest():
     return _manifest_response(service().selfplay_manifest())
+
+
+@bp.get("/selfplay/quality.json")
+def download_quality():
+    return api_quality()
 
 
 @bp.get("/selfplay/arsp/manifest.json")
@@ -168,8 +174,73 @@ def api_status() -> Any:
             "arsp_manifest_url": manifest["arsp_manifest_url"],
             "openings_url": manifest["openings_url"],
             "recipe": manifest["recipe"],
+            "quality": manifest.get("quality", {}),
         }
     )
+
+
+@selfplay_api_bp.get("/quality")
+def api_quality() -> Any:
+    svc = service()
+    rate_limit(
+        "selfplay_quality_ip", svc.config.rate_limit_per_minute, 60.0
+    )
+    raw_limit = request.args.get("limit", "20")
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        return jsonify({"error": "limit must be a positive integer"}), 400
+    if limit < 1 or limit > 100:
+        return jsonify({"error": "limit must be between 1 and 100"}), 400
+    before_raw = request.args.get("before_id")
+    before_id: int | None = None
+    if before_raw not in (None, ""):
+        try:
+            before_id = int(before_raw)
+        except (TypeError, ValueError):
+            return jsonify({"error": "before_id must be a positive integer"}), 400
+        if before_id < 1:
+            return jsonify({"error": "before_id must be a positive integer"}), 400
+    rows, has_more = svc.db.selfplay_quality_batches(
+        limit=limit, before_id=before_id
+    )
+    state = svc.db.get_selfplay_state()
+    batches = []
+    for row in rows:
+        try:
+            recipe = json.loads(row.get("recipe_json") or "{}")
+        except ValueError:
+            recipe = {}
+        if not isinstance(recipe, dict):
+            recipe = {}
+        batches.append({
+            "id": int(row["id"]),
+            "username": str(row["username"]),
+            "seed": int(row["seed"]),
+            "games": int(row["games"]),
+            "positions": int(row["positions"]),
+            "added": int(row["added"]),
+            "duplicates": int(row["duplicates"]),
+            "bytes": int(row["bytes"]),
+            "shard_sha256": str(row["shard_sha256"]),
+            "completed_at": row["completed_at"],
+            "duration_ms": int(row["duration_ms"]),
+            "recipe": recipe,
+            "openings_sha256": str(row["openings_sha256"]),
+            "worker": {
+                "name": str(row["worker_name"]),
+                "version": str(row["worker_version"]),
+                "threads": int(row["worker_threads"]),
+                "cpu_model": str(row["cpu_model"]),
+            },
+            "quality": parse_quality_json(str(row["quality_json"])),
+        })
+    return jsonify({
+        "aggregate": parse_quality_json(str(state.get("quality_json") or "")),
+        "batches": batches,
+        "has_more": has_more,
+        "next_before_id": int(rows[-1]["id"]) if has_more and rows else None,
+    })
 
 
 @selfplay_api_bp.get("/worker-status")

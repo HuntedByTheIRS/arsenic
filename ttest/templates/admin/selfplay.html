@@ -16,6 +16,23 @@
 </div>
 {% include "admin/_nav.html" %}
 
+{% if view.quality and view.quality.positions %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Dataset quality</h2>
+    <span class="muted small">{{ "{:,}".format(view.quality.positions) }} positions across {{ view.quality.batch_count }} batches with quality metrics</span>
+  </div>
+  <dl class="config-list" style="margin-top: 0">
+    <dt>Score</dt><dd>mean {{ "%.1f"|format(view.quality.score.mean) }} cp, abs mean {{ "%.1f"|format(view.quality.score.abs_mean) }} cp, p95 {{ view.quality.score.percentiles.p95 if view.quality.score.percentiles is defined else '-' }}</dd>
+    <dt>Clip rate</dt><dd>{{ "%.2f"|format(view.quality.clip.rate * 100) }}% at +/-{{ view.quality.clip.threshold }} (raw max abs {{ view.quality.clip.raw_max_abs }})</dd>
+    <dt>Calibration</dt><dd>Brier {{ "%.4f"|format(view.quality.calibration.brier) }} at scale {{ "%.0f"|format(view.quality.eval_scale) }}, log loss {{ "%.4f"|format(view.quality.calibration.log_loss) }}</dd>
+    <dt>Results</dt><dd>white win {{ "%.1f"|format(view.quality.results.rates.white_win * 100) }}%, draw {{ "%.1f"|format(view.quality.results.rates.draw * 100) }}%, black win {{ "%.1f"|format(view.quality.results.rates.black_win * 100) }}%, numeric {{ "%.2f"|format(view.quality.results.rates.numeric * 100) }}%</dd>
+    <dt>Pieces / material</dt><dd>mean {{ "%.1f"|format(view.quality.pieces.mean) }} pieces, {{ "%.1f"|format(view.quality.pieces.le16_rate * 100) }}% at 16 or fewer, material mean {{ "%.0f"|format(view.quality.material.mean_total) }} cp</dd>
+    <dt>Board duplicates</dt><dd>{{ "%.2f"|format(view.quality.board_duplicates.duplicate_rate * 100) }}% duplicate records, {{ "%.2f"|format(view.quality.board_duplicates.conflict_rate * 100) }}% conflict groups (within batch)</dd>
+  </dl>
+</section>
+{% endif %}
+
 <section class="stat-grid">
   <div class="stat-card">
     <div class="stat-label">Dataset version</div>
@@ -93,7 +110,7 @@
   </div>
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>#</th><th>Contributor</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Board dups</th><th>Status</th><th>Worker</th><th>When</th></tr></thead>
+      <thead><tr><th>#</th><th>Contributor</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Board dups</th><th>Quality</th><th>Status</th><th>Worker</th><th>When</th></tr></thead>
       <tbody>
         {% for batch in view.all_batches %}
         <tr>
@@ -105,6 +122,7 @@
           <td>{{ batch.added }}</td>
           <td>{{ batch.duplicates }}</td>
           <td title="{{ batch.board_duplicate_groups or 0 }} groups, {{ batch.board_conflict_groups or 0 }} conflicts">{{ batch.board_duplicate_lines or 0 }}</td>
+          <td class="small">{% if batch.quality and batch.quality.positions %}mean {{ "%.1f"|format(batch.quality.score.mean) }} cp, clip {{ "%.1f"|format(batch.quality.clip.rate * 100) }}%, Brier {{ "%.4f"|format(batch.quality.calibration.brier) }}, {{ "%.1f"|format(batch.quality.pieces.mean) }} pcs, dup {{ "%.2f"|format(batch.quality.board_duplicates.duplicate_rate * 100) }}%{% else %}-{% endif %}</td>
           <td>
             {{ status_badge(batch.status) }}
             {% if batch.error %}<div class="muted tiny">{{ batch.error }}</div>{% endif %}
@@ -120,7 +138,7 @@
           <td>{{ (batch.completed_at or batch.created_at)|dt }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="10" class="empty-row">No batches yet.</td></tr>
+        <tr><td colspan="11" class="empty-row">No batches yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>

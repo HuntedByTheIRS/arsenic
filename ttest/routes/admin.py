@@ -208,7 +208,10 @@ def audit():
 def selfplay_page():
     svc = service()
     view = svc.selfplay_state_view()
-    view["all_batches"] = svc.db.list_selfplay_batches(limit=100)
+    view["all_batches"] = [
+        svc.attach_selfplay_quality(row)
+        for row in svc.db.list_selfplay_batches(limit=100)
+    ]
     return render_template("admin/selfplay.html", view=view)
 
 
