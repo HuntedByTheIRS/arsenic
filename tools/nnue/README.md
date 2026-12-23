@@ -144,7 +144,7 @@ The frozen validation set metadata lives in `tools/nnue/val_deep.json`. It recor
 
 ```bash
 python3 build.py --release --native datagen
-python3 build.py arsp
+python3 build.py --release arsp
 ~/.venvs/nnue/bin/python tools/nnue/make_validation_set.py \
   --arsp build/nnue/public-selfplay.arsp --out build/nnue/val_deep.txt
 ```

@@ -4,7 +4,8 @@
 The committed metadata in ``tools/nnue/val_deep.json`` records the datagen
 command, filtering rules, position count, and SHA-256 checksum for
 ``build/nnue/val_deep.txt``.  This script runs datagen with that recipe, filters
-board-key overlaps against an ARSP dataset, and checks the resulting checksum.
+board-key overlaps against an ARSP dataset or BulletFormat data, and checks the
+resulting checksum.
 """
 
 from __future__ import annotations
@@ -66,7 +67,9 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parent / "val_deep.json",
     )
     parser.add_argument("--datagen", type=Path, default=None)
-    parser.add_argument("--arsp", type=Path, required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--arsp", type=Path)
+    target.add_argument("--data", type=Path)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--arsp-binary", default=None)
@@ -108,7 +111,10 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         lines, keys, matched, stats = analyze(
-            raw, arsp_path=args.arsp, arsp_binary=args.arsp_binary
+            raw,
+            data_path=args.data,
+            arsp_path=args.arsp,
+            arsp_binary=args.arsp_binary,
         )
         disjoint = filter_lines(lines, keys, matched)
         output.parent.mkdir(parents=True, exist_ok=True)
