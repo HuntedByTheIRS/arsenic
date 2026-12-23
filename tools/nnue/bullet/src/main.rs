@@ -344,6 +344,8 @@ struct Config {
     net_id: String,
     format: FormatVersion,
     king_buckets: Option<usize>,
+    king_bucket_layout: Option<[usize; KING_BUCKET_LAYOUT_SIZE]>,
+    init_weights: Option<String>,
     hidden: usize,
     superbatches: usize,
     batch_size: usize,
@@ -454,6 +456,8 @@ impl Default for Config {
             net_id: "arsenic-v4".to_string(),
             format: FormatVersion::V4,
             king_buckets: None,
+            king_bucket_layout: None,
+            init_weights: None,
             hidden: 512,
             superbatches: 100,
             batch_size: 16_384,
@@ -514,6 +518,8 @@ options:
   --net-id NAME       run name (default: arsenic-v4)
   --format v4|v5      TROXNNUE format version (default: v4)
   --king-buckets N    v5 mirrored king buckets (default: 8 with --format v5)
+  --king-bucket-layout SPEC  v5 comma-separated 32-entry king bucket layout
+  --init-weights FILE  initial float weights file (weights.bin format)
   --hidden N          hidden size (default: 512, max: 1024)
   --superbatches N    training length (default: 100)
   --batch-size N      positions per batch (default: 16384)
@@ -833,6 +839,25 @@ fn parse_args() -> Config {
             "--king-buckets" => {
                 cfg.king_buckets = Some(parse_usize(&next(flag), flag));
             }
+            "--king-bucket-layout" => {
+                let spec = next(flag);
+                let entries = spec.split(',').collect::<Vec<_>>();
+                if entries.len() != KING_BUCKET_LAYOUT_SIZE {
+                    panic!(
+                        "--king-bucket-layout needs {KING_BUCKET_LAYOUT_SIZE} entries, got {}",
+                        entries.len()
+                    );
+                }
+                let mut layout = [0usize; KING_BUCKET_LAYOUT_SIZE];
+                for (slot, entry) in layout.iter_mut().zip(entries) {
+                    *slot = entry
+                        .trim()
+                        .parse()
+                        .unwrap_or_else(|_| panic!("invalid --king-bucket-layout entry"));
+                }
+                cfg.king_bucket_layout = Some(layout);
+            }
+            "--init-weights" => cfg.init_weights = Some(next(flag)),
             "--hidden" => cfg.hidden = parse_usize(&next(flag), flag),
             "--superbatches" => {
                 cfg.superbatches = parse_usize(&next(flag), flag);
@@ -977,14 +1002,26 @@ fn parse_args() -> Config {
     }
     match cfg.format {
         FormatVersion::V4 => {
-            if cfg.king_buckets.is_some() {
-                panic!("--king-buckets requires --format v5");
+            if cfg.king_buckets.is_some() || cfg.king_bucket_layout.is_some() {
+                panic!("--king-buckets and --king-bucket-layout require --format v5");
             }
         }
         FormatVersion::V5 => {
             let king_buckets = cfg.king_buckets.unwrap_or(8);
             if king_buckets == 0 || king_buckets > MAX_KING_BUCKETS {
                 panic!("--king-buckets must be in 1..={MAX_KING_BUCKETS}");
+            }
+            if let Some(layout) = cfg.king_bucket_layout {
+                let mut used = [false; MAX_KING_BUCKETS];
+                for bucket in layout {
+                    if bucket >= king_buckets {
+                        panic!("--king-bucket-layout entries must be below --king-buckets");
+                    }
+                    used[bucket] = true;
+                }
+                if used[..king_buckets].iter().any(|used| !used) {
+                    panic!("--king-bucket-layout must use every king bucket");
+                }
             }
         }
     }
@@ -1106,6 +1143,13 @@ where
             };
             (output, loss)
         });
+    if let Some(path) = &cfg.init_weights {
+        if let Err(error) = trainer.optimiser.load_weights_from_file(path) {
+            eprintln!("error: failed to initialise weights from {path}: {error:?}");
+            std::process::exit(1);
+        }
+        println!("initialised weights from {path}");
+    }
     trainer.optimiser.set_params(AdamWParams {
         decay: cfg.weight_decay,
         beta1: cfg.beta1,
@@ -1318,7 +1362,9 @@ fn main() {
         FormatVersion::V4 => dispatch_trainer(&cfg, Chess768),
         FormatVersion::V5 => {
             let king_buckets = cfg.king_buckets.unwrap_or(8);
-            let layout = uniform_king_bucket_layout(king_buckets);
+            let layout = cfg
+                .king_bucket_layout
+                .unwrap_or_else(|| uniform_king_bucket_layout(king_buckets));
             println!(
                 "v5 king buckets={} layout={:?}",
                 king_buckets, layout
