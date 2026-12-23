@@ -1,0 +1,35 @@
+{
+  "filter": {
+    "dataset": "public self-play ARSP snapshot 811",
+    "dataset_positions": 32438586,
+    "dataset_version": 811,
+    "key": "side-to-move-normalized BulletFormat occupancy and packed pieces, ignoring castling, en passant, and move counters"
+  },
+  "format": "arsenic-validation-set",
+  "matched_lines": 1854,
+  "matched_unique_board_keys": 1851,
+  "name": "val_deep_d6",
+  "output": "build/nnue/val_deep.txt",
+  "positions": 16864,
+  "raw_positions": 18718,
+  "raw_sha256": "79e680a572eceaed4f7635a7fafd3abcc78a8ec3ed8c6bcd037f9d200813c12d",
+  "raw_unique_board_keys": 18715,
+  "recipe": {
+    "depth": 4,
+    "engine": "build/datagen/datagen",
+    "eval": "handcrafted",
+    "games": 600,
+    "label_depth": 6,
+    "label_interval": 1,
+    "openings": "tools/openings_random.txt",
+    "openings_sha256": "a0b64613338dab512f8d2c684bc1ecfef8767cf43e367cfbbaf4e8f055f121e0",
+    "positions_per_game": 32,
+    "random_move_permille": 20,
+    "random_plies": 8,
+    "seed": 900001,
+    "skip_plies": 8,
+    "workers": 16
+  },
+  "sha256": "c4ef80e410addee531cf01d1f932833ddb102ab5f98e5f1866fb524e9ecd0f61",
+  "version": 1
+}

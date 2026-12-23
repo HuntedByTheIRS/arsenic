@@ -26,8 +26,12 @@ import unittest
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS / "nnue"))
 
+import board_key  # noqa: E402
+import check_overlap  # noqa: E402
 import fastchess_ab  # noqa: E402
 import match  # noqa: E402
 import openings_to_epd  # noqa: E402
@@ -1228,6 +1232,109 @@ class ToolsSmokeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Games: 2", proc.stdout)
         self.assertNotIn("SPRT:", proc.stdout)
+
+    def test_board_key_normalizes_side_castling_and_en_passant(self) -> None:
+        white = "4k3/8/8/3p4/8/8/4P3/4K3 w KQkq e3 12 34"
+        white_plain = "4k3/8/8/3p4/8/8/4P3/4K3 w - - 0 1"
+        black_equivalent = "4k3/4p3/8/8/3P4/8/8/4K3 b KQkq - 8 21"
+        self.assertEqual(board_key.board_key_text(white), board_key.board_key_text(white_plain))
+        self.assertEqual(
+            board_key.board_key_text(white), board_key.board_key_text(black_equivalent)
+        )
+        self.assertEqual(len(board_key.board_key_text(white)), 48)
+        with self.assertRaises(board_key.FenError):
+            board_key.board_key("not a fen")
+
+    def _write_bullet_record(self, path: Path, fen: str) -> None:
+        occupancy, packed = board_key.board_key(fen)
+        record = occupancy.to_bytes(8, "little") + packed + bytes(8)
+        path.write_bytes(record)
+
+    def test_check_overlap_filters_by_board_key(self) -> None:
+        work = self.temp / "overlap"
+        work.mkdir(exist_ok=True)
+        target_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        data = work / "target.data"
+        self._write_bullet_record(data, target_fen)
+        val = work / "val.txt"
+        val_lines = [
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0",
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b Qkq - 7 34 | 99 | 0-1",
+            "4k3/8/8/3p4/8/8/4P3/4K3 w - - 0 1 | 10 | 1/2-1/2",
+        ]
+        val.write_text("\n".join(val_lines) + "\n", encoding="utf-8")
+        out = work / "disjoint.txt"
+        stats_path = work / "stats.json"
+        proc = self.run_tool(
+            "nnue/check_overlap.py",
+            [
+                "--val", str(val),
+                "--data", str(data),
+                "--out", str(out),
+                "--stats", str(stats_path),
+            ],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("matched_lines=2", proc.stdout)
+        self.assertIn("unique_board_keys=2", proc.stdout)
+        self.assertIn("disjoint_lines=1", proc.stdout)
+        stats = json.loads(stats_path.read_text(encoding="utf-8"))
+        self.assertEqual(stats["validation"]["duplicate_lines"], 1)
+        self.assertEqual(stats["matched_lines"], 2)
+        self.assertEqual(stats["output"]["lines"], 1)
+        self.assertEqual(out.read_text(encoding="utf-8"), val_lines[2] + "\n")
+
+    def test_check_overlap_reads_arsp_dataset(self) -> None:
+        binary = ROOT / "build" / "arsp" / ("arsp.exe" if os.name == "nt" else "arsp")
+        if not binary.is_file():
+            self.skipTest("arsp binary is not built")
+        work = self.temp / "overlap-arsp"
+        work.mkdir(exist_ok=True)
+        source = work / "source.txt"
+        source.write_text(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0\n",
+            encoding="utf-8",
+        )
+        dataset = work / "dataset.arsp"
+        result = subprocess.run(
+            [str(binary), "pack", "--input", str(source), "--dataset", str(dataset)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        val = work / "val.txt"
+        val.write_text(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b Qkq - 4 12 | 25 | 1-0\n"
+            "4k3/8/8/3p4/8/8/4P3/4K3 w - - 0 1 | 10 | 1/2-1/2\n",
+            encoding="utf-8",
+        )
+        proc = self.run_tool(
+            "nnue/check_overlap.py",
+            ["--val", str(val), "--arsp", str(dataset)],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("target=arsp", proc.stdout)
+        self.assertIn("matched_lines=1", proc.stdout)
+        self.assertIn("disjoint_lines=1", proc.stdout)
+
+    def test_validation_set_metadata_is_complete(self) -> None:
+        metadata = json.loads(
+            (TOOLS / "nnue" / "val_deep.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(metadata["format"], "arsenic-validation-set")
+        self.assertEqual(metadata["recipe"]["seed"], 900001)
+        self.assertEqual(metadata["recipe"]["games"], 600)
+        self.assertEqual(metadata["positions"], 16864)
+        self.assertEqual(len(metadata["sha256"]), 64)
+        self.assertIn("snapshot 811", metadata["filter"]["dataset"])
+        openings = ROOT / metadata["recipe"]["openings"]
+        self.assertEqual(
+            hashlib.sha256(openings.read_bytes()).hexdigest(),
+            metadata["recipe"]["openings_sha256"],
+        )
 
 
 if __name__ == "__main__":
