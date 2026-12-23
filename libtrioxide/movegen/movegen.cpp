@@ -90,6 +90,45 @@ struct CountingMoveList {
   }
 };
 
+struct BufferMoveList {
+  static constexpr bool kCountOnly = false;
+  Move* out = nullptr;
+  std::size_t capacity = 0;
+  std::size_t count = 0;
+
+  void emplace_back(Square from, Square to,
+                    PieceType promotion = PieceType::None,
+                    MoveFlags flags = MoveFlags::None) noexcept {
+    if (count < capacity) {
+      out[count] = Move(from, to, promotion, flags);
+    }
+    ++count;
+  }
+
+  void add_promotions(Square from, Square to, MoveFlags flags) noexcept {
+    emplace_back(from, to, PieceType::Queen, flags);
+    emplace_back(from, to, PieceType::Rook, flags);
+    emplace_back(from, to, PieceType::Bishop, flags);
+    emplace_back(from, to, PieceType::Knight, flags);
+  }
+
+  void add_promotion_captures(Square from, Bitboard targets) noexcept {
+    while (targets != 0) {
+      add_promotions(from, pop_lsb(targets), MoveFlags::Capture);
+    }
+  }
+
+  void add_targets(Square from, Bitboard targets, Bitboard enemy) noexcept {
+    while (targets != 0) {
+      const Square to = pop_lsb(targets);
+      const MoveFlags flags = (enemy & square_bb(to)) != 0
+                                  ? MoveFlags::Capture
+                                  : MoveFlags::None;
+      emplace_back(from, to, PieceType::None, flags);
+    }
+  }
+};
+
 constexpr Bitboard kRank2 = kRank1 << 8;
 constexpr Bitboard kRank7 = kRank1 << 48;
 
@@ -854,6 +893,16 @@ void generate_legal_into(const position::Position& position, MoveList& moves) {
 }
 
 }  // namespace
+
+std::size_t generate_legal_into_buffer(const position::Position& position,
+                                       move::Move* out,
+                                       std::size_t capacity) noexcept {
+  BufferMoveList list;
+  list.out = out;
+  list.capacity = capacity;
+  generate_legal_into(position, list);
+  return list.count;
+}
 
 void generate_pseudo_legal(const position::Position& position,
                            std::vector<Move>& moves) {

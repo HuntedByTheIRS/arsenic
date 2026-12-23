@@ -8,7 +8,12 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
@@ -16,6 +21,16 @@
 #include "trioxide/movegen.hpp"
 #include "trioxide/tt.hpp"
 #include "trioxide/types.hpp"
+
+namespace trioxide::tt {
+void prefetch(types::Key key) noexcept;
+}
+
+namespace trioxide::movegen {
+std::size_t generate_legal_into_buffer(const position::Position& position,
+                                       move::Move* out,
+                                       std::size_t capacity) noexcept;
+}
 
 namespace trioxide::search {
 
@@ -64,6 +79,31 @@ constexpr int kLmrWeightMax = 128;
 struct ScoredMove {
   move::Move move;
   int score = 0;
+};
+
+struct MoveList {
+  move::Move items[kMoveBufferCapacity];
+  std::size_t count = 0;
+
+  void clear() noexcept { count = 0; }
+  void resize(std::size_t size) noexcept { count = size; }
+  std::size_t size() const noexcept { return count; }
+  bool empty() const noexcept { return count == 0; }
+  move::Move* data() noexcept { return items; }
+  const move::Move* data() const noexcept { return items; }
+  move::Move* begin() noexcept { return items; }
+  move::Move* end() noexcept { return items + count; }
+  const move::Move* begin() const noexcept { return items; }
+  const move::Move* end() const noexcept { return items + count; }
+  move::Move& operator[](std::size_t index) noexcept { return items[index]; }
+  const move::Move& operator[](std::size_t index) const noexcept {
+    return items[index];
+  }
+  void emplace_back(types::Square from, types::Square to,
+                    types::PieceType promotion = types::PieceType::None,
+                    move::MoveFlags flags = move::MoveFlags::None) noexcept {
+    items[count++] = move::Move(from, to, promotion, flags);
+  }
 };
 
 // Pushes the child accumulator state after a move is applied and pops it when
@@ -167,7 +207,7 @@ bool is_insufficient_material(const position::Position& position) noexcept {
   return false;
 }
 
-void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
+void add_promotions(MoveList& moves, Square from, Square to,
                     move::MoveFlags flags) {
   moves.emplace_back(from, to, PieceType::Queen, flags);
   moves.emplace_back(from, to, PieceType::Rook, flags);
@@ -176,11 +216,8 @@ void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
 }
 
 void generate_quiescence_moves(const position::Position& position,
-                               std::vector<move::Move>& moves) {
+                               MoveList& moves) {
   moves.clear();
-  if (moves.capacity() < kMoveBufferCapacity) {
-    moves.reserve(kMoveBufferCapacity);
-  }
   const Color us = position.side_to_move();
   const Color them = types::opposite(us);
   const Bitboard own = position.occupancy(us);
@@ -602,16 +639,17 @@ class Searcher {
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
     auto& moves = move_buffers_[0];
-    movegen::generate_legal(position, moves);
+    generate_legal_moves(position, moves);
     if (!search_moves_.empty()) {
-      moves.erase(
-          std::remove_if(moves.begin(), moves.end(),
-                         [this](const move::Move& move) {
-                           return std::find(search_moves_.begin(),
-                                            search_moves_.end(),
-                                            move) == search_moves_.end();
-                         }),
-          moves.end());
+      std::size_t keep = 0;
+      for (std::size_t i = 0; i < moves.size(); ++i) {
+        const move::Move move = moves[i];
+        if (std::find(search_moves_.begin(), search_moves_.end(), move) !=
+            search_moves_.end()) {
+          moves[keep++] = move;
+        }
+      }
+      moves.resize(keep);
       if (moves.empty()) {
         return false;
       }
@@ -993,9 +1031,8 @@ class Searcher {
   }
 
   void order_moves(const position::Position& position,
-                   const std::vector<move::Move>& moves,
-                   std::vector<ScoredMove>& scored, const move::Move& tt_move,
-                   int ply) const {
+                   const MoveList& moves, std::vector<ScoredMove>& scored,
+                   const move::Move& tt_move, int ply) const {
     scored.clear();
     if (scored.capacity() < moves.size()) {
       scored.reserve(kMoveBufferCapacity);
@@ -1015,7 +1052,7 @@ class Searcher {
 
   struct PickerState {
     const position::Position* position = nullptr;
-    const std::vector<move::Move>* legal = nullptr;
+    const MoveList* legal = nullptr;
     move::Move tt_move{};
     int phase = 8;
     std::size_t index = 0;
@@ -1058,8 +1095,7 @@ class Searcher {
     return true;
   }
 
-  void init_picker(const position::Position& position,
-                   const std::vector<move::Move>& moves,
+  void init_picker(const position::Position& position, const MoveList& moves,
                    const move::Move& tt_move, int ply) {
     PickerState& state = pickers_[static_cast<std::size_t>(ply)];
     state.position = &position;
@@ -1075,15 +1111,48 @@ class Searcher {
     losing_buffers_[static_cast<std::size_t>(ply)].clear();
   }
 
-  static bool legal_contains(const std::vector<move::Move>& moves,
+  void generate_legal_moves(const position::Position& position,
+                            MoveList& moves) noexcept {
+    moves.clear();
+    const std::size_t count = movegen::generate_legal_into_buffer(
+        position, moves.data(), kMoveBufferCapacity);
+    moves.resize(std::min(count, static_cast<std::size_t>(kMoveBufferCapacity)));
+  }
+
+  static bool legal_contains(const MoveList& moves,
                              const move::Move& move) noexcept {
+    static_assert(std::is_trivially_copyable_v<move::Move> &&
+                  sizeof(move::Move) == sizeof(std::uint32_t));
+#if defined(__AVX2__)
+    const std::uint32_t raw = move.raw();
+    const std::uint32_t* data =
+        reinterpret_cast<const std::uint32_t*>(moves.data());
+    const std::size_t count = moves.size();
+    const __m256i target = _mm256_set1_epi32(static_cast<int>(raw));
+    std::size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+      const __m256i chunk = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(data + i));
+      const __m256i eq = _mm256_cmpeq_epi32(chunk, target);
+      if (_mm256_testz_si256(eq, eq) == 0) {
+        return true;
+      }
+    }
+    for (; i < count; ++i) {
+      if (data[i] == raw) {
+        return true;
+      }
+    }
+    return false;
+#else
     return std::find(moves.begin(), moves.end(), move) != moves.end();
+#endif
   }
 
   bool next_picker_move(int ply, move::Move& out, int& out_score) {
     PickerState& state = pickers_[static_cast<std::size_t>(ply)];
     const position::Position& position = *state.position;
-    const std::vector<move::Move>& legal = *state.legal;
+    const MoveList& legal = *state.legal;
     for (;;) {
       switch (state.phase) {
         case 1: {
@@ -1569,7 +1638,7 @@ class Searcher {
         attack::is_in_check(position, position.side_to_move());
     if (in_check && position.halfmove_clock() >= 100) {
       auto& moves = move_buffers_[ply];
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
 
@@ -1613,7 +1682,7 @@ class Searcher {
 
     auto& moves = move_buffers_[ply];
     if (in_check) {
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       if (moves.empty()) {
         return -kMateScore + static_cast<Score>(ply);
       }
@@ -1689,7 +1758,7 @@ class Searcher {
           return 0;
         }
         auto& moves = move_buffers_[ply];
-        movegen::generate_legal(position, moves);
+        generate_legal_moves(position, moves);
         return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
       }
       return quiescence(position, alpha, beta, ply);
@@ -1748,7 +1817,7 @@ class Searcher {
         return 0;
       }
       auto& moves = move_buffers_[ply];
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
     if (is_insufficient_material(position)) {
@@ -1944,7 +2013,7 @@ class Searcher {
     }
 
     auto& moves = move_buffers_[ply];
-    movegen::generate_legal(position, moves);
+    generate_legal_moves(position, moves);
     if (moves.empty()) {
       return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
     }
@@ -2084,6 +2153,36 @@ class Searcher {
 
     init_picker(position, moves, tt_move, ply);
     quiet_tried_count_[static_cast<std::size_t>(ply)] = 0;
+    const bool lmp_enabled =
+        !in_check && !pv_node && depth <= tuning_.lmp_max_depth &&
+        !(tuning_.eval_gap_prune != 0 && eval_gap_high);
+    int lmp_limit = 0;
+    if (lmp_enabled) {
+      const int lmp_base = tuning_.lmp_base + depth * depth;
+      lmp_limit = improving
+                      ? (lmp_base * tuning_.lmp_improving_percent) / 100
+                      : lmp_base;
+      if (defend_permille != 1000 && defend_permille < 1000 &&
+          defend_permille > 0) {
+        lmp_limit = lmp_limit * 1000 / defend_permille;
+      }
+    }
+    const bool see_prune_enabled =
+        tuning_.see_prune_depth > 0 && !in_check && !pv_node &&
+        depth <= tuning_.see_prune_depth;
+    const int see_prune_limit = -tuning_.see_prune_margin * depth;
+    const int late_move_margin = defense_margin(tuning_.late_move_margin);
+    const bool lmr_available = depth >= 3 && !in_check && !pv_node;
+    const int defensive_lmr_delta = tuning_.defensive_lmr_delta;
+    const bool eval_gap_lmr = tuning_.eval_gap_threshold > 0;
+    const int eval_gap_lmr_delta = tuning_.eval_gap_lmr_delta;
+    const int tt_lmr_weight = tuning_.tt_lmr_weight;
+    const bool fractional_lmr = lmr_fractional_weight != 0;
+    const bool plan_lmr =
+        plan_.move_count > 0 &&
+        (tuning_.plan_lmr_matched_delta > 0 ||
+         tuning_.plan_lmr_low_confidence_extra > 0);
+    const bool history_malus_enabled = tuning_.history_malus != 0;
     for (int move_index = 0;; ++move_index) {
       move::Move move;
       int item_score = 0;
@@ -2096,29 +2195,17 @@ class Searcher {
       const bool quiet = !move.is_capture() && !move.is_promotion();
       const bool is_singular_move = tt_move_singular && move == tt_move;
 
-      const int lmp_base = tuning_.lmp_base + depth * depth;
-      int lmp_limit =
-          improving
-              ? (lmp_base * tuning_.lmp_improving_percent) / 100
-              : lmp_base;
-      if (defend_permille != 1000 && defend_permille < 1000 &&
-          defend_permille > 0) {
-        lmp_limit = lmp_limit * 1000 / defend_permille;
-      }
       const bool lmp_candidate =
-          !in_check && !pv_node && depth <= tuning_.lmp_max_depth && quiet &&
-          move_index >= lmp_limit &&
-          !(tuning_.eval_gap_prune != 0 && eval_gap_high);
+          lmp_enabled && quiet && move_index >= lmp_limit;
       if (lmp_candidate && stats_ != nullptr) {
         ++stats_->late_move_pruning_attempts;
       }
       // Late quiet moves are only pruned when static eval is already well
       // below alpha, and never when the move gives check.
 
-      if (tuning_.see_prune_depth > 0 && !in_check && !pv_node &&
-          depth <= tuning_.see_prune_depth && !quiet &&
-          !move.is_promotion() && item_score < kLosingCaptureLimit &&
-          item_score + kHistoryLimit < -tuning_.see_prune_margin * depth) {
+      if (see_prune_enabled && !quiet && !move.is_promotion() &&
+          item_score < kLosingCaptureLimit &&
+          item_score + kHistoryLimit < see_prune_limit) {
         continue;
       }
       position::Position next = position;
@@ -2164,9 +2251,7 @@ class Searcher {
       }
       if (lmp_candidate && !gives_check) {
         const Score eval_score = ensure_static_eval();
-        const int late_margin =
-            defense_margin(tuning_.late_move_margin);
-        if (eval_score + static_cast<Score>(late_margin * depth) <= alpha) {
+        if (eval_score + static_cast<Score>(late_move_margin * depth) <= alpha) {
           if (stats_ != nullptr) {
             ++stats_->late_move_pruning_successes;
           }
@@ -2182,7 +2267,7 @@ class Searcher {
 
       int reduction = 0;
       int child_lmr_fraction = lmr_fraction_in;
-      if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
+      if (lmr_available && move_index > 0 && quiet) {
         reduction = lmr_reduction(depth, move_index + 1);
         // Killer and counter moves keep full depth even when ordered late.
         if (item_score >= kCounterMoveScore && reduction > 0) {
@@ -2193,27 +2278,27 @@ class Searcher {
           ++reduction;
         }
         if (ply & 1) {
-          if (tuning_.defensive_lmr_delta > 0) {
-            reduction = std::max(0, reduction - tuning_.defensive_lmr_delta);
+          if (defensive_lmr_delta > 0) {
+            reduction = std::max(0, reduction - defensive_lmr_delta);
           }
         }
-        if (tuning_.eval_gap_threshold > 0 && reduction > 0) {
-          if (eval_gap_high && tuning_.eval_gap_lmr_delta > 0) {
-            reduction = std::max(0, reduction - tuning_.eval_gap_lmr_delta);
+        if (eval_gap_lmr && reduction > 0) {
+          if (eval_gap_high && eval_gap_lmr_delta > 0) {
+            reduction = std::max(0, reduction - eval_gap_lmr_delta);
           } else if (eval_gap_low) {
             reduction += tuning_.eval_gap_extra_reduction;
           }
         }
-        if (tuning_.tt_lmr_weight > 0 && entry.found && !tt_move.is_null() &&
+        if (tt_lmr_weight > 0 && entry.found && !tt_move.is_null() &&
             entry.depth >= depth - 1) {
           if (entry.bound == tt::Bound::Upper) {
-            reduction = std::max(0, reduction - tuning_.tt_lmr_weight);
+            reduction = std::max(0, reduction - tt_lmr_weight);
           } else if (entry.bound == tt::Bound::Lower ||
                      entry.bound == tt::Bound::Exact) {
-            reduction += tuning_.tt_lmr_weight;
+            reduction += tt_lmr_weight;
           }
         }
-        if (lmr_fractional_weight != 0 && reduction > 0) {
+        if (fractional_lmr && reduction > 0) {
           const int fraction =
               lmr_fraction_hundredths(depth, move_index + 1);
           const int accumulated =
@@ -2222,9 +2307,7 @@ class Searcher {
           reduction += accumulated / kLmrFractionUnit;
           child_lmr_fraction = accumulated % kLmrFractionUnit;
         }
-        if (plan_.move_count > 0 &&
-            (tuning_.plan_lmr_matched_delta > 0 ||
-             tuning_.plan_lmr_low_confidence_extra > 0)) {
+        if (plan_lmr) {
           if (has_plan_move(plan_, move)) {
             if (tuning_.plan_lmr_matched_delta > 0) {
               reduction =
@@ -2245,12 +2328,15 @@ class Searcher {
         }
       }
       const Depth child_depth = base_child_depth - reduction;
-      if (lmr_fractional_weight != 0) {
+      if (fractional_lmr) {
         lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
             child_lmr_fraction;
       }
       move_stack_[static_cast<std::size_t>(ply)] = move;
       piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
+      if (base_child_depth > 0) {
+        tt::prefetch(next.key());
+      }
       EvalNodeGuard eval_guard(eval_, next);
       Score score = 0;
       if (move_index == 0) {
@@ -2272,7 +2358,7 @@ class Searcher {
       if (stopped_) {
         return 0;
       }
-      if (quiet && tuning_.history_malus != 0) {
+      if (quiet && history_malus_enabled) {
         int& count = quiet_tried_count_[static_cast<std::size_t>(ply)];
         if (count < kMoveBufferCapacity) {
           quiet_tried_[static_cast<std::size_t>(ply)]
@@ -2368,8 +2454,7 @@ class Searcher {
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
   std::array<Score, static_cast<std::size_t>(kMaxPly)> static_eval_stack_{};
-  std::array<std::vector<move::Move>, static_cast<std::size_t>(kMaxPly)>
-      move_buffers_;
+  std::array<MoveList, static_cast<std::size_t>(kMaxPly)> move_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
       scored_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
