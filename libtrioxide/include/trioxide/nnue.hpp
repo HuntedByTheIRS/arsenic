@@ -261,6 +261,7 @@ class IncrementalEvaluator {
     std::array<std::uint64_t, 8> board{};
     BucketContext white_bucket{};
     BucketContext black_bucket{};
+    bool pending = false;
   };
 
   // Per-perspective Finny table: one cache entry for each (king bucket,
@@ -283,6 +284,7 @@ class IncrementalEvaluator {
       static_cast<std::size_t>(kMaxKingBuckets) * 2;
 
   void ensure_finny_ready() noexcept;
+  void materialize16(std::size_t index, const Network& network) noexcept;
   void refresh_finny32(Accumulator& target, const Network& network,
                        types::Color perspective, types::Square king_square,
                        const std::array<std::uint64_t, 8>& words) noexcept;

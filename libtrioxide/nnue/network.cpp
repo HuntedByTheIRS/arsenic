@@ -491,6 +491,7 @@ void IncrementalEvaluator::push_root(
     root.board = words;
     root.white_bucket = white_bucket;
     root.black_bucket = black_bucket;
+    root.pending = false;
     if (v5) {
       refresh_finny16(root.white, network, Color::White, white_king, words);
       refresh_finny16(root.black, network, Color::Black, black_king, words);
@@ -523,18 +524,48 @@ void IncrementalEvaluator::push_root(
   depth_ = 1;
 }
 
+void IncrementalEvaluator::materialize16(std::size_t index,
+                                         const Network& network) noexcept {
+  if (!stack16_[index].pending) {
+    return;
+  }
+  if (index > 0) {
+    materialize16(index - 1, network);
+  }
+  const NodeState16& parent = stack16_[index - 1];
+  NodeState16& node = stack16_[index];
+  FeatureChange changes[128];
+  const int count = diff_board_words(parent.board, node.board, changes);
+  update_accumulators(node.white, node.black, parent.white, parent.black,
+                      network, changes, count);
+  node.pending = false;
+}
+
 void IncrementalEvaluator::push_child(
     const Network& network, const position::Position& position) noexcept {
   if (depth_ == 0) {
     push_root(network, position);
     return;
   }
-  if (!network.is_loaded() || network_ != &network) {
+  if (network_ != &network) {
+    return;
+  }
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  if (stack16_active_ && !v5) {
+    if (stack16_.size() <= depth_) {
+      stack16_.resize(depth_ + 1);
+    }
+    NodeState16& child = stack16_[depth_];
+    std::memcpy(child.board.data(), position.board().data(),
+                sizeof(child.board));
+    child.white_bucket = BucketContext{};
+    child.black_bucket = BucketContext{};
+    child.pending = true;
+    ++depth_;
     return;
   }
   const std::array<std::uint64_t, 8> words = board_words_of(position);
-  const bool v5 =
-      network.format_version == static_cast<int>(kFormatVersionV5);
   Square white_king = Square::None;
   Square black_king = Square::None;
   BucketContext white_bucket{};
@@ -550,8 +581,17 @@ void IncrementalEvaluator::push_child(
     if (stack16_.size() <= depth_) {
       stack16_.resize(depth_ + 1);
     }
-    const NodeState16& parent = stack16_[depth_ - 1];
     NodeState16& child = stack16_[depth_];
+    child.board = words;
+    child.white_bucket = white_bucket;
+    child.black_bucket = black_bucket;
+    if (!v5) {
+      child.pending = true;
+      ++depth_;
+      return;
+    }
+    child.pending = false;
+    const NodeState16& parent = stack16_[depth_ - 1];
     const int count = diff_board_words(parent.board, words, changes);
     if (v5) {
       const bool white_same = white_bucket == parent.white_bucket;
@@ -645,11 +685,11 @@ void IncrementalEvaluator::pop() noexcept {
 Score IncrementalEvaluator::evaluate(
     const Network& network, const position::Position& position) noexcept {
   if (depth_ > 0 && network_ == &network) {
-    if (!network.is_loaded()) {
-      return 0;
-    }
     const bool white_to_move = position.side_to_move() == Color::White;
     if (stack16_active_) {
+      if (stack16_[depth_ - 1].pending) {
+        materialize16(depth_ - 1, network);
+      }
       const NodeState16& node = stack16_[depth_ - 1];
       const Accumulator16& active = white_to_move ? node.white : node.black;
       if (is_dual_version(network.format_version)) {
