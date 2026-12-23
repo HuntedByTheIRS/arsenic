@@ -28,11 +28,14 @@ MAX_OUTPUT_BIAS = 2**31 - 1
 MIN_OUTPUT_BIAS = -(2**31)
 MAGIC = b"TROXNNUE"
 FORMAT_VERSION = 2
-SUPPORTED_FORMAT_VERSIONS = (1, 2, 4)
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 4, 5)
 V4_ACTIVATION_LIMIT = 255
 V4_OUTPUT_WEIGHT_SCALE = 64
 V4_MAX_OUTPUT_BUCKETS = 8
 V4_EVAL_SCALE_Q8 = 400 * 256
+V5_MAX_KING_BUCKETS = 16
+V5_KING_BUCKET_LAYOUT_SIZE = 32
+V5_HEADER_SIZE = 64
 
 WEIGHT_KEYS = (
     "feature_weights",
@@ -86,7 +89,7 @@ def weights_hidden(weights: dict[str, np.ndarray]) -> int:
 
 
 def network_output_buckets(weights: dict[str, Any]) -> int:
-    if network_format_version(weights) == 4:
+    if network_format_version(weights) in (4, 5):
         default = (
             int(np.asarray(weights["output_weights"]).shape[0])
             if np.asarray(weights["output_weights"]).ndim == 2
@@ -97,9 +100,54 @@ def network_output_buckets(weights: dict[str, Any]) -> int:
 
 
 def network_eval_scale_q8(weights: dict[str, Any]) -> int:
-    if network_format_version(weights) != 4:
+    if network_format_version(weights) not in (4, 5):
         return V4_EVAL_SCALE_Q8
     return _metadata_int(weights, "eval_scale_q8", V4_EVAL_SCALE_Q8)
+
+
+def network_king_buckets(weights: dict[str, Any]) -> int:
+    if network_format_version(weights) != 5:
+        return 1
+    feature_weights = np.asarray(weights["feature_weights"])
+    default = (
+        int(feature_weights.shape[0]) // INPUTS
+        if feature_weights.ndim == 2
+        and feature_weights.shape[0] > 0
+        and feature_weights.shape[0] % INPUTS == 0
+        else 1
+    )
+    return _metadata_int(weights, "king_buckets", default)
+
+
+def uniform_king_bucket_layout(king_buckets: int) -> list[int]:
+    return [
+        index * king_buckets // V5_KING_BUCKET_LAYOUT_SIZE
+        for index in range(V5_KING_BUCKET_LAYOUT_SIZE)
+    ]
+
+
+def network_king_bucket_layout(weights: dict[str, Any]) -> list[int]:
+    if network_format_version(weights) != 5:
+        return [0] * V5_KING_BUCKET_LAYOUT_SIZE
+    king_buckets = network_king_buckets(weights)
+    raw = weights.get("king_bucket_layout")
+    if raw is None:
+        layout = uniform_king_bucket_layout(king_buckets)
+    else:
+        values = np.asarray(raw).reshape(-1)
+        if values.shape != (V5_KING_BUCKET_LAYOUT_SIZE,):
+            raise NnueError(
+                f"king bucket layout must have {V5_KING_BUCKET_LAYOUT_SIZE} entries"
+            )
+        try:
+            layout = [int(value) for value in values]
+        except (TypeError, ValueError) as error:
+            raise NnueError("king bucket layout must contain integers") from error
+    if any(entry < 0 or entry >= king_buckets for entry in layout):
+        raise NnueError("king bucket layout entry is out of range")
+    if set(layout) != set(range(king_buckets)):
+        raise NnueError("king bucket layout must use every king bucket")
+    return layout
 
 
 def init_weights(
@@ -109,39 +157,61 @@ def init_weights(
     version: int = 2,
     output_buckets: int = V4_MAX_OUTPUT_BUCKETS,
     eval_scale_q8: int = V4_EVAL_SCALE_Q8,
+    king_buckets: int = 8,
+    bucket_layout: list[int] | None = None,
 ) -> dict[str, np.ndarray]:
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden must be between 1 and {MAX_HIDDEN}")
     if version not in SUPPORTED_FORMAT_VERSIONS:
         raise NnueError(f"unsupported TROXNNUE format version {version}")
     rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
-    feature_weights = rng.normal(
-        0.0, 1.0 / math.sqrt(INPUTS), size=(INPUTS, hidden)
-    ).astype(np.float32)
     feature_bias = np.zeros(hidden, dtype=np.float32)
     bound = 1.0 / math.sqrt(hidden)
-    if version == 4:
+    if version in (4, 5):
         if not 1 <= output_buckets <= V4_MAX_OUTPUT_BUCKETS:
             raise NnueError(
                 f"output buckets must be between 1 and {V4_MAX_OUTPUT_BUCKETS}"
             )
         if eval_scale_q8 <= 0:
             raise NnueError("eval_scale_q8 must be positive")
+        if version == 5:
+            if not 1 <= king_buckets <= V5_MAX_KING_BUCKETS:
+                raise NnueError(
+                    f"king buckets must be between 1 and {V5_MAX_KING_BUCKETS}"
+                )
+            layout = (
+                list(bucket_layout)
+                if bucket_layout is not None
+                else uniform_king_bucket_layout(king_buckets)
+            )
+            feature_buckets = king_buckets
+        else:
+            king_buckets = 1
+            layout = None
+            feature_buckets = 1
+        feature_weights = rng.normal(
+            0.0, 1.0 / math.sqrt(INPUTS), size=(INPUTS * feature_buckets, hidden)
+        ).astype(np.float32)
         output_weights = rng.uniform(
             -bound, bound, size=(output_buckets, 2 * hidden)
         ).astype(np.float32)
         output_biases = np.zeros(output_buckets, dtype=np.float32)
-        return validate_weights(
-            {
-                "feature_weights": feature_weights,
-                "feature_bias": feature_bias,
-                "output_weights": output_weights,
-                "output_biases": output_biases,
-                "format_version": np.array(4, dtype=np.int32),
-                "output_buckets": np.array(output_buckets, dtype=np.int32),
-                "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
-            }
-        )
+        arrays: dict[str, Any] = {
+            "feature_weights": feature_weights,
+            "feature_bias": feature_bias,
+            "output_weights": output_weights,
+            "output_biases": output_biases,
+            "format_version": np.array(version, dtype=np.int32),
+            "output_buckets": np.array(output_buckets, dtype=np.int32),
+            "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
+        }
+        if version == 5:
+            arrays["king_buckets"] = np.array(king_buckets, dtype=np.int32)
+            arrays["king_bucket_layout"] = np.array(layout, dtype=np.int32)
+        return validate_weights(arrays)
+    feature_weights = rng.normal(
+        0.0, 1.0 / math.sqrt(INPUTS), size=(INPUTS, hidden)
+    ).astype(np.float32)
     output_weights = rng.uniform(-bound, bound, size=(hidden,)).astype(np.float32)
     output_bias = np.zeros(1, dtype=np.float32)
     return validate_weights(
@@ -159,13 +229,32 @@ def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
     if not isinstance(arrays, dict):
         raise NnueError("weights must be an array mapping")
     version = network_format_version(arrays)
-    keys = V4_WEIGHT_KEYS if version == 4 else WEIGHT_KEYS
+    keys = V4_WEIGHT_KEYS if version in (4, 5) else WEIGHT_KEYS
     for key in keys:
         if key not in arrays:
             raise NnueError(f"weights are missing {key}")
     feature_weights = np.asarray(arrays["feature_weights"])
-    if feature_weights.ndim != 2 or feature_weights.shape[0] != INPUTS:
-        raise NnueError("feature_weights must have shape [768, hidden]")
+    if version == 5:
+        if "king_buckets" in arrays:
+            king_buckets = _metadata_int(arrays, "king_buckets", 1)
+        else:
+            king_buckets = network_king_buckets(arrays)
+        if not 1 <= king_buckets <= V5_MAX_KING_BUCKETS:
+            raise NnueError(
+                f"king buckets must be between 1 and {V5_MAX_KING_BUCKETS}"
+            )
+        if (
+            feature_weights.ndim != 2
+            or feature_weights.shape[0] != INPUTS * king_buckets
+        ):
+            raise NnueError(
+                "feature_weights must have shape [768 * king_buckets, hidden]"
+            )
+        feature_buckets = king_buckets
+    else:
+        if feature_weights.ndim != 2 or feature_weights.shape[0] != INPUTS:
+            raise NnueError("feature_weights must have shape [768, hidden]")
+        feature_buckets = 1
     hidden = int(feature_weights.shape[1])
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden must be between 1 and {MAX_HIDDEN}")
@@ -177,7 +266,7 @@ def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
         "feature_bias": np.ascontiguousarray(feature_bias, dtype=np.float32),
         "format_version": np.array(version, dtype=np.int32),
     }
-    if version == 4:
+    if version in (4, 5):
         buckets = network_output_buckets(arrays)
         if not 1 <= buckets <= V4_MAX_OUTPUT_BUCKETS:
             raise NnueError(
@@ -200,6 +289,10 @@ def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
                 "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
             }
         )
+        if version == 5:
+            layout = network_king_bucket_layout(arrays)
+            result["king_buckets"] = np.array(feature_buckets, dtype=np.int32)
+            result["king_bucket_layout"] = np.array(layout, dtype=np.int32)
     else:
         output_weights = np.asarray(arrays["output_weights"]).reshape(-1)
         output_bias = np.asarray(arrays["output_bias"]).reshape(-1)
@@ -216,7 +309,7 @@ def validate_weights(arrays: dict[str, Any]) -> dict[str, np.ndarray]:
     for key in ("feature_weights", "feature_bias", "output_weights"):
         if not np.all(np.isfinite(result[key])):
             raise NnueError(f"{key} contains a non-finite value")
-    if version == 4:
+    if version in (4, 5):
         if not np.all(np.isfinite(result["output_biases"])):
             raise NnueError("output_biases contains a non-finite value")
     elif not np.all(np.isfinite(result["output_bias"])):
@@ -280,7 +373,7 @@ def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int
     normalized = validate_weights(weights)
     version = network_format_version(normalized)
     hidden = weights_hidden(normalized)
-    if version == 4:
+    if version in (4, 5):
         buckets = network_output_buckets(normalized)
         eval_scale_q8 = network_eval_scale_q8(normalized)
         w1_q, sat_w1 = _quantize(
@@ -301,9 +394,16 @@ def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int
             MIN_OUTPUT_BIAS,
             MAX_OUTPUT_BIAS,
         )
-        header = MAGIC + struct.pack(
-            "<IIIII", 4, INPUTS, hidden, buckets, eval_scale_q8
-        )
+        if version == 5:
+            king_buckets = network_king_buckets(normalized)
+            layout = network_king_bucket_layout(normalized)
+            header = MAGIC + struct.pack(
+                "<IIIIII", 5, INPUTS, hidden, buckets, eval_scale_q8, king_buckets
+            ) + bytes(layout)
+        else:
+            header = MAGIC + struct.pack(
+                "<IIIII", 4, INPUTS, hidden, buckets, eval_scale_q8
+            )
         payload = (
             header
             + w1_q.astype("<i2").tobytes(order="C")
@@ -349,7 +449,7 @@ def serialize_nnue(weights: dict[str, np.ndarray]) -> tuple[bytes, dict[str, int
     return payload + struct.pack("<I", fnv1a32(payload)), saturation
 
 
-def _network_header(data: bytes) -> tuple[int, int, int, int]:
+def _network_header(data: bytes) -> tuple[int, int, int, int, int, list[int]]:
     if len(data) < 28 or data[:8] != MAGIC:
         raise NnueError("file is not a TROXNNUE network")
     version, inputs, hidden = struct.unpack_from("<III", data, 8)
@@ -359,7 +459,7 @@ def _network_header(data: bytes) -> tuple[int, int, int, int]:
         raise NnueError(f"network has {inputs} inputs, expected {INPUTS}")
     if not 1 <= hidden <= MAX_HIDDEN:
         raise NnueError(f"hidden size must be between 1 and {MAX_HIDDEN}")
-    if version == 4:
+    if version in (4, 5):
         if len(data) < 32:
             raise NnueError("network header is truncated")
         buckets, eval_scale_q8 = struct.unpack_from("<II", data, 20)
@@ -369,37 +469,71 @@ def _network_header(data: bytes) -> tuple[int, int, int, int]:
             )
         if eval_scale_q8 <= 0:
             raise NnueError("eval scale must be positive")
-        expected = (
-            28
-            + 2 * hidden * INPUTS
-            + 2 * hidden
-            + 4 * buckets * hidden
-            + 4 * buckets
-            + 4
-        )
+        if version == 5:
+            if len(data) < V5_HEADER_SIZE:
+                raise NnueError("v5 network header is truncated")
+            king_buckets = struct.unpack_from("<I", data, 28)[0]
+            if not 1 <= king_buckets <= V5_MAX_KING_BUCKETS:
+                raise NnueError(
+                    f"king buckets must be between 1 and {V5_MAX_KING_BUCKETS}"
+                )
+            layout = list(data[32:V5_HEADER_SIZE])
+            if any(entry >= king_buckets for entry in layout):
+                raise NnueError("king bucket layout entry is out of range")
+            if set(layout) != set(range(king_buckets)):
+                raise NnueError("king bucket layout must use every king bucket")
+            expected = (
+                V5_HEADER_SIZE
+                + 2 * hidden * INPUTS * king_buckets
+                + 2 * hidden
+                + 4 * buckets * hidden
+                + 4 * buckets
+                + 4
+            )
+        else:
+            king_buckets = 1
+            layout = [0] * V5_KING_BUCKET_LAYOUT_SIZE
+            expected = (
+                28
+                + 2 * hidden * INPUTS
+                + 2 * hidden
+                + 4 * buckets * hidden
+                + 4 * buckets
+                + 4
+            )
     else:
         buckets = 1
         eval_scale_q8 = V4_EVAL_SCALE_Q8
+        king_buckets = 1
+        layout = [0] * V5_KING_BUCKET_LAYOUT_SIZE
         expected = 28 + 2 * hidden * (INPUTS + 2)
     if len(data) != expected:
         raise NnueError(f"network size {len(data)} does not match hidden size {hidden}")
     checksum = struct.unpack_from("<I", data, len(data) - 4)[0]
     if checksum != fnv1a32(data[:-4]):
         raise NnueError("network checksum does not match")
-    return version, hidden, buckets, eval_scale_q8
+    return version, hidden, buckets, eval_scale_q8, king_buckets, layout
 
 
 def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
-    version, hidden, buckets, eval_scale_q8 = _network_header(data)
-    if version == 4:
-        offset = 28
+    version, hidden, buckets, eval_scale_q8, king_buckets, layout = _network_header(
+        data
+    )
+    if version in (4, 5):
+        offset = V5_HEADER_SIZE if version == 5 else 28
+        feature_buckets = king_buckets if version == 5 else 1
         w1 = (
-            np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
-            .reshape((INPUTS, hidden))
+            np.frombuffer(
+                data,
+                dtype="<i2",
+                count=INPUTS * feature_buckets * hidden,
+                offset=offset,
+            )
+            .reshape((INPUTS * feature_buckets, hidden))
             .astype(np.float32)
             / float(V4_ACTIVATION_LIMIT)
         )
-        offset += INPUTS * hidden * 2
+        offset += INPUTS * feature_buckets * hidden * 2
         b1 = (
             np.frombuffer(data, dtype="<i2", count=hidden, offset=offset)
             .astype(np.float32)
@@ -420,17 +554,19 @@ def parse_nnue_bytes(data: bytes) -> dict[str, np.ndarray]:
             .astype(np.float32)
             / float(V4_ACTIVATION_LIMIT * V4_OUTPUT_WEIGHT_SCALE)
         )
-        return validate_weights(
-            {
-                "feature_weights": w1,
-                "feature_bias": b1,
-                "output_weights": w2,
-                "output_biases": b2,
-                "format_version": np.array(4, dtype=np.int32),
-                "output_buckets": np.array(buckets, dtype=np.int32),
-                "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
-            }
-        )
+        arrays: dict[str, Any] = {
+            "feature_weights": w1,
+            "feature_bias": b1,
+            "output_weights": w2,
+            "output_biases": b2,
+            "format_version": np.array(version, dtype=np.int32),
+            "output_buckets": np.array(buckets, dtype=np.int32),
+            "eval_scale_q8": np.array(eval_scale_q8, dtype=np.int32),
+        }
+        if version == 5:
+            arrays["king_buckets"] = np.array(king_buckets, dtype=np.int32)
+            arrays["king_bucket_layout"] = np.array(layout, dtype=np.int32)
+        return validate_weights(arrays)
     offset = 20
     w1 = (
         np.frombuffer(data, dtype="<i2", count=INPUTS * hidden, offset=offset)
@@ -535,6 +671,8 @@ def build_manifest(
     format_version: int = FORMAT_VERSION,
     output_buckets: int | None = None,
     eval_scale_q8: int | None = None,
+    king_buckets: int | None = None,
+    king_bucket_layout: list[int] | None = None,
     parent_sha256: str = "",
     lineage: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -571,6 +709,10 @@ def build_manifest(
         manifest["output_buckets"] = int(output_buckets)
     if eval_scale_q8 is not None:
         manifest["eval_scale_q8"] = int(eval_scale_q8)
+    if king_buckets is not None:
+        manifest["king_buckets"] = int(king_buckets)
+    if king_bucket_layout is not None:
+        manifest["king_bucket_layout"] = [int(entry) for entry in king_bucket_layout]
     if validation_loss is not None:
         manifest["validation_loss"] = validation_loss
     if quantized_loss is not None:

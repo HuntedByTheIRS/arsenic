@@ -1204,12 +1204,22 @@ class TTestService:
             format_version=nnue.network_format_version(weights),
             output_buckets=(
                 nnue.network_output_buckets(weights)
-                if nnue.network_format_version(weights) == 4
+                if nnue.network_format_version(weights) in (4, 5)
                 else None
             ),
             eval_scale_q8=(
                 nnue.network_eval_scale_q8(weights)
-                if nnue.network_format_version(weights) == 4
+                if nnue.network_format_version(weights) in (4, 5)
+                else None
+            ),
+            king_buckets=(
+                nnue.network_king_buckets(weights)
+                if nnue.network_format_version(weights) == 5
+                else None
+            ),
+            king_bucket_layout=(
+                nnue.network_king_bucket_layout(weights)
+                if nnue.network_format_version(weights) == 5
                 else None
             ),
             parent_sha256=str(metadata.get("parent_sha256") or ""),
@@ -1349,7 +1359,7 @@ class TTestService:
             "created_at": str(metadata.get("created_at", ""))[:64],
             "notes": str(metadata.get("notes", ""))[:2000],
         }
-        if format_version == 4:
+        if format_version in (4, 5):
             normalized["output_buckets"] = nnue.network_output_buckets(weights)
             normalized["eval_scale_q8"] = nnue.network_eval_scale_q8(weights)
             normalized["wdl"] = self._metadata_number(metadata.get("wdl"))
@@ -1359,6 +1369,11 @@ class TTestService:
             normalized["batches_per_superbatch"] = self._metadata_number(
                 metadata.get("batches_per_superbatch"), integer=True
             )
+            if format_version == 5:
+                normalized["king_buckets"] = nnue.network_king_buckets(weights)
+                normalized["king_bucket_layout"] = nnue.network_king_bucket_layout(
+                    weights
+                )
         return normalized
 
     @staticmethod
