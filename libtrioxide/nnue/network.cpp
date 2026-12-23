@@ -532,12 +532,53 @@ void IncrementalEvaluator::materialize16(std::size_t index,
   if (index > 0) {
     materialize16(index - 1, network);
   }
-  const NodeState16& parent = stack16_[index - 1];
   NodeState16& node = stack16_[index];
+  const NodeState16& parent = stack16_[index - 1];
   FeatureChange changes[128];
   const int count = diff_board_words(parent.board, node.board, changes);
-  update_accumulators(node.white, node.black, parent.white, parent.black,
-                      network, changes, count);
+  const bool v5 =
+      network.format_version == static_cast<int>(kFormatVersionV5);
+  if (!v5) {
+    update_accumulators(node.white, node.black, parent.white, parent.black,
+                        network, changes, count);
+    node.pending = false;
+    return;
+  }
+  const types::Square white_king = node.white_king;
+  const types::Square black_king = node.black_king;
+  const BucketContext white_bucket =
+      king_bucket_context(network, Color::White, white_king);
+  const BucketContext black_bucket =
+      king_bucket_context(network, Color::Black, black_king);
+  node.white_bucket = white_bucket;
+  node.black_bucket = black_bucket;
+  const bool white_same = white_bucket == parent.white_bucket;
+  const bool black_same = black_bucket == parent.black_bucket;
+  if (white_same && black_same) {
+    update_accumulators(node.white, node.black, parent.white, parent.black,
+                        network, changes, count, white_king, black_king);
+  } else {
+    if (white_same) {
+      node.white = parent.white;
+      if (count > 0) {
+        update_accumulator(node.white, network, Color::White, white_king,
+                           changes, count);
+      }
+    } else {
+      refresh_finny16(node.white, network, Color::White, white_king,
+                      node.board);
+    }
+    if (black_same) {
+      node.black = parent.black;
+      if (count > 0) {
+        update_accumulator(node.black, network, Color::Black, black_king,
+                           changes, count);
+      }
+    } else {
+      refresh_finny16(node.black, network, Color::Black, black_king,
+                      node.board);
+    }
+  }
   node.pending = false;
 }
 
@@ -552,7 +593,7 @@ void IncrementalEvaluator::push_child(
   }
   const bool v5 =
       network.format_version == static_cast<int>(kFormatVersionV5);
-  if (stack16_active_ && !v5) {
+  if (stack16_active_) {
     if (stack16_.size() <= depth_) {
       stack16_.resize(depth_ + 1);
     }
@@ -561,6 +602,13 @@ void IncrementalEvaluator::push_child(
                 sizeof(child.board));
     child.white_bucket = BucketContext{};
     child.black_bucket = BucketContext{};
+    if (v5) {
+      child.white_king = position.king_square(Color::White);
+      child.black_king = position.king_square(Color::Black);
+    } else {
+      child.white_king = types::Square::None;
+      child.black_king = types::Square::None;
+    }
     child.pending = true;
     ++depth_;
     return;
@@ -577,102 +625,48 @@ void IncrementalEvaluator::push_child(
     black_bucket = king_bucket_context(network, Color::Black, black_king);
   }
   FeatureChange changes[128];
-  if (stack16_active_) {
-    if (stack16_.size() <= depth_) {
-      stack16_.resize(depth_ + 1);
-    }
-    NodeState16& child = stack16_[depth_];
-    child.board = words;
-    child.white_bucket = white_bucket;
-    child.black_bucket = black_bucket;
-    if (!v5) {
-      child.pending = true;
-      ++depth_;
-      return;
-    }
-    child.pending = false;
-    const NodeState16& parent = stack16_[depth_ - 1];
-    const int count = diff_board_words(parent.board, words, changes);
-    if (v5) {
-      const bool white_same = white_bucket == parent.white_bucket;
-      const bool black_same = black_bucket == parent.black_bucket;
-      if (white_same && black_same) {
-        update_accumulators(child.white, child.black, parent.white,
-                            parent.black, network, changes, count,
-                            white_king, black_king);
-      } else {
-        if (white_same) {
-          child.white = parent.white;
-          if (count > 0) {
-            update_accumulator(child.white, network, Color::White, white_king,
-                               changes, count);
-          }
-        } else {
-          refresh_finny16(child.white, network, Color::White, white_king,
-                          words);
-        }
-        if (black_same) {
-          child.black = parent.black;
-          if (count > 0) {
-            update_accumulator(child.black, network, Color::Black, black_king,
-                               changes, count);
-          }
-        } else {
-          refresh_finny16(child.black, network, Color::Black, black_king,
-                          words);
-        }
-      }
-    } else {
-      update_accumulators(child.white, child.black, parent.white, parent.black,
-                          network, changes, count);
-    }
-    child.board = words;
-    child.white_bucket = white_bucket;
-    child.black_bucket = black_bucket;
-  } else {
-    if (stack_.size() <= depth_) {
-      stack_.resize(depth_ + 1);
-    }
-    const NodeState& parent = stack_[depth_ - 1];
-    NodeState& child = stack_[depth_];
-    const int count = diff_board_words(parent.board, words, changes);
-    if (v5) {
-      const bool white_same = white_bucket == parent.white_bucket;
-      const bool black_same = black_bucket == parent.black_bucket;
-      if (white_same && black_same) {
-        update_accumulators(child.white, child.black, parent.white,
-                            parent.black, network, changes, count,
-                            white_king, black_king);
-      } else {
-        if (white_same) {
-          child.white = parent.white;
-          if (count > 0) {
-            update_accumulator(child.white, network, Color::White, white_king,
-                               changes, count);
-          }
-        } else {
-          refresh_finny32(child.white, network, Color::White, white_king,
-                          words);
-        }
-        if (black_same) {
-          child.black = parent.black;
-          if (count > 0) {
-            update_accumulator(child.black, network, Color::Black, black_king,
-                               changes, count);
-          }
-        } else {
-          refresh_finny32(child.black, network, Color::Black, black_king,
-                          words);
-        }
-      }
-    } else {
-      update_accumulators(child.white, child.black, parent.white, parent.black,
-                          network, changes, count);
-    }
-    child.board = words;
-    child.white_bucket = white_bucket;
-    child.black_bucket = black_bucket;
+  if (stack_.size() <= depth_) {
+    stack_.resize(depth_ + 1);
   }
+  const NodeState& parent = stack_[depth_ - 1];
+  NodeState& child = stack_[depth_];
+  const int count = diff_board_words(parent.board, words, changes);
+  if (v5) {
+    const bool white_same = white_bucket == parent.white_bucket;
+    const bool black_same = black_bucket == parent.black_bucket;
+    if (white_same && black_same) {
+      update_accumulators(child.white, child.black, parent.white,
+                          parent.black, network, changes, count,
+                          white_king, black_king);
+    } else {
+      if (white_same) {
+        child.white = parent.white;
+        if (count > 0) {
+          update_accumulator(child.white, network, Color::White, white_king,
+                             changes, count);
+        }
+      } else {
+        refresh_finny32(child.white, network, Color::White, white_king,
+                        words);
+      }
+      if (black_same) {
+        child.black = parent.black;
+        if (count > 0) {
+          update_accumulator(child.black, network, Color::Black, black_king,
+                             changes, count);
+        }
+      } else {
+        refresh_finny32(child.black, network, Color::Black, black_king,
+                        words);
+      }
+    }
+  } else {
+    update_accumulators(child.white, child.black, parent.white, parent.black,
+                        network, changes, count);
+  }
+  child.board = words;
+  child.white_bucket = white_bucket;
+  child.black_bucket = black_bucket;
   ++depth_;
 }
 

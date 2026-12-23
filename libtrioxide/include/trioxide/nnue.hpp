@@ -261,6 +261,8 @@ class IncrementalEvaluator {
     std::array<std::uint64_t, 8> board{};
     BucketContext white_bucket{};
     BucketContext black_bucket{};
+    types::Square white_king = types::Square::None;
+    types::Square black_king = types::Square::None;
     bool pending = false;
   };
 
