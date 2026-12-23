@@ -73,7 +73,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Contribute self-play positions
 
-Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally in text or compact BulletFormat binary form. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
+Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally as compressed ARSP shards. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
 
 ## Quick start
 
