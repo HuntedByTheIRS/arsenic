@@ -21,6 +21,12 @@ namespace trioxide::tt {
 void prefetch(types::Key key) noexcept;
 }
 
+namespace trioxide::movegen {
+std::size_t generate_legal_into_buffer(const position::Position& position,
+                                       move::Move* out,
+                                       std::size_t capacity) noexcept;
+}
+
 namespace trioxide::search {
 
 namespace {
@@ -68,6 +74,31 @@ constexpr int kLmrWeightMax = 128;
 struct ScoredMove {
   move::Move move;
   int score = 0;
+};
+
+struct MoveList {
+  move::Move items[kMoveBufferCapacity];
+  std::size_t count = 0;
+
+  void clear() noexcept { count = 0; }
+  void resize(std::size_t size) noexcept { count = size; }
+  std::size_t size() const noexcept { return count; }
+  bool empty() const noexcept { return count == 0; }
+  move::Move* data() noexcept { return items; }
+  const move::Move* data() const noexcept { return items; }
+  move::Move* begin() noexcept { return items; }
+  move::Move* end() noexcept { return items + count; }
+  const move::Move* begin() const noexcept { return items; }
+  const move::Move* end() const noexcept { return items + count; }
+  move::Move& operator[](std::size_t index) noexcept { return items[index]; }
+  const move::Move& operator[](std::size_t index) const noexcept {
+    return items[index];
+  }
+  void emplace_back(types::Square from, types::Square to,
+                    types::PieceType promotion = types::PieceType::None,
+                    move::MoveFlags flags = move::MoveFlags::None) noexcept {
+    items[count++] = move::Move(from, to, promotion, flags);
+  }
 };
 
 // Pushes the child accumulator state after a move is applied and pops it when
@@ -171,7 +202,7 @@ bool is_insufficient_material(const position::Position& position) noexcept {
   return false;
 }
 
-void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
+void add_promotions(MoveList& moves, Square from, Square to,
                     move::MoveFlags flags) {
   moves.emplace_back(from, to, PieceType::Queen, flags);
   moves.emplace_back(from, to, PieceType::Rook, flags);
@@ -180,11 +211,8 @@ void add_promotions(std::vector<move::Move>& moves, Square from, Square to,
 }
 
 void generate_quiescence_moves(const position::Position& position,
-                               std::vector<move::Move>& moves) {
+                               MoveList& moves) {
   moves.clear();
-  if (moves.capacity() < kMoveBufferCapacity) {
-    moves.reserve(kMoveBufferCapacity);
-  }
   const Color us = position.side_to_move();
   const Color them = types::opposite(us);
   const Bitboard own = position.occupancy(us);
@@ -606,16 +634,17 @@ class Searcher {
     const move::Move tt_move =
         entry.found ? entry.best_move : move::Move::none();
     auto& moves = move_buffers_[0];
-    movegen::generate_legal(position, moves);
+    generate_legal_moves(position, moves);
     if (!search_moves_.empty()) {
-      moves.erase(
-          std::remove_if(moves.begin(), moves.end(),
-                         [this](const move::Move& move) {
-                           return std::find(search_moves_.begin(),
-                                            search_moves_.end(),
-                                            move) == search_moves_.end();
-                         }),
-          moves.end());
+      std::size_t keep = 0;
+      for (std::size_t i = 0; i < moves.size(); ++i) {
+        const move::Move move = moves[i];
+        if (std::find(search_moves_.begin(), search_moves_.end(), move) !=
+            search_moves_.end()) {
+          moves[keep++] = move;
+        }
+      }
+      moves.resize(keep);
       if (moves.empty()) {
         return false;
       }
@@ -997,9 +1026,8 @@ class Searcher {
   }
 
   void order_moves(const position::Position& position,
-                   const std::vector<move::Move>& moves,
-                   std::vector<ScoredMove>& scored, const move::Move& tt_move,
-                   int ply) const {
+                   const MoveList& moves, std::vector<ScoredMove>& scored,
+                   const move::Move& tt_move, int ply) const {
     scored.clear();
     if (scored.capacity() < moves.size()) {
       scored.reserve(kMoveBufferCapacity);
@@ -1019,7 +1047,7 @@ class Searcher {
 
   struct PickerState {
     const position::Position* position = nullptr;
-    const std::vector<move::Move>* legal = nullptr;
+    const MoveList* legal = nullptr;
     move::Move tt_move{};
     int phase = 8;
     std::size_t index = 0;
@@ -1062,8 +1090,7 @@ class Searcher {
     return true;
   }
 
-  void init_picker(const position::Position& position,
-                   const std::vector<move::Move>& moves,
+  void init_picker(const position::Position& position, const MoveList& moves,
                    const move::Move& tt_move, int ply) {
     PickerState& state = pickers_[static_cast<std::size_t>(ply)];
     state.position = &position;
@@ -1079,7 +1106,15 @@ class Searcher {
     losing_buffers_[static_cast<std::size_t>(ply)].clear();
   }
 
-  static bool legal_contains(const std::vector<move::Move>& moves,
+  void generate_legal_moves(const position::Position& position,
+                            MoveList& moves) noexcept {
+    moves.clear();
+    const std::size_t count = movegen::generate_legal_into_buffer(
+        position, moves.data(), kMoveBufferCapacity);
+    moves.resize(std::min(count, static_cast<std::size_t>(kMoveBufferCapacity)));
+  }
+
+  static bool legal_contains(const MoveList& moves,
                              const move::Move& move) noexcept {
     return std::find(moves.begin(), moves.end(), move) != moves.end();
   }
@@ -1087,7 +1122,7 @@ class Searcher {
   bool next_picker_move(int ply, move::Move& out, int& out_score) {
     PickerState& state = pickers_[static_cast<std::size_t>(ply)];
     const position::Position& position = *state.position;
-    const std::vector<move::Move>& legal = *state.legal;
+    const MoveList& legal = *state.legal;
     for (;;) {
       switch (state.phase) {
         case 1: {
@@ -1573,7 +1608,7 @@ class Searcher {
         attack::is_in_check(position, position.side_to_move());
     if (in_check && position.halfmove_clock() >= 100) {
       auto& moves = move_buffers_[ply];
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
 
@@ -1617,7 +1652,7 @@ class Searcher {
 
     auto& moves = move_buffers_[ply];
     if (in_check) {
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       if (moves.empty()) {
         return -kMateScore + static_cast<Score>(ply);
       }
@@ -1693,7 +1728,7 @@ class Searcher {
           return 0;
         }
         auto& moves = move_buffers_[ply];
-        movegen::generate_legal(position, moves);
+        generate_legal_moves(position, moves);
         return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
       }
       return quiescence(position, alpha, beta, ply);
@@ -1752,7 +1787,7 @@ class Searcher {
         return 0;
       }
       auto& moves = move_buffers_[ply];
-      movegen::generate_legal(position, moves);
+      generate_legal_moves(position, moves);
       return moves.empty() ? static_cast<Score>(-kMateScore + ply) : 0;
     }
     if (is_insufficient_material(position)) {
@@ -1948,7 +1983,7 @@ class Searcher {
     }
 
     auto& moves = move_buffers_[ply];
-    movegen::generate_legal(position, moves);
+    generate_legal_moves(position, moves);
     if (moves.empty()) {
       return in_check ? -kMateScore + static_cast<Score>(ply) : 0;
     }
@@ -2375,8 +2410,7 @@ class Searcher {
       pv_{};
   std::array<int, static_cast<std::size_t>(kMaxPly)> pv_length_{};
   std::array<Score, static_cast<std::size_t>(kMaxPly)> static_eval_stack_{};
-  std::array<std::vector<move::Move>, static_cast<std::size_t>(kMaxPly)>
-      move_buffers_;
+  std::array<MoveList, static_cast<std::size_t>(kMaxPly)> move_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
       scored_buffers_;
   std::array<std::vector<ScoredMove>, static_cast<std::size_t>(kMaxPly)>
