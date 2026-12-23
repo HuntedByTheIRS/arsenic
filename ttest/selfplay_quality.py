@@ -376,11 +376,11 @@ def merge_quality_summaries(
     ]
     min_candidates = [
         _integer(part.get("min"))
-        for part in (lscore, rscore) if _integer(part.get("min")) != 0
+        for part in (lscore, rscore) if "min" in part
     ]
     max_candidates = [
         _integer(part.get("max"))
-        for part in (lscore, rscore) if _integer(part.get("max")) != 0
+        for part in (lscore, rscore) if "max" in part
     ]
     score_min = min(min_candidates) if min_candidates else 0
     score_max = max(max_candidates) if max_candidates else 0
@@ -467,11 +467,11 @@ def merge_quality_summaries(
     ]
     piece_min_candidates = [
         _integer(part.get("min"))
-        for part in (lpieces, rpieces) if _integer(part.get("min")) > 0
+        for part in (lpieces, rpieces) if "min" in part
     ]
     piece_max_candidates = [
         _integer(part.get("max"))
-        for part in (lpieces, rpieces) if _integer(part.get("max")) > 0
+        for part in (lpieces, rpieces) if "max" in part
     ]
     pieces = {
         "mean": sum(i * count for i, count in enumerate(pieces_hist)) / positions,
@@ -498,11 +498,11 @@ def merge_quality_summaries(
                 material_hist[str(key)] = material_hist.get(str(key), 0) + _integer(count)
     material_min_candidates = [
         _integer(part.get("min_total"))
-        for part in (lmat, rmat) if _integer(part.get("min_total")) > 0
+        for part in (lmat, rmat) if "min_total" in part
     ]
     material_max_candidates = [
         _integer(part.get("max_total"))
-        for part in (lmat, rmat) if _integer(part.get("max_total")) > 0
+        for part in (lmat, rmat) if "max_total" in part
     ]
     material = {
         "total_sum": material_total_sum,

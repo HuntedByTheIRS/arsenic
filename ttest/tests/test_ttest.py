@@ -1870,6 +1870,8 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["positions"], 0)
         self.assertEqual(manifest["shards_count"], 0)
         self.assertEqual(manifest["recipe"]["label_depth"], 6)
+        self.assertEqual(manifest["recipe"]["label_endgame_depth"], 0)
+        self.assertEqual(manifest["recipe"]["label_endgame_pieces"], 0)
         self.assertEqual(manifest["recipe"]["random_move_permille"], 20)
         self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.txt.gz").status_code, 404)
         self.assertEqual(self.client.get("/selfplay/arsenic-selfplay.data.gz").status_code, 404)
@@ -2318,10 +2320,22 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"Brier", public_page.data)
         self.assertIn(b"/api/selfplay/quality", public_page.data)
 
-        with self.db.lock, self.db.conn:
-            self.db.conn.execute(
-                "UPDATE selfplay_batches SET quality_json = '{bad' WHERE id = ?",
-                (first_claim["batch_id"],),
+        zero_acc = quality_module.QualityAccumulator()
+        zero_acc.add(0, "draw", 0.5, "board-zero", 4, 0, 0)
+        hundred_acc = quality_module.QualityAccumulator()
+        hundred_acc.add(100, "draw", 0.5, "board-hundred", 4, 0, 0)
+        merged_zero = quality_module.merge_quality_summaries(
+            zero_acc.summary(), hundred_acc.summary()
+        )
+        self.assertEqual(merged_zero["score"]["min"], 0)
+        self.assertEqual(merged_zero["score"]["max"], 100)
+        self.assertEqual(merged_zero["material"]["min_total"], 0)
+        self.assertEqual(merged_zero["material"]["max_total"], 0)
+
+        with self.db.lock, self.db.conn:                                                     
+            self.db.conn.execute(                                                            
+                "UPDATE selfplay_batches SET quality_json = '{bad' WHERE id = ?",            
+                (first_claim["batch_id"],),                                                  
             )
             self.db.conn.execute(
                 "UPDATE selfplay_state SET quality_json = '{bad' WHERE id = 1"
@@ -2990,6 +3004,38 @@ class TTestCase(unittest.TestCase):
         assert unrecoverable_row is not None
         self.assertEqual(unrecoverable_row["shard_path"], "")
         self.assertEqual(unrecoverable_row["binary_path"], "")
+
+    def test_selfplay_worker_recipe_args_include_optional_labeling(self) -> None:
+        from ttest import selfplay_worker
+
+        default_args = selfplay_worker.datagen_recipe_args({})
+        self.assertIn("--label-depth", default_args)
+        self.assertNotIn("--label-nodes", default_args)
+        self.assertNotIn("--label-endgame-depth", default_args)
+        self.assertNotIn("--label-endgame-pieces", default_args)
+        configured = selfplay_worker.datagen_recipe_args({
+            "depth": 4,
+            "label_depth": 6,
+            "label_nodes": 200000,
+            "label_endgame_depth": 8,
+            "label_endgame_pieces": 16,
+            "label_interval": 1,
+            "positions_per_game": 32,
+            "skip_plies": 8,
+            "random_plies": 8,
+            "random_move_permille": 20,
+            "eval": "handcrafted",
+        })
+        self.assertIn("--label-nodes", configured)
+        self.assertEqual(
+            configured[configured.index("--label-nodes") + 1], "200000"
+        )
+        self.assertEqual(
+            configured[configured.index("--label-endgame-depth") + 1], "8"
+        )
+        self.assertEqual(
+            configured[configured.index("--label-endgame-pieces") + 1], "16"
+        )
 
     def test_selfplay_worker_opening_book_detection(self) -> None:
         from ttest import selfplay_worker
