@@ -6,7 +6,7 @@
 
 **A post-modern competitive chess engine built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.1-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.py)
 [![Milestone](https://img.shields.io/badge/milestone-0.5%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
@@ -73,7 +73,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Contribute self-play positions
 
-Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally in text or compact BulletFormat binary form. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
+Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally as compressed ARSP shards. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
 
 ## Quick start
 
