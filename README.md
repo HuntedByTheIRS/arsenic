@@ -33,8 +33,8 @@ Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline
 | Average search speed | 3.15M NPS single-threaded and 18.2M NPS with 8 threads (`bench 8`, 12 positions)                                                                                                         |
 | Peak depth           | 14 plies single-threaded and 16 plies with 8 threads in a 1 s startpos search                                                                                                            |
 | Estimated Elo        | About 2300 to 2400 rated on Lichess blitz and rapid. This is a rough estimate; see the [Arsenic_BOT profile](https://lichess.org/@/Arsenic_BOT) for a more current rating, which may lag |
-| Latest Elo gain      | +68.6 Elo for the promoted 512-hidden network over 200 depth-6 games against the previous 1024-hidden network (59.8%; +125.0 Elo at 2+0.02)                                              |
-| Current NNUE network | TROXNNUE v4, 512 hidden, 8 output buckets, 803,904 bytes, trained on 13,885,109 HCE self-play positions                                                                                   |
+| Latest Elo gain      | +81.4 Elo for the promoted snapshot 811 network over 200 depth-6 games against the previous 512-hidden network (61.5%; 95% CI +32.1 to +130.7)                                            |
+| Current NNUE network | TROXNNUE v4, 512 hidden, 8 output buckets, 803,904 bytes, trained on 32,438,586 HCE self-play positions (snapshot 811)                                                                    |
 | Multithreading       | `bench 8` runs in 0.42 s at 1 thread and 0.20 s at 8 threads (2.09x), reaching 16 plies instead of 14 in a 1 s startpos search                                                           |
 
 ## Strength
