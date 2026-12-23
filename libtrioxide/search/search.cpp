@@ -1123,8 +1123,8 @@ class Searcher {
                              const move::Move& move) noexcept {
     static_assert(std::is_trivially_copyable_v<move::Move> &&
                   sizeof(move::Move) == sizeof(std::uint32_t));
-    const std::uint32_t raw = move.raw();
 #if defined(__AVX2__)
+    const std::uint32_t raw = move.raw();
     const std::uint32_t* data =
         reinterpret_cast<const std::uint32_t*>(moves.data());
     const std::size_t count = moves.size();
