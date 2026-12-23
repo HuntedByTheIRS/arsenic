@@ -138,7 +138,7 @@
           <td>{{ (batch.completed_at or batch.created_at)|dt }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="11" class="empty-row">No batches yet.</td></tr>
+        <tr><td colspan="12" class="empty-row">No batches yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
