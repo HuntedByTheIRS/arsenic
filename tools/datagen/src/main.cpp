@@ -53,6 +53,8 @@ struct Config {
   std::uint64_t nodes = 0;
   int label_depth = 0;
   std::uint64_t label_nodes = 0;
+  int label_endgame_depth = 0;
+  int label_endgame_pieces = 0;
   int label_interval = 1;
   int max_plies = 160;
   int skip_plies = 8;
@@ -116,6 +118,9 @@ void print_usage(std::ostream& out) {
       << "  --nodes N               maximum search nodes, 0 unlimited (default 0)\n"
       << "  --label-depth N         deeper search depth for sampled labels (default 0)\n"
       << "  --label-nodes N         deeper node budget for sampled labels (default 0)\n"
+      << "  --label-endgame-depth N deeper label depth for low-piece positions\n"
+      << "  --label-endgame-pieces N use --label-endgame-depth at or below this\n"
+      << "                          piece count (0 disables the adaptive budget)\n"
       << "  --label-interval N      sample one position every N plies (default 1)\n"
       << "  --max-plies N           stop a game after this many plies (default 160)\n"
       << "  --skip-plies N          do not sample before this ply (default 8)\n"
@@ -260,6 +265,16 @@ bool parse_config(int argc, char** argv, Config& config, std::string& error) {
     } else if (argument == "--label-nodes") {
       if (!take_value() || !parse_u64(value, config.label_nodes)) {
         error = "invalid --label-nodes value: " + value;
+        return false;
+      }
+    } else if (argument == "--label-endgame-depth") {
+      if (!take_value() || !parse_int(value, config.label_endgame_depth)) {
+        error = "invalid --label-endgame-depth value: " + value;
+        return false;
+      }
+    } else if (argument == "--label-endgame-pieces") {
+      if (!take_value() || !parse_int(value, config.label_endgame_pieces)) {
+        error = "invalid --label-endgame-pieces value: " + value;
         return false;
       }
     } else if (argument == "--label-interval") {
@@ -424,6 +439,18 @@ bool validate_config(const Config& config, std::string& error) {
   }
   if (config.label_depth < 0) {
     error = "--label-depth must be non-negative";
+    return false;
+  }
+  if (config.label_endgame_depth < 0) {
+    error = "--label-endgame-depth must be non-negative";
+    return false;
+  }
+  if (config.label_endgame_pieces < 0 || config.label_endgame_pieces > 32) {
+    error = "--label-endgame-pieces must be in [0, 32]";
+    return false;
+  }
+  if ((config.label_endgame_depth > 0) != (config.label_endgame_pieces > 0)) {
+    error = "--label-endgame-depth and --label-endgame-pieces must be set together";
     return false;
   }
   if (config.label_interval < 1) {
@@ -607,6 +634,9 @@ int main(int argc, char** argv) {
   settings.max_nodes = config.nodes;
   settings.label_max_depth = static_cast<trioxide::types::Depth>(config.label_depth);
   settings.label_max_nodes = config.label_nodes;
+  settings.label_endgame_depth =
+      static_cast<trioxide::types::Depth>(config.label_endgame_depth);
+  settings.label_endgame_pieces = config.label_endgame_pieces;
   settings.label_interval = config.label_interval;
   settings.max_plies = config.max_plies;
   settings.skip_plies = config.skip_plies;
@@ -636,7 +666,8 @@ int main(int argc, char** argv) {
   };
 
   const bool labels_enabled =
-      settings.label_max_depth > 0 || settings.label_max_nodes > 0;
+      settings.label_max_depth > 0 || settings.label_max_nodes > 0 ||
+      settings.label_endgame_depth > 0;
   std::mutex task_mutex;
   std::condition_variable task_condition;
   std::deque<LabelTask> label_tasks;

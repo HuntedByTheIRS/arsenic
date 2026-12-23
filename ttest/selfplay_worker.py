@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.7"
+VERSION = "1.8"
 USER_AGENT = f"TrioxideTestSelfplayWorker/{VERSION}"
 DEFAULT_WORK_DIR = "~/.ttest-selfplay"
 MAX_LOG_BYTES = 5 * 1024 * 1024
@@ -629,6 +629,30 @@ def run_datagen(
         raise
 
 
+def datagen_recipe_args(recipe: dict[str, Any]) -> list[str]:
+    args = [
+        "--depth", str(int(recipe.get("depth", 4))),
+        "--label-depth", str(int(recipe.get("label_depth", 6))),
+        "--label-interval", str(int(recipe.get("label_interval", 1))),
+        "--positions-per-game", str(int(recipe.get("positions_per_game", 32))),
+        "--skip-plies", str(int(recipe.get("skip_plies", 8))),
+        "--random-plies", str(int(recipe.get("random_plies", 8))),
+        "--random-move-permille", str(int(recipe.get("random_move_permille", 0))),
+        "--eval", str(recipe.get("eval", "handcrafted")),
+    ]
+    label_nodes = int(recipe.get("label_nodes", 0) or 0)
+    if label_nodes > 0:
+        args.extend(["--label-nodes", str(label_nodes)])
+    endgame_depth = int(recipe.get("label_endgame_depth", 0) or 0)
+    endgame_pieces = int(recipe.get("label_endgame_pieces", 0) or 0)
+    if endgame_depth > 0 and endgame_pieces > 0:
+        args.extend([
+            "--label-endgame-depth", str(endgame_depth),
+            "--label-endgame-pieces", str(endgame_pieces),
+        ])
+    return args
+
+
 def generate_batch(
     args: argparse.Namespace,
     datagen: Path,
@@ -655,16 +679,9 @@ def generate_batch(
         str(datagen),
         "--out", str(temporary),
         "--games", str(games),
-        "--depth", str(int(recipe.get("depth", 4))),
-        "--label-depth", str(int(recipe.get("label_depth", 6))),
-        "--label-interval", str(int(recipe.get("label_interval", 1))),
-        "--positions-per-game", str(int(recipe.get("positions_per_game", 32))),
-        "--skip-plies", str(int(recipe.get("skip_plies", 8))),
-        "--random-plies", str(int(recipe.get("random_plies", 8))),
-        "--random-move-permille", str(int(recipe.get("random_move_permille", 0))),
+        *datagen_recipe_args(recipe),
         "--workers", str(workers),
         "--seed", str(seed),
-        "--eval", str(recipe.get("eval", "handcrafted")),
         "--openings", str(openings),
     ]
     if args.book_plies > 0:
