@@ -8,7 +8,12 @@
 #include <cstdint>
 #include <cstring>
 #include <thread>
+#include <type_traits>
 #include <vector>
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #include "trioxide/attack.hpp"
 #include "trioxide/bitboard.hpp"
@@ -1116,7 +1121,32 @@ class Searcher {
 
   static bool legal_contains(const MoveList& moves,
                              const move::Move& move) noexcept {
+    static_assert(std::is_trivially_copyable_v<move::Move> &&
+                  sizeof(move::Move) == sizeof(std::uint32_t));
+    const std::uint32_t raw = move.raw();
+#if defined(__AVX2__)
+    const std::uint32_t* data =
+        reinterpret_cast<const std::uint32_t*>(moves.data());
+    const std::size_t count = moves.size();
+    const __m256i target = _mm256_set1_epi32(static_cast<int>(raw));
+    std::size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+      const __m256i chunk = _mm256_loadu_si256(
+          reinterpret_cast<const __m256i*>(data + i));
+      const __m256i eq = _mm256_cmpeq_epi32(chunk, target);
+      if (_mm256_testz_si256(eq, eq) == 0) {
+        return true;
+      }
+    }
+    for (; i < count; ++i) {
+      if (data[i] == raw) {
+        return true;
+      }
+    }
+    return false;
+#else
     return std::find(moves.begin(), moves.end(), move) != moves.end();
+#endif
   }
 
   bool next_picker_move(int ply, move::Move& out, int& out_score) {
