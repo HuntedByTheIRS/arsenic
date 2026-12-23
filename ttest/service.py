@@ -2364,6 +2364,54 @@ class TTestService:
                 stale.unlink(missing_ok=True)
         return descriptors
 
+    @staticmethod
+    def _arsp_shard_batch_id(entry: dict[str, Any]) -> int | None:
+        name = Path(str(entry.get("file") or "")).name
+        if not name.startswith("shard-") or not name.endswith(".arsp"):
+            return None
+        stem = name[len("shard-") : -len(".arsp")]
+        batch_text, _, suffix = stem.partition("-")
+        if (
+            len(batch_text) != 6
+            or not batch_text.isdigit()
+            or (suffix and not suffix.isdigit())
+        ):
+            return None
+        return int(batch_text)
+
+    @staticmethod
+    def _arsp_batch_provenance(row: dict[str, Any]) -> dict[str, Any]:
+        recipe_json = str(row.get("recipe_json") or "")
+        return {
+            "recipe_sha256": (
+                hashlib.sha256(recipe_json.encode("utf-8")).hexdigest()
+                if recipe_json else ""
+            ),
+            "openings_sha256": str(row.get("openings_sha256") or ""),
+            "worker_version": str(row.get("worker_version") or ""),
+            "contributor": str(row.get("username") or row.get("contributor") or ""),
+            "created_at": float(
+                row.get("completed_at") or row.get("created_at") or 0.0
+            ),
+        }
+
+    def _arsp_provenance_map(self) -> dict[int, dict[str, Any]]:
+        return {
+            int(row["id"]): self._arsp_batch_provenance(row)
+            for row in self.db.selfplay_shards()
+        }
+
+    @classmethod
+    def _enrich_arsp_shard(
+        cls, entry: dict[str, Any], provenance: dict[int, dict[str, Any]]
+    ) -> dict[str, Any]:
+        batch_id = cls._arsp_shard_batch_id(entry)
+        if batch_id is None or batch_id not in provenance:
+            return dict(entry)
+        enriched = dict(entry)
+        enriched.update(provenance[batch_id])
+        return enriched
+
     def _migrate_selfplay_arsp_manifest(self) -> dict[str, Any] | None:
         arsp_root = self._selfplay_root() / "arsp"
         manifest_path = arsp_root / "manifest.json"
@@ -2376,11 +2424,57 @@ class TTestService:
         if not isinstance(manifest, dict) or manifest.get("format") != "arsp":
             return None
         version = int(manifest.get("version") or 0)
+        provenance = self._arsp_provenance_map()
         if version == 2 and isinstance(manifest.get("shard_pages"), list):
-            return manifest
+            if not provenance:
+                return manifest
+            schema_id = int(manifest.get("schema_id") or 0)
+            pages = manifest.get("shard_pages") or []
+            new_pages: list[Any] = []
+            changed = False
+            for descriptor in pages:
+                if not isinstance(descriptor, dict):
+                    new_pages.append(descriptor)
+                    continue
+                relative = str(descriptor.get("file") or "")
+                page_path = arsp_root / relative
+                if not relative or not page_path.is_file():
+                    new_pages.append(descriptor)
+                    continue
+                try:
+                    page = json.loads(page_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    new_pages.append(descriptor)
+                    continue
+                raw_shards = page.get("shards") if isinstance(page, dict) else None
+                if not isinstance(raw_shards, list):
+                    new_pages.append(descriptor)
+                    continue
+                enriched = [
+                    self._enrich_arsp_shard(entry, provenance)
+                    if isinstance(entry, dict) else entry
+                    for entry in raw_shards
+                ]
+                if enriched == raw_shards:
+                    new_pages.append(descriptor)
+                    continue
+                new_pages.append(
+                    self._write_arsp_page(page_path, relative, schema_id, enriched)
+                )
+                changed = True
+            if not changed:
+                return manifest
+            updated = dict(manifest)
+            updated["shard_pages"] = new_pages
+            self._write_json_atomic(manifest_path, updated)
+            return updated
         if version != 1 or not isinstance(manifest.get("shards"), list):
             return None
-        shards = [entry for entry in manifest["shards"] if isinstance(entry, dict)]
+        shards = [
+            self._enrich_arsp_shard(entry, provenance)
+            for entry in manifest["shards"]
+            if isinstance(entry, dict)
+        ]
         schema_id = int(manifest.get("schema_id") or 0)
         migrated = {
             "format": "arsp",
@@ -2395,7 +2489,10 @@ class TTestService:
         return migrated
 
     def _write_selfplay_arsp_batch(
-        self, batch_id: int, lines: list[str]
+        self,
+        batch_id: int,
+        lines: list[str],
+        provenance: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         binary = self._selfplay_arsp_binary()
         if binary is None or not lines:
@@ -2483,6 +2580,12 @@ class TTestService:
                 os.replace(source, destination)
                 shard_entry = dict(entry)
                 shard_entry["file"] = relative
+                if provenance:
+                    shard_entry.update(provenance)
+                else:
+                    row = self.db.selfplay_batch_by_id(batch_id)
+                    if row is not None:
+                        shard_entry.update(self._arsp_batch_provenance(row))
                 appended.append(shard_entry)
             pages = manifest.get("shard_pages")
             if not isinstance(pages, list):
@@ -3023,7 +3126,9 @@ class TTestService:
                 global_cap = int(self.config.selfplay_max_positions)
                 if global_cap > 0:
                     max_positions = min(global_cap, max_positions)
-                parsed = selfplay.parse_submission_text(text, max_positions=max_positions)
+                parsed, board_stats = selfplay.parse_submission_text_with_stats(
+                    text, max_positions=max_positions
+                )
                 if not parsed:
                     raise ValidationError("submission contains no positions")
                 keys = [item[0] for item in parsed]
@@ -3046,8 +3151,19 @@ class TTestService:
                     )
                     estimated_bytes = raw_bytes + len(normalized_lines) * 32
                     self._ensure_selfplay_publish_space(estimated_bytes)
+                    batch_provenance = {
+                        "recipe_sha256": hashlib.sha256(
+                            recipe_json.encode("utf-8")
+                        ).hexdigest(),
+                        "openings_sha256": openings_sha,
+                        "worker_version": (
+                            worker_version or str(batch.get("worker_version") or "")
+                        ),
+                        "contributor": str(owner["username"]),
+                        "created_at": float(now),
+                    }
                     published = self._write_selfplay_arsp_batch(
-                        batch_id, normalized_lines
+                        batch_id, normalized_lines, provenance=batch_provenance
                     )
                     if published is None:
                         raise OSError("ARSP self-play publisher is unavailable")
@@ -3066,6 +3182,9 @@ class TTestService:
                         recipe_json=recipe_json,
                         openings_sha256=openings_sha,
                         worker_version=worker_version or str(batch.get("worker_version") or ""),
+                        board_duplicate_groups=board_stats["board_duplicate_groups"],
+                        board_duplicate_lines=board_stats["board_duplicate_lines"],
+                        board_conflict_groups=board_stats["board_conflict_groups"],
                         games=games,
                         duration_ms=duration_ms,
                         worker_name=worker_name or str(batch.get("worker_name") or ""),
@@ -3087,7 +3206,8 @@ class TTestService:
         self.audit(
             str(owner["username"]), "selfplay.submit",
             f"batch #{batch_id} seed {int(batch['seed'] or 0)} positions={positions} "
-            f"added={added} duplicates={duplicates}",
+            f"added={added} duplicates={duplicates} "
+            f"board_duplicates={board_stats['board_duplicate_lines']}",
             ip, int(owner["id"]), now,
         )
         updated = self.db.selfplay_batch_by_id(batch_id) or batch
@@ -3120,6 +3240,9 @@ class TTestService:
             "positions": int(batch["positions"]),
             "added": int(batch["added"]),
             "duplicates": int(batch["duplicates"]),
+            "board_duplicate_groups": int(batch.get("board_duplicate_groups") or 0),
+            "board_duplicate_lines": int(batch.get("board_duplicate_lines") or 0),
+            "board_conflict_groups": int(batch.get("board_conflict_groups") or 0),
             "bytes": int(batch["bytes"]),
             "shard_sha256": batch["shard_sha256"],
             "duration_ms": int(batch["duration_ms"]),

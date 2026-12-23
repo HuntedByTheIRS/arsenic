@@ -9,6 +9,14 @@ own eval scale, which makes runs trained on the same data comparable.
 Input lines are ``FEN | score | result`` where score is white-relative
 centipawns and result is an optional game result.  With ``--wdl`` the target
 blends sigmoid(score / scale) with the game result, matching Bullet's target.
+
+Mate labels are excluded from the centipawn error and correlation metrics.
+Raw datagen and ARSP text stores mate scores near +/-30000, so the default
+``--mate-threshold 29000`` matches that text.  BulletFormat records clip scores
+at +/-10000 (``BULLET_SCORE_CLIP`` in ARSP and Bullet's parser), so pass
+``--bullet-labels`` (equivalent to ``--mate-threshold 10000``) when the text
+came from BulletFormat records.  The report always prints ``clipped_10000`` so
+clamped labels are visible even when the wrong threshold was chosen.
 """
 
 from __future__ import annotations
@@ -16,9 +24,16 @@ from __future__ import annotations
 import argparse
 import math
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
+
+from labels import (
+    BULLET_SCORE_CLIP,
+    clipped_label_count,
+    resolve_mate_threshold,
+)
 
 MAGIC = b"TROXNNUE"
 INPUTS = 768
@@ -204,7 +219,25 @@ def main() -> None:
     parser.add_argument("--wdl", type=float, default=0.0)
     parser.add_argument("--wdl-end", type=float, default=None)
     parser.add_argument("--eval-scale", type=float, default=None)
+    parser.add_argument(
+        "--mate-threshold",
+        type=int,
+        default=None,
+        help="abs(score) >= N counts as a mate label (default 29000; use "
+        "10000 for BulletFormat-derived text)",
+    )
+    parser.add_argument(
+        "--bullet-labels",
+        action="store_true",
+        help="labels come from BulletFormat records clipped at +/-10000",
+    )
     args = parser.parse_args()
+    try:
+        mate_threshold = resolve_mate_threshold(
+            args.mate_threshold, args.bullet_labels
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
     network = Network(args.net)
     scale = args.eval_scale if args.eval_scale is not None else network.eval_scale
@@ -230,9 +263,31 @@ def main() -> None:
     clipped_mse = float(
         np.mean((sigmoid(clipped_predictions / scale) - clipped_target) ** 2)
     )
-    nonmate = np.abs(scores) < 29000
+    nonmate = np.abs(scores) < mate_threshold
+    nonmate_count = int(np.count_nonzero(nonmate))
+    mate_labels = len(fens) - nonmate_count
+    clipped_10000 = clipped_label_count(scores.tolist())
+    if clipped_10000 and mate_threshold > BULLET_SCORE_CLIP:
+        print(
+            f"note: {clipped_10000} labels sit at +/-{BULLET_SCORE_CLIP}; "
+            "pass --bullet-labels if this text came from BulletFormat records",
+            file=sys.stderr,
+        )
     error = predictions - scores
-    nonmate_error = error[nonmate]
+    if nonmate_count:
+        nonmate_error = error[nonmate]
+        cp_mae_nonmate = float(np.mean(np.abs(nonmate_error)))
+        cp_rmse_nonmate = math.sqrt(float(np.mean(nonmate_error ** 2)))
+        if nonmate_count > 1 and np.std(predictions[nonmate]) > 0 and np.std(
+            scores[nonmate]
+        ) > 0:
+            corr_nonmate = float(np.corrcoef(predictions[nonmate], scores[nonmate])[0, 1])
+        else:
+            corr_nonmate = float("nan")
+    else:
+        cp_mae_nonmate = float("nan")
+        cp_rmse_nonmate = float("nan")
+        corr_nonmate = float("nan")
     print(
         f"positions={len(fens)} hidden={network.hidden} buckets={network.buckets} "
         f"eval_scale={scale:g} wdl={args.wdl:g}"
@@ -241,9 +296,11 @@ def main() -> None:
     print(
         f"loss={mse:.8f} loss_clip{int(clip)}={clipped_mse:.8f} "
         f"cp_mae={np.mean(np.abs(error)):.2f} "
-        f"cp_mae_nonmate={np.mean(np.abs(nonmate_error)):.2f} "
-        f"cp_rmse_nonmate={math.sqrt(float(np.mean(nonmate_error ** 2))):.2f} "
-        f"corr_nonmate={np.corrcoef(predictions[nonmate], scores[nonmate])[0, 1]:.4f}"
+        f"cp_mae_nonmate={cp_mae_nonmate:.2f} "
+        f"cp_rmse_nonmate={cp_rmse_nonmate:.2f} "
+        f"corr_nonmate={corr_nonmate:.4f} "
+        f"mate_threshold={mate_threshold} mate_labels={mate_labels} "
+        f"clipped_10000={clipped_10000}"
     )
 
 

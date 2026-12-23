@@ -125,6 +125,32 @@ Version 5 training is opt-in with `--format v5 --king-buckets 8` (or `16`). It s
 
 It reads the eval scale from the network header unless `--eval-scale` overrides it, and `--wdl` with optional `--wdl-end` matches the trainer's target blend. The report includes the sigmoid MSE (`loss`), the same loss with scores and predictions clipped to 2000 cp (`loss_clip2000`), and centipawn error and correlation with mate scores excluded (`cp_mae_nonmate`, `cp_rmse_nonmate`, `corr_nonmate`). The clipped loss and nonmate centipawn metrics are the useful numbers across datasets because raw mate scores dominate the unclipped centipawn error and saturate the sigmoid loss. Keep one held-out dataset fixed across runs, label it much deeper than the training labels, and compare every candidate against the same file.
 
+Mate labels depend on where the text came from. Raw datagen text and ARSP decode keep scores near +/-30000, and the default `--mate-threshold 29000` excludes them from the cp metrics. BulletFormat records store an `int16` score and `arsp bullet` and Bullet's text parser clip labels at +/-10000 (`BULLET_SCORE_CLIP`), so text exported from BulletFormat records needs `--bullet-labels` (the same as `--mate-threshold 10000`). Without that flag those clamped mates look like ordinary 10000 cp labels and ruin the cp metrics. The report prints `mate_threshold`, `mate_labels`, and `clipped_10000` for every run, and notes on stderr when clamped labels are present without `--bullet-labels`. BulletFormat extra bytes stay zero and network files and `.data` records keep their existing layout.
+
+Validation sets must be filtered by normalized NNUE board key, not exact FEN text. ARSP decode resets the move clocks, and a different self-play seed reproduces opening positions, so a raw 20,000-position FEN set shared 16,421 of its 19,984 unique board keys with dataset v488. `tools/nnue/check_overlap.py` compares the side-to-move normalized occupancy and packed piece nibbles, ignoring castling, en passant, and counters, against a BulletFormat `.data` file or an ARSP dataset:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/check_overlap.py \
+  --val build/nnue/val_deep.txt --data build/nnue/public-selfplay.data \
+  --out build/nnue/val_deep_disjoint.txt
+~/.venvs/nnue/bin/python tools/nnue/check_overlap.py \
+  --val build/nnue/val_deep.txt --arsp build/nnue/public-selfplay.arsp \
+  --stats build/nnue/overlap.json
+```
+
+ARSP targets are decoded to a temporary BulletFormat file with `build/arsp/arsp bullet` before scanning. The report prints input lines, unique board keys, duplicate lines, matched lines and keys, disjoint lines, and overlap fraction. `--out` writes the input lines whose board keys do not appear in the target and reports the SHA-256 of the filtered file.
+
+The frozen validation set metadata lives in `tools/nnue/val_deep.json`. It records the recipe (600 handcrafted self-play games from seed 900001 at depth 4 play and depth 6 labels with 32 positions per game, 4096-line openings, and 20/1000 random moves), the snapshot 811 filter, and the 16,864-position checksum `c4ef80e410addee531cf01d1f932833ddb102ab5f98e5f1866fb524e9ecd0f61`. Rebuild it from a checkout with:
+
+```bash
+python3 build.py --release --native datagen
+python3 build.py --release arsp
+~/.venvs/nnue/bin/python tools/nnue/make_validation_set.py \
+  --arsp build/nnue/public-selfplay.arsp --out build/nnue/val_deep.txt
+```
+
+The script runs datagen with the metadata recipe, removes the 1,854 lines whose board keys appear in snapshot 811, and fails if the filtered count or SHA-256 differs. The committed metadata and generator replace committing the 1.1 MB validation file; pass `--allow-mismatch` when filtering against a newer snapshot.
+
 ## Tuning results
 
 Measurements from 2026-12-21 on an RTX 5070 Ti using HCE self-play data and a fixed 12,542-position validation set labeled with HCE at a 250,000 node budget. All networks are v4 512 hidden unless noted, trained with AdamW, cosine decay from 0.001 to 0.00001, batch 16384, `--wdl 0.0`, and `--eval-scale 400`, then validated on the same text file with `validate.py`.

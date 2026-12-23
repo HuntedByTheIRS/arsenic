@@ -102,6 +102,18 @@ class Database:
                 "selfplay_batches", "worker_version",
                 "ALTER TABLE selfplay_batches ADD COLUMN worker_version TEXT NOT NULL DEFAULT ''",
             )
+            self._ensure_column(
+                "selfplay_batches", "board_duplicate_groups",
+                "ALTER TABLE selfplay_batches ADD COLUMN board_duplicate_groups INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "selfplay_batches", "board_duplicate_lines",
+                "ALTER TABLE selfplay_batches ADD COLUMN board_duplicate_lines INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(
+                "selfplay_batches", "board_conflict_groups",
+                "ALTER TABLE selfplay_batches ADD COLUMN board_conflict_groups INTEGER NOT NULL DEFAULT 0",
+            )
             self.conn.execute(
                 "INSERT OR IGNORE INTO nnue_state(id, created_at, updated_at) "
                 "VALUES (1, 0, 0)"
@@ -1492,7 +1504,9 @@ class Database:
         with self.lock, self.conn:
             cursor = self.conn.execute(
                 "UPDATE selfplay_batches SET status = 'claimed', error = '', "
-                "positions = 0, added = 0, duplicates = 0, bytes = 0, "
+                "positions = 0, added = 0, duplicates = 0, "
+                "board_duplicate_groups = 0, board_duplicate_lines = 0, "
+                "board_conflict_groups = 0, bytes = 0, "
                 "shard_path = '', shard_sha256 = '', binary_path = '', "
                 "binary_sha256 = '', binary_bytes = 0, recipe_json = '', "
                 "openings_sha256 = '', worker_version = '', duration_ms = 0, "
@@ -1581,6 +1595,9 @@ class Database:
         recipe_json: str = "",
         openings_sha256: str = "",
         worker_version: str = "",
+        board_duplicate_groups: int = 0,
+        board_duplicate_lines: int = 0,
+        board_conflict_groups: int = 0,
     ) -> dict[str, Any]:
         with self.lock, self.conn:
             for offset in range(0, len(keys), 400):
@@ -1592,14 +1609,19 @@ class Database:
             self.conn.execute(
                 "UPDATE selfplay_batches SET status = 'accepted', games = ?, "
                 "positions = ?, added = ?, duplicates = ?, bytes = ?, "
+                "board_duplicate_groups = ?, board_duplicate_lines = ?, "
+                "board_conflict_groups = ?, "
                 "shard_path = ?, shard_sha256 = ?, "
                 "binary_path = ?, binary_sha256 = ?, binary_bytes = ?, "
                 "recipe_json = ?, openings_sha256 = ?, worker_version = ?, "
                 "duration_ms = ?, worker_name = ?, worker_threads = ?, "
                 "cpu_model = ?, error = '', completed_at = ? WHERE id = ?",
                 (
-                    games, positions, added, duplicates, raw_bytes, shard_path,
-                    shard_sha256, binary_path, binary_sha256,
+                    games, positions, added, duplicates, raw_bytes,
+                    max(0, int(board_duplicate_groups)),
+                    max(0, int(board_duplicate_lines)),
+                    max(0, int(board_conflict_groups)),
+                    shard_path, shard_sha256, binary_path, binary_sha256,
                     max(0, int(binary_bytes)), recipe_json[:4096],
                     openings_sha256[:64], worker_version[:64],
                     max(0, int(duration_ms)),
@@ -1732,6 +1754,7 @@ class Database:
             rows = self.conn.execute(
                 "SELECT id, username, added AS positions, bytes, shard_path, "
                 "shard_sha256, binary_path, binary_sha256, binary_bytes, "
+                "recipe_json, openings_sha256, worker_version, "
                 "created_at, completed_at "
                 "FROM selfplay_batches WHERE status = 'accepted' "
                 "AND shard_path != '' ORDER BY id ASC"

@@ -2165,6 +2165,107 @@ class TTestCase(unittest.TestCase):
             self.assertEqual(page["format"], "arsp-shard-page")
             self.assertEqual(page["positions"], 3)
 
+    def test_selfplay_arsp_manifest_adds_provenance(self) -> None:
+        import time
+
+        arsp_root = self.config.selfplay_publish_dir / "arsp"
+        arsp_root.mkdir(parents=True, exist_ok=True)
+        user = self.make_user("prov_user")
+        batch = self.db.claim_selfplay_batch(
+            int(user["id"]), "prov_user", 1, 50.0
+        )
+        batch_id = int(batch["id"])
+        self.db.accept_selfplay_batch(
+            batch_id=batch_id,
+            keys=[],
+            positions=1,
+            added=1,
+            duplicates=0,
+            raw_bytes=10,
+            shard_path=f"arsp/shards/shard-{batch_id:06d}.arsp",
+            shard_sha256="d" * 64,
+            games=1,
+            duration_ms=5,
+            worker_name="box",
+            worker_threads=2,
+            cpu_model="cpu",
+            now=123.5,
+            recipe_json='{"depth":4,"label_depth":6}',
+            openings_sha256="c" * 64,
+            worker_version="1.7",
+        )
+        schema_id = 2
+        model_sha = "a" * 64
+        shard_entry = {
+            "file": f"shards/shard-{batch_id:06d}.arsp",
+            "sha256": "d" * 64,
+            "bytes": 100,
+            "positions": 1,
+            "frames": 1,
+            "shard_id": f"{batch_id:016x}",
+            "model": model_sha,
+        }
+        page_payload = {
+            "format": "arsp-shard-page",
+            "version": 1,
+            "schema_id": schema_id,
+            "shards": [shard_entry],
+            "positions": 1,
+        }
+        page_text = json.dumps(page_payload, separators=(",", ":"), sort_keys=True) + "\n"
+        page_bytes = page_text.encode("utf-8")
+        page_path = arsp_root / "index" / "shard-page-000001.json"
+        page_path.parent.mkdir(parents=True, exist_ok=True)
+        page_path.write_bytes(page_bytes)
+        manifest = {
+            "format": "arsp",
+            "version": 2,
+            "schema_id": schema_id,
+            "models": [
+                {
+                    "file": f"models/{model_sha}.arspm",
+                    "sha256": model_sha,
+                    "bytes": 195664,
+                }
+            ],
+            "shard_pages": [
+                {
+                    "file": "index/shard-page-000001.json",
+                    "sha256": hashlib.sha256(page_bytes).hexdigest(),
+                    "bytes": len(page_bytes),
+                    "shards": 1,
+                    "positions": 1,
+                }
+            ],
+            "positions": 1,
+        }
+        manifest_path = arsp_root / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        migrated = self.service._migrate_selfplay_arsp_manifest()
+        assert migrated is not None
+        page = json.loads(page_path.read_text(encoding="utf-8"))
+        entry = page["shards"][0]
+        self.assertEqual(entry["contributor"], "prov_user")
+        self.assertEqual(entry["worker_version"], "1.7")
+        self.assertEqual(entry["openings_sha256"], "c" * 64)
+        self.assertEqual(
+            entry["recipe_sha256"],
+            hashlib.sha256(b'{"depth":4,"label_depth":6}').hexdigest(),
+        )
+        self.assertEqual(entry["created_at"], 123.5)
+        updated_page_bytes = page_path.read_bytes()
+        descriptor = migrated["shard_pages"][0]
+        self.assertEqual(descriptor["bytes"], len(updated_page_bytes))
+        self.assertEqual(
+            descriptor["sha256"], hashlib.sha256(updated_page_bytes).hexdigest()
+        )
+        before_mtime = page_path.stat().st_mtime_ns
+        time.sleep(0.01)
+        again = self.service._migrate_selfplay_arsp_manifest()
+        assert again is not None
+        self.assertEqual(page_path.stat().st_mtime_ns, before_mtime)
+        self.assertEqual(again["shard_pages"], migrated["shard_pages"])
+
     def test_selfplay_validation_claims_and_retry_semantics(self) -> None:
         import base64
         import gzip
@@ -2317,6 +2418,78 @@ class TTestCase(unittest.TestCase):
         expired = self.db.selfplay_batch_by_id(claimed_ids[0])
         assert expired is not None
         self.assertEqual(expired["status"], "expired")
+
+    def test_selfplay_board_level_dedup_metrics(self) -> None:
+        import base64
+        import gzip
+
+        from ttest import selfplay as sp
+        from ttest.auth import token_hash
+
+        line_first = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 | 12 | 1-0"
+        line_castling = "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 5 12 | -40 | 0-1"
+        line_other = "4k3/8/8/3p4/8/8/4P3/4K3 w - - 0 1 | 7 | 1/2-1/2"
+        self.assertEqual(
+            sp.nnue_board_key("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"),
+            sp.nnue_board_key("r3k2r/8/8/8/8/8/8/R3K2R w KQ - 5 12"),
+        )
+        self.assertEqual(
+            sp.nnue_board_key("4k3/8/8/3p4/8/8/4P3/4K3 w KQkq e3 12 34"),
+            sp.nnue_board_key("4k3/8/8/3p4/8/8/4P3/4K3 w - - 0 1"),
+        )
+        parsed, stats = sp.parse_submission_text_with_stats(
+            "\n".join([line_first, line_castling, line_other])
+        )
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(stats["board_duplicate_groups"], 1)
+        self.assertEqual(stats["board_duplicate_lines"], 1)
+        self.assertEqual(stats["board_conflict_groups"], 1)
+
+        user = self.make_user("sp_board")
+        raw_key = "ttw_sp_board"
+        self.db.create_worker_token(user["id"], "sp", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        claim = self.client.post(
+            "/api/selfplay/claim", json={"games": 1}, headers=headers
+        ).get_json()
+        payload = {
+            "batch_id": claim["batch_id"],
+            "seed": claim["seed"],
+            "games": 1,
+            "worker_version": "1.7",
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress(
+                    ("\n".join([line_first, line_castling, line_other]) + "\n").encode(),
+                    mtime=0,
+                )
+            ).decode("ascii"),
+        }
+        response = self.client.post(
+            "/api/selfplay/submit", json=payload, headers=headers
+        )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        accepted = response.get_json()
+        self.assertEqual(accepted["batch"]["positions"], 2)
+        self.assertEqual(accepted["batch"]["added"], 2)
+        self.assertEqual(accepted["batch"]["duplicates"], 0)
+        self.assertEqual(accepted["batch"]["board_duplicate_groups"], 1)
+        self.assertEqual(accepted["batch"]["board_duplicate_lines"], 1)
+        self.assertEqual(accepted["batch"]["board_conflict_groups"], 1)
+        row = self.db.selfplay_batch_by_id(claim["batch_id"])
+        assert row is not None
+        self.assertEqual(row["board_duplicate_groups"], 1)
+        self.assertEqual(row["board_duplicate_lines"], 1)
+        self.assertEqual(row["board_conflict_groups"], 1)
+        self.assertEqual(self.db.get_selfplay_state()["positions"], 2)
+        page = self.client.get(
+            "/selfplay/arsp/index/shard-page-000001.json"
+        ).get_json()
+        entry = page["shards"][0]
+        self.assertEqual(entry["contributor"], "sp_board")
+        self.assertEqual(entry["worker_version"], "1.7")
+        self.assertEqual(len(entry["recipe_sha256"]), 64)
+        self.assertEqual(len(entry["openings_sha256"]), 64)
+        self.assertGreater(entry["created_at"], 0.0)
 
     def test_selfplay_incremental_shards_and_binary_download_helper(self) -> None:
         import gzip

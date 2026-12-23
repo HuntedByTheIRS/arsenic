@@ -78,7 +78,11 @@ build/arsp/arsp pack --input build/nnue/more.txt --dataset build/arsp-data
 followed by `arsenic-bullet convert`. Two-column records without scores use
 the same WDL-scale conversion as `bullet_data.py`. `--shuffle-seed N` shuffles
 frame order and records within each frame deterministically using constant
-memory, so it can replace a separate full-file shuffle copy.
+memory, so it can replace a separate full-file shuffle copy. BulletFormat
+stores a signed 16-bit score and clamps every label to `[-10000, 10000]`, so
+raw mate scores near +/-30000 become exactly +/-10000 in `.data` files. Use
+`arsp decode` text when validation needs the raw mate scores, or pass
+`--bullet-labels` to `tools/nnue/validate.py` for BulletFormat-derived text.
 
 `pack` accepts `-` as `--input` for standard input. `--frame-records N` sets
 the records per frame (default 16384), and `--shard-bytes N` starts a new shard

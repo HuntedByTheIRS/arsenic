@@ -93,7 +93,7 @@
   </div>
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th>#</th><th>Contributor</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Status</th><th>Worker</th><th>When</th></tr></thead>
+      <thead><tr><th>#</th><th>Contributor</th><th>Seed</th><th>Games</th><th>Positions</th><th>Added</th><th>Duplicates</th><th>Board dups</th><th>Status</th><th>Worker</th><th>When</th></tr></thead>
       <tbody>
         {% for batch in view.all_batches %}
         <tr>
@@ -104,6 +104,7 @@
           <td>{{ batch.positions }}</td>
           <td>{{ batch.added }}</td>
           <td>{{ batch.duplicates }}</td>
+          <td title="{{ batch.board_duplicate_groups or 0 }} groups, {{ batch.board_conflict_groups or 0 }} conflicts">{{ batch.board_duplicate_lines or 0 }}</td>
           <td>
             {{ status_badge(batch.status) }}
             {% if batch.error %}<div class="muted tiny">{{ batch.error }}</div>{% endif %}
