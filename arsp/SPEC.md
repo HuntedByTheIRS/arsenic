@@ -568,6 +568,29 @@ Rules:
   last page in a growing dataset may change. Readers ignore unknown JSON
   fields.
 
+### Shard provenance metadata
+
+Shard entries in a version 1 manifest and in a version 2 page may carry
+optional provenance fields copied from the self-play batch that produced the
+shard:
+
+- `recipe_sha256`: lowercase hex SHA-256 of the canonical recipe JSON, or the
+  empty string when unknown;
+- `openings_sha256`: lowercase hex SHA-256 of the openings file, or the empty
+  string when unknown;
+- `worker_version`: contributor worker version string;
+- `contributor`: contributor account name;
+- `created_at`: numeric Unix timestamp for the completed batch, which may be
+  fractional.
+
+The fields are optional metadata. They do not change the shard binary, shard
+identity, checksums of shard files, or the manifest version. Writers populate
+them when the producing batch is known, including during a one-time index
+rebuild of an older version 2 manifest that predates provenance. A rebuild may
+rewrite page files to add the fields and update their page descriptors, but it
+leaves shard files untouched. Readers ignore fields they do not recognize,
+including these provenance fields.
+
 ## Workflow rules
 
 ### Appending
