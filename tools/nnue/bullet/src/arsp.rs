@@ -37,6 +37,9 @@ const EP_SYMBOLS: usize = 9;
 const RESULT_SYMBOLS: usize = 4;
 const PIECE_CAPS: [u32; 6] = [8, 10, 10, 10, 9, 1];
 const MISSING_SCORE_SYMBOL: u32 = 34;
+// ChessBoard.score is i16 and the fast kernel expects bounded scores. Raw
+// ARSP mate scores near +/-30000 are clamped to this value; validation of
+// BulletFormat-derived text must treat abs(score) >= 10000 as a mate label.
 const BULLET_SCORE_CLIP: i32 = 10_000;
 const ARSENIC_WDL_SCALE: f64 = 0.00368208;
 

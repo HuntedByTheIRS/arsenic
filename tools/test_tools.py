@@ -33,6 +33,7 @@ sys.path.insert(0, str(TOOLS / "nnue"))
 import board_key  # noqa: E402
 import check_overlap  # noqa: E402
 import fastchess_ab  # noqa: E402
+import labels  # noqa: E402
 import match  # noqa: E402
 import openings_to_epd  # noqa: E402
 import spsa  # noqa: E402
@@ -1334,6 +1335,26 @@ class ToolsSmokeTests(unittest.TestCase):
         self.assertEqual(
             hashlib.sha256(openings.read_bytes()).hexdigest(),
             metadata["recipe"]["openings_sha256"],
+        )
+
+    def test_mate_label_thresholds(self) -> None:
+        self.assertEqual(labels.resolve_mate_threshold(None, False), 29000)
+        self.assertEqual(labels.resolve_mate_threshold(None, True), 10000)
+        self.assertEqual(labels.resolve_mate_threshold(10000, True), 10000)
+        self.assertEqual(labels.resolve_mate_threshold(5000, False), 5000)
+        with self.assertRaises(ValueError):
+            labels.resolve_mate_threshold(29000, True)
+        with self.assertRaises(ValueError):
+            labels.resolve_mate_threshold(0, False)
+        scores = [-29999, -10000, -500, 0, 9999, 10000, 29999]
+        self.assertEqual(labels.clipped_label_count(scores), 2)
+        self.assertEqual(
+            labels.nonmate_mask(scores, 29000),
+            [False, True, True, True, True, True, False],
+        )
+        self.assertEqual(
+            labels.nonmate_mask(scores, 10000),
+            [False, False, True, True, True, False, False],
         )
 
 
