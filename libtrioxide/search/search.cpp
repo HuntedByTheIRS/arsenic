@@ -4,9 +4,11 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -2606,6 +2608,144 @@ Result run_deepening(const position::Position& position, const Limits& limits,
   return result;
 }
 
+struct PoolTask {
+  void (*run)(void*, int) = nullptr;
+  void* context = nullptr;
+  int worker_count = 0;
+};
+
+// Search workers are reused across calls. Spawning a fresh set of threads for
+// every move costs about a millisecond at eight threads, which is a large share
+// of short fixed-depth searches and a recurring cost over a game. The pool
+// serves one search at a time; a concurrent search falls back to fresh threads.
+class WorkerPool {
+ public:
+  static WorkerPool& instance() {
+    static WorkerPool pool;
+    return pool;
+  }
+
+  bool acquire() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (busy_) {
+      return false;
+    }
+    busy_ = true;
+    return true;
+  }
+
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    busy_ = false;
+    task_ = PoolTask{};
+  }
+
+  bool resize(int worker_count) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    while (static_cast<int>(threads_.size()) < worker_count) {
+      try {
+        const int id = static_cast<int>(threads_.size());
+        threads_.emplace_back([this, id]() { worker_loop(id); });
+      } catch (...) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void dispatch(PoolTask task) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      task_ = task;
+      active_ = task.worker_count;
+      ++generation_;
+    }
+    wake_.notify_all();
+  }
+
+  void wait() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    done_.wait(lock, [this]() { return active_ == 0; });
+  }
+
+ private:
+  WorkerPool() = default;
+  ~WorkerPool() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+      ++generation_;
+    }
+    wake_.notify_all();
+    for (std::thread& thread : threads_) {
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+  }
+  WorkerPool(const WorkerPool&) = delete;
+  WorkerPool& operator=(const WorkerPool&) = delete;
+
+  void worker_loop(int id) {
+    int seen_generation = 0;
+    for (;;) {
+      PoolTask task;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait(lock, [this, seen_generation]() {
+          return stop_ || generation_ != seen_generation;
+        });
+        if (stop_) {
+          return;
+        }
+        seen_generation = generation_;
+        task = task_;
+      }
+      if (id >= task.worker_count || task.run == nullptr) {
+        continue;
+      }
+      task.run(task.context, id + 1);
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        --active_;
+        if (active_ == 0) {
+          done_.notify_all();
+        }
+      }
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::condition_variable done_;
+  std::vector<std::thread> threads_;
+  PoolTask task_{};
+  int active_ = 0;
+  int generation_ = 0;
+  bool busy_ = false;
+  bool stop_ = false;
+};
+
+struct SmpWorkerContext {
+  const position::Position* position = nullptr;
+  const Limits* limits = nullptr;
+  Evaluator eval;
+  std::atomic<bool>* smp_stop = nullptr;
+  std::atomic<std::uint64_t>* shared_nodes = nullptr;
+  std::vector<Stats>* worker_stats = nullptr;
+};
+
+void run_smp_worker(void* raw, int variant) {
+  SmpWorkerContext& context = *static_cast<SmpWorkerContext*>(raw);
+  run_deepening(
+      *context.position, *context.limits, context.eval, context.smp_stop,
+      variant, move::Move::none(), InfoCallback{}, false,
+      context.shared_nodes,
+      context.limits->stats != nullptr
+          ? &(*context.worker_stats)[static_cast<std::size_t>(variant)]
+          : nullptr);
+}
+
 }  // namespace
 
 void set_hash_size(std::size_t megabytes) noexcept {
@@ -2666,29 +2806,44 @@ static Result search_impl(const position::Position& position,
   }
   const auto search_start = std::chrono::steady_clock::now();
   std::vector<std::thread> workers;
+  WorkerPool* pool = nullptr;
+  SmpWorkerContext worker_context{&position, &limits, eval, &smp_stop,
+                                  &shared_nodes, &worker_stats};
   if (use_smp) {
-    workers.reserve(static_cast<std::size_t>(thread_count - 1));
-    try {
-      for (int index = 1; index < thread_count; ++index) {
-        workers.emplace_back([&position, &limits, eval, &smp_stop,
-                              &shared_nodes, &worker_stats, index]() {
-          run_deepening(
-              position, limits, eval, &smp_stop, index, move::Move::none(),
-              InfoCallback{}, false, &shared_nodes,
-              limits.stats != nullptr
-                  ? &worker_stats[static_cast<std::size_t>(index)]
-                  : nullptr);
-        });
+    WorkerPool& candidate = WorkerPool::instance();
+    if (candidate.acquire()) {
+      if (candidate.resize(thread_count - 1)) {
+        pool = &candidate;
+        pool->dispatch(PoolTask{&run_smp_worker, &worker_context,
+                                thread_count - 1});
+      } else {
+        candidate.release();
       }
-    } catch (...) {
-      smp_stop.store(true, std::memory_order_relaxed);
-      for (std::thread& worker : workers) {
-        if (worker.joinable()) {
-          worker.join();
+    }
+    if (pool == nullptr) {
+      workers.reserve(static_cast<std::size_t>(thread_count - 1));
+      try {
+        for (int index = 1; index < thread_count; ++index) {
+          workers.emplace_back([&position, &limits, eval, &smp_stop,
+                                &shared_nodes, &worker_stats, index]() {
+            run_deepening(
+                position, limits, eval, &smp_stop, index, move::Move::none(),
+                InfoCallback{}, false, &shared_nodes,
+                limits.stats != nullptr
+                    ? &worker_stats[static_cast<std::size_t>(index)]
+                    : nullptr);
+          });
         }
+      } catch (...) {
+        smp_stop.store(true, std::memory_order_relaxed);
+        for (std::thread& worker : workers) {
+          if (worker.joinable()) {
+            worker.join();
+          }
+        }
+        workers.clear();
+        use_smp = false;
       }
-      workers.clear();
-      use_smp = false;
     }
   }
   Result result = run_deepening(
@@ -2697,8 +2852,13 @@ static Result search_impl(const position::Position& position,
       limits.stats != nullptr ? &worker_stats[0] : nullptr);
   if (use_smp) {
     smp_stop.store(true, std::memory_order_relaxed);
-    for (std::thread& worker : workers) {
-      worker.join();
+    if (pool != nullptr) {
+      pool->wait();
+      pool->release();
+    } else {
+      for (std::thread& worker : workers) {
+        worker.join();
+      }
     }
     const std::uint64_t total_nodes =
         shared_nodes.load(std::memory_order_relaxed);
