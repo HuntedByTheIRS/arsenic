@@ -257,6 +257,7 @@ CREATE TABLE IF NOT EXISTS selfplay_state (
   games INTEGER NOT NULL DEFAULT 0,
   duplicates INTEGER NOT NULL DEFAULT 0,
   next_seed INTEGER NOT NULL DEFAULT 1,
+  quality_json TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -284,6 +285,7 @@ CREATE TABLE IF NOT EXISTS selfplay_batches (
   worker_name TEXT NOT NULL DEFAULT '',
   worker_threads INTEGER NOT NULL DEFAULT 0,
   cpu_model TEXT NOT NULL DEFAULT '',
+  quality_json TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL,
   completed_at REAL

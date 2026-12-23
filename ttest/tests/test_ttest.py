@@ -2108,6 +2108,347 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"My self-play contributions", account_page.data)
         self.assertIn(b"contributor", account_page.data)
 
+    def test_selfplay_quality_metrics_storage_api_and_ui(self) -> None:
+        import base64
+        import gzip
+        import math
+        from unittest import mock
+
+        from ttest import selfplay_quality as quality_module
+        from ttest.auth import token_hash
+
+        admin = self.make_admin_client()
+        user = self.make_user("quality_user")
+        raw_key = "ttw_quality_key"
+        self.db.create_worker_token(user["id"], "q", token_hash(raw_key), 1.0)
+        headers = {"Authorization": f"Bearer {raw_key}"}
+
+        def fake_publish(batch_id: int, lines: list[str]) -> dict[str, Any]:
+            return {
+                "file": f"shards/shard-{batch_id:06d}.arsp",
+                "sha256": "a" * 64,
+                "bytes": len(lines) * 120,
+                "positions": len(lines),
+                "shards": 1,
+            }
+
+        first_claim = self.client.post(
+            "/api/selfplay/claim",
+            json={"games": 5, "worker_name": "box-a", "worker_threads": 8,
+                  "cpu_model": "Test CPU"},
+            headers=headers,
+        ).get_json()
+        lines = [
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0",
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 | 29999 | 1-0",
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQk - 0 1 | -29999 | 0-1",
+            "8/p5p1/3k4/2n1r3/3KB3/2P5/P7/4R3 w - - 5 45 | 0 | 0.25",
+        ]
+        payload = {
+            "batch_id": first_claim["batch_id"],
+            "seed": first_claim["seed"],
+            "games": 5,
+            "duration_ms": 4321,
+            "worker_name": "box-a",
+            "worker_version": "9.9",
+            "worker_threads": 8,
+            "cpu_model": "Test CPU",
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress(
+                    ("\n".join(lines + [lines[0]]) + "\n").encode(), mtime=0
+                )
+            ).decode("ascii"),
+        }
+        with mock.patch.object(
+            self.service, "_write_selfplay_arsp_batch", side_effect=fake_publish
+        ):
+            response = self.client.post(
+                "/api/selfplay/submit", json=payload, headers=headers
+            )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        accepted = response.get_json()
+        batch = accepted["batch"]
+        self.assertEqual(batch["positions"], 4)
+        self.assertEqual(batch["added"], 4)
+        quality = batch["quality"]
+        self.assertEqual(quality["positions"], 4)
+        self.assertEqual(quality["score"]["mean"], 6.25)
+        self.assertEqual(quality["score"]["abs_mean"], 15005.75)
+        self.assertEqual(quality["score"]["min"], -29999)
+        self.assertEqual(quality["score"]["max"], 29999)
+        self.assertEqual(quality["score"]["thresholds"]["400"], 2)
+        self.assertEqual(quality["score"]["thresholds"]["10000"], 2)
+        self.assertEqual(quality["score"]["percentiles"]["p50"], 0)
+        self.assertEqual(quality["score"]["percentiles"]["p75"], 25)
+        self.assertEqual(quality["clip"]["count"], 2)
+        self.assertEqual(quality["clip"]["positive"], 1)
+        self.assertEqual(quality["clip"]["negative"], 1)
+        self.assertEqual(quality["clip"]["rate"], 0.5)
+        self.assertEqual(quality["clip"]["raw_max_abs"], 29999)
+        self.assertEqual(quality["results"]["white_win"], 2)
+        self.assertEqual(quality["results"]["black_win"], 1)
+        self.assertEqual(quality["results"]["draw"], 0)
+        self.assertEqual(quality["results"]["numeric"], 1)
+        self.assertEqual(quality["results"]["mean"], 0.5625)
+        expected = lambda score: 1.0 / (1.0 + math.exp(-score / 400.0))
+        brier = (
+            (expected(25) - 1.0) ** 2
+            + (expected(29999) - 1.0) ** 2
+            + (expected(-29999) - 0.0) ** 2
+            + (expected(0) - 0.25) ** 2
+        ) / 4.0
+        self.assertAlmostEqual(quality["calibration"]["brier"], brier, places=6)
+        self.assertGreater(quality["calibration"]["log_loss"], 0.0)
+        self.assertEqual(quality["pieces"]["mean"], 13.5)
+        self.assertEqual(quality["pieces"]["min"], 6)
+        self.assertEqual(quality["pieces"]["max"], 32)
+        self.assertEqual(quality["pieces"]["le16_rate"], 0.75)
+        self.assertEqual(quality["pieces"]["ge28_rate"], 0.25)
+        self.assertEqual(quality["pieces"]["histogram"][6], 2)
+        self.assertEqual(quality["pieces"]["histogram"][10], 1)
+        self.assertEqual(quality["pieces"]["histogram"][32], 1)
+        self.assertEqual(quality["material"]["total_sum"], 14050)
+        self.assertEqual(quality["material"]["diff_mean"], 2.5)
+        self.assertEqual(quality["material"]["abs_diff_mean"], 2.5)
+        self.assertEqual(quality["material"]["min_total"], 2000)
+        self.assertEqual(quality["material"]["max_total"], 8000)
+        self.assertEqual(quality["board_duplicates"]["unique_boards"], 3)
+        self.assertEqual(quality["board_duplicates"]["duplicate_records"], 1)
+        self.assertEqual(quality["board_duplicates"]["duplicate_groups"], 1)
+        self.assertEqual(quality["board_duplicates"]["conflict_groups"], 1)
+        self.assertEqual(quality["board_duplicates"]["duplicate_rate"], 0.25)
+        self.assertEqual(quality["provenance"]["worker"]["name"], "box-a")
+        self.assertEqual(quality["provenance"]["worker"]["version"], "9.9")
+        self.assertEqual(quality["provenance"]["worker"]["threads"], 8)
+        self.assertEqual(quality["provenance"]["recipe"]["depth"], 4)
+        self.assertIn("openings_sha256", quality["provenance"])
+
+        stored = self.db.selfplay_batch_by_id(first_claim["batch_id"])
+        assert stored is not None
+        self.assertTrue(stored["quality_json"])
+        self.assertEqual(
+            quality_module.parse_quality_json(stored["quality_json"])["positions"],
+            4,
+        )
+
+        second_claim = self.client.post(
+            "/api/selfplay/claim",
+            json={"games": 1, "worker_name": "box-b", "worker_threads": 2},
+            headers=headers,
+        ).get_json()
+        second_line = (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 | 10 | 1/2-1/2"
+        )
+        second_payload = {
+            "batch_id": second_claim["batch_id"],
+            "seed": second_claim["seed"],
+            "games": 1,
+            "worker_name": "box-b",
+            "worker_version": "9.9",
+            "worker_threads": 2,
+            "data_gzip_b64": base64.b64encode(
+                gzip.compress((second_line + "\n").encode(), mtime=0)
+            ).decode("ascii"),
+        }
+        with mock.patch.object(
+            self.service, "_write_selfplay_arsp_batch", side_effect=fake_publish
+        ):
+            response = self.client.post(
+                "/api/selfplay/submit", json=second_payload, headers=headers
+            )
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+
+        manifest = self.client.get("/selfplay/manifest.json").get_json()
+        self.assertEqual(manifest["quality"]["covered_batches"], 2)
+        self.assertEqual(manifest["quality"]["covered_positions"], 5)
+        self.assertAlmostEqual(manifest["quality"]["score_mean"], 7.0)
+        self.assertAlmostEqual(manifest["quality"]["clip_rate"], 0.4)
+        self.assertEqual(
+            manifest["quality_url"], "http://testserver/api/selfplay/quality"
+        )
+        self.assertNotIn("batches", manifest["quality"])
+        self.assertNotIn("histogram", manifest["quality"])
+        self.assertLess(len(json.dumps(manifest["quality"])), 2000)
+
+        response = self.client.get("/api/selfplay/quality")
+        self.assertEqual(response.status_code, 200)
+        first_page = response.get_json()
+        self.assertEqual(first_page["aggregate"]["positions"], 5)
+        self.assertEqual(first_page["aggregate"]["batch_count"], 2)
+        self.assertEqual(len(first_page["batches"]), 2)
+        self.assertFalse(first_page["has_more"])
+        self.assertIsNone(first_page["next_before_id"])
+        newest = first_page["batches"][0]
+        self.assertEqual(newest["id"], second_claim["batch_id"])
+        self.assertEqual(newest["worker"]["name"], "box-b")
+        self.assertEqual(newest["quality"]["score"]["mean"], 10.0)
+        self.assertEqual(newest["recipe"]["depth"], 4)
+
+        paged = self.client.get("/api/selfplay/quality?limit=1").get_json()
+        self.assertEqual(len(paged["batches"]), 1)
+        self.assertEqual(paged["batches"][0]["id"], second_claim["batch_id"])
+        self.assertTrue(paged["has_more"])
+        next_page = self.client.get(
+            f"/api/selfplay/quality?limit=1&before_id={paged['next_before_id']}"
+        ).get_json()
+        self.assertEqual(next_page["batches"][0]["id"], first_claim["batch_id"])
+        self.assertFalse(next_page["has_more"])
+        self.assertIsNone(next_page["next_before_id"])
+        self.assertEqual(
+            self.client.get("/selfplay/quality.json").status_code, 200
+        )
+        status = self.client.get("/api/selfplay/status").get_json()
+        self.assertEqual(status["quality"]["covered_positions"], 5)
+
+        for bad_query in ("limit=0", "limit=101", "limit=abc", "before_id=x", "before_id=0"):
+            self.assertEqual(
+                self.client.get(f"/api/selfplay/quality?{bad_query}").status_code,
+                400,
+                bad_query,
+            )
+
+        admin_page = admin.get("/admin/selfplay")
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertIn(b"Dataset quality", admin_page.data)
+        self.assertIn(b"quality_user", admin_page.data)
+        self.assertIn(b"Brier", admin_page.data)
+        public_page = self.client.get("/selfplay")
+        self.assertEqual(public_page.status_code, 200)
+        self.assertIn(b"Dataset quality", public_page.data)
+        self.assertIn(b"Brier", public_page.data)
+        self.assertIn(b"/api/selfplay/quality", public_page.data)
+
+        with self.db.lock, self.db.conn:
+            self.db.conn.execute(
+                "UPDATE selfplay_batches SET quality_json = '{bad' WHERE id = ?",
+                (first_claim["batch_id"],),
+            )
+            self.db.conn.execute(
+                "UPDATE selfplay_state SET quality_json = '{bad' WHERE id = 1"
+            )
+        corrupt = self.client.get("/api/selfplay/quality?limit=100").get_json()
+        self.assertEqual(corrupt["aggregate"], {})
+        entries = {entry["id"]: entry for entry in corrupt["batches"]}
+        self.assertEqual(entries[first_claim["batch_id"]]["quality"], {})
+        corrupt_row = self.db.selfplay_batch_by_id(first_claim["batch_id"])
+        assert corrupt_row is not None
+        self.assertEqual(corrupt_row["quality_json"], "{bad")
+
+    def test_selfplay_quality_schema_migration(self) -> None:
+        import sqlite3
+
+        from ttest.db import Database
+        from ttest.selfplay_quality import QualityAccumulator
+
+        old_path = self.data_dir / "old-quality.sqlite3"
+        conn = sqlite3.connect(str(old_path))
+        conn.executescript(
+            """
+            CREATE TABLE selfplay_state (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              version INTEGER NOT NULL DEFAULT 0,
+              positions INTEGER NOT NULL DEFAULT 0,
+              bytes INTEGER NOT NULL DEFAULT 0,
+              shards INTEGER NOT NULL DEFAULT 0,
+              batches INTEGER NOT NULL DEFAULT 0,
+              games INTEGER NOT NULL DEFAULT 0,
+              duplicates INTEGER NOT NULL DEFAULT 0,
+              next_seed INTEGER NOT NULL DEFAULT 1,
+              created_at REAL NOT NULL,
+              updated_at REAL NOT NULL
+            );
+            CREATE TABLE selfplay_batches (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              user_id INTEGER NOT NULL,
+              username TEXT NOT NULL,
+              seed INTEGER NOT NULL,
+              games INTEGER NOT NULL DEFAULT 0,
+              positions INTEGER NOT NULL DEFAULT 0,
+              added INTEGER NOT NULL DEFAULT 0,
+              duplicates INTEGER NOT NULL DEFAULT 0,
+              bytes INTEGER NOT NULL DEFAULT 0,
+              shard_path TEXT NOT NULL DEFAULT '',
+              shard_sha256 TEXT NOT NULL DEFAULT '',
+              binary_path TEXT NOT NULL DEFAULT '',
+              binary_sha256 TEXT NOT NULL DEFAULT '',
+              binary_bytes INTEGER NOT NULL DEFAULT 0,
+              recipe_json TEXT NOT NULL DEFAULT '',
+              openings_sha256 TEXT NOT NULL DEFAULT '',
+              worker_version TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL DEFAULT 'claimed',
+              duration_ms INTEGER NOT NULL DEFAULT 0,
+              worker_name TEXT NOT NULL DEFAULT '',
+              worker_threads INTEGER NOT NULL DEFAULT 0,
+              cpu_model TEXT NOT NULL DEFAULT '',
+              error TEXT NOT NULL DEFAULT '',
+              created_at REAL NOT NULL,
+              completed_at REAL
+            );
+            INSERT INTO selfplay_state(
+              id, version, positions, bytes, shards, batches, games, duplicates,
+              next_seed, created_at, updated_at
+            ) VALUES (1, 1, 5, 120, 1, 1, 2, 0, 3, 1, 2);
+            INSERT INTO selfplay_batches(
+              user_id, username, seed, games, positions, added, duplicates, bytes,
+              shard_path, shard_sha256, status, created_at, completed_at
+            ) VALUES (
+              1, 'legacy', 1, 2, 5, 5, 0, 120, 'arsp/shards/shard-000001.arsp',
+              'abc', 'accepted', 1, 2
+            );
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = Database(old_path)
+        try:
+            for table in ("selfplay_state", "selfplay_batches"):
+                columns = {
+                    row["name"]
+                    for row in migrated.conn.execute(f"PRAGMA table_info({table})")
+                }
+                self.assertIn("quality_json", columns, table)
+            legacy = migrated.selfplay_batch_by_id(1)
+            assert legacy is not None
+            self.assertEqual(legacy["username"], "legacy")
+            self.assertEqual(legacy["quality_json"], "")
+            state = migrated.get_selfplay_state()
+            self.assertEqual(state["quality_json"], "")
+            rows, has_more = migrated.selfplay_quality_batches()
+            self.assertEqual(rows, [])
+            self.assertFalse(has_more)
+
+            batch = migrated.claim_selfplay_batch(1, "new", 1, 10.0)
+            accumulator = QualityAccumulator()
+            accumulator.add(
+                score=50, result_kind="white_win", result_value=1.0,
+                board_key="8/8/8/8/8/8/8/K6k w", pieces=4,
+                material_total=0, material_diff=0,
+            )
+            quality = accumulator.summary()
+            merged = migrated.accept_selfplay_batch(
+                batch_id=int(batch["id"]),
+                keys=["k1"], positions=1, added=1, duplicates=0, raw_bytes=20,
+                shard_path="arsp/shards/shard-000002.arsp",
+                shard_sha256="def", recipe_json="{}", openings_sha256="",
+                worker_version="", games=1, duration_ms=1, worker_name="",
+                worker_threads=1, cpu_model="", now=11.0,
+                quality_json=json.dumps(quality),
+            )
+            self.assertEqual(merged["positions"], 6)
+            self.assertEqual(merged["batches"], 2)
+            aggregate = json.loads(merged["quality_json"])
+            self.assertEqual(aggregate["positions"], 1)
+            self.assertEqual(aggregate["batch_count"], 1)
+            old_row = migrated.selfplay_batch_by_id(1)
+            assert old_row is not None
+            self.assertEqual(old_row["quality_json"], "")
+            quality_rows, _ = migrated.selfplay_quality_batches()
+            self.assertEqual(len(quality_rows), 1)
+            self.assertEqual(int(quality_rows[0]["id"]), int(batch["id"]))
+        finally:
+            migrated.close()
+
     def test_selfplay_index_pages_and_arsp_manifest_migration(self) -> None:
         from unittest import mock
 
