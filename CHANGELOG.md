@@ -2,6 +2,16 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.4
+
+### Added
+
+- Trioxide Test validates and publishes TROXNNUE v5 submissions, checking the v5 header, king bucket count and layout, per-bucket weights, eval scale, and checksum, and recording the format version, king bucket count, and layout in submission and promotion metadata. Version 1, 2, and 4 behavior is unchanged, 42 server tests pass, and `ttest/README.md` and `tools/nnue/README.md` describe v5 support (`b67e7d2`, `736dd1c`).
+
+### Measured
+
+- A v5 512-hidden network with 8 mirrored king buckets trained on the 42,422,898-position v990 public dataset for 339M positions lowered held-out nonmate cp MAE from 75.35 to 68.49 against the embedded v4 network, yet scored 181/400 at 10+0.1 STC (-33.1 Elo, 95% CI -67.3 to +1.0) and was not promoted. The candidate and reports stay under `build/nnue/v5/`.
+
 ## 0.5.3
 
 ### Added
