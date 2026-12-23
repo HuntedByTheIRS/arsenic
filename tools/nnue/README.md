@@ -317,6 +317,83 @@ On Windows, run `python tools/nnue/train_big.py` directly; `nice` is skipped and
 
 Use `--games`, `--workers`, `--hidden`, and `--epochs` to change the run, for example `--games 60000 --workers 8 --hidden 1024 --epochs 3`. Pass `--val path/to/val.txt` to run `validate.py` on the exported network. The finished file is written to `build/nnue/big/<net-id>.nnue`; match it against the embedded network with `tools/match.py` before submitting.
 
+## Network-teacher self-play loop
+
+`tools/nnue/teacher_loop.py` runs a network-as-teacher loop. Each iteration plays shallow self-play games with the current teacher network, labels sampled positions with a deeper search of the same network, decodes and curates the data, trains a fresh TROXNNUE v4 512-hidden network, exports it, validates both the teacher and the candidate on a no-overlap deep-labeled held-out set, and gates the candidate against the teacher with an STC SPRT match. When the gate accepts H1 (ELO above 0 by the SPRT bounds), the candidate becomes the teacher for the next iteration; otherwise the previous teacher stays.
+
+The driver uses the established recipe: depth 4 play, depth 6 labels, 32 positions per game, `tools/openings_random.txt`, 8 random plies and 20/1000 random moves after the opening, ARSP output, dedup by board key, removal of the +/-10000 mate clip, shuffle with seed 1, and on-the-fly mirroring by the trainer. The trainer settings are v4, 512 hidden, 8 output buckets, batch 16384, cosine decay from 0.001 to 0.00001, eval scale 400, and WDL blend 0.0. The ARSP records store game results and the trainer supports `--wdl`, but the 2026-12-21 tuning study above measured that blending the result into self-play score labels at 0.05 or more raised held-out loss and cp error, so the loop keeps `--wdl 0.0`. Eval scale, learning rate, and WDL are command-line flags if later data calls for a different blend.
+
+The pilot driver command, run from the repository root with the release binaries built:
+
+```bash
+~/.venvs/nnue/bin/python -u tools/nnue/teacher_loop.py \
+  --work-dir /home/specter/arsenic/build/nnue/teacher/pilot \
+  --base-net /home/specter/arsenic/build/nnue/arsenic.nnue \
+  --games 6000 --workers 4 --depth 4 --label-depth 6 \
+  --label-interval 1 --positions-per-game 32 --skip-plies 8 \
+  --random-plies 8 --random-move-permille 20 --seed 20261222 \
+  --openings /home/specter/arsenic/tools/openings_random.txt \
+  --shuffle-seed 1 --profile low-data --hidden 512 --buckets 8 \
+  --format v4 --batch-size 16384 --lr 0.001 --final-lr 0.00001 \
+  --eval-scale 400 --wdl 0.0 --threads 4 \
+  --val-metadata /home/specter/arsenic/tools/nnue/val_deep.json \
+  --tc 5+0.05 --match-games 100 --match-parallel 2 \
+  --engine-threads 1 --sprt 0 10 --alpha 0.05 --beta 0.05 \
+  --match-seed 1 \
+  --python /home/specter/.venvs/nnue/bin/python \
+  --datagen build/datagen/datagen --arsp build/arsp/arsp \
+  --bullet /home/specter/arsenic/tools/nnue/bullet/target/release/arsenic-bullet \
+  --arsenic build/arsenic/arsenic
+```
+
+The recorded pilot ran in a separate git worktree sharing the main build outputs, so it passed the tool paths explicitly; the defaults resolve to the same locations in a normal checkout.
+
+The driver writes each artifact under `WORK_DIR/iter_NNN/`: `generated.arsp`, `generated.data`, `curated.data`, `curation.json`, `recipe.json`, `bullet/<net-id>-<superbatches>/quantised.bin`, `candidate.nnue`, `val_deep_disjoint.txt`, `val_deep_stats.json`, `val_overlap.json`, `validate_base.log`, `validate_candidate.log`, `match.log`, and `iteration.json`. Every step also stores its exact subprocess command, wall time, and output in `step_<name>.json` and `<name>.log`, and `WORK_DIR/teacher_loop.json` holds the per-iteration record and final teacher path. Rerunning with the same command reuses steps whose command, inputs, and outputs match, and `--force` discards the iteration directory.
+
+The held-out set is rebuilt from the `tools/nnue/val_deep.json` recipe (600 games, seed 900001, depth 4 play and depth 6 HCE labels, 4096-line openings, 20/1000 random moves), then filtered by board key and horizontal mirror against the iteration's curated training pool with `make_validation_set.py --allow-mismatch --mirror-disjoint`, because the trainer mirrors positions on the fly. `check_overlap.py` verifies zero matched lines and the driver refuses a validation set with overlap unless `--allow-validation-overlap` is passed. A fixed set can be supplied with `--val FILE`; its overlap is still checked and recorded.
+
+The training target comes from `recipe.py`. The default `--profile low-data` selects `min(330M, max(4M, 10 * N + 3.5M))` for pools up to 8M curated positions. For larger pools pass `--profile default --target-positions 330000000`, which matches the public-dataset recipe; `recipe.json` records the computed superbatches and batches per superbatch. Pass `--iterations N` to run a chain of iterations; iteration seeds are `--seed + iteration`. `--stop-on-gate-fail` ends the chain when the gate rejects a candidate.
+
+For a 100M+ position run, scale the generation workers to the available cores and use the default profile with the 330M training target:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/teacher_loop.py \
+  --work-dir build/nnue/teacher/scale100m \
+  --base-net build/nnue/arsenic.nnue \
+  --games 3400000 --workers 16 --depth 4 --label-depth 6 \
+  --positions-per-game 32 --seed 20261222 \
+  --profile default --target-positions 330000000 \
+  --hidden 512 --buckets 8 --batch-size 16384 \
+  --eval-scale 400 --wdl 0.0 --threads 8 \
+  --tc 10+0.1 --match-games 400 --match-parallel 4 --engine-threads 1 \
+  --sprt 0 10 --alpha 0.05 --beta 0.05
+```
+
+At the measured pilot rate of 380.2 positions per second with 4 workers and 31.4 positions per game, 3.4M games yields about 106.8M positions and takes about 19.5 hours of generation at 16 workers if throughput scales linearly. The decoded and curated BulletFormat files take 32 bytes per position each (about 3.2 GB at 100M), and curation holds the pool in memory, so plan for at least 32 GB RAM on the scaling machine or split the work across iterations and machines.
+
+### Pilot iteration
+
+A bounded pilot ran on 2026-12-22 on the RTX 5070 Ti host with 4 CPU workers, 4 GPU threads, and release binaries. It used `--wdl 0.0`, the measured choice from the earlier self-play tuning study. The candidate trained from scratch on 178k positions is much weaker than the base network trained on the 32.4M-position public dataset, so the gate rejected it and kept the base network.
+
+| Stage | Result |
+| --- | --- |
+| Generation | 6,000 games, 4 workers, 495.8 s (12.10 games/s, 380.2 positions/s), 189,017 sampled, 188,515 ARSP positions, 502 duplicates skipped |
+| Decode and curation | 188,515 records decoded in 0.47 s; 178,201 curated in 0.14 s (4 duplicates removed, 10,310 mate labels removed) |
+| Recipe and training | low-data target 5,282,010; 29 superbatches of 11 x 16,384 = 5,226,496 positions (29.33 passes); 1.55 s wall (3,361,134 positions/s), 29 checkpoints, max output weight 32 |
+| Held-out set | 18,717 positions from the `val_deep.json` recipe, board-key and mirror disjoint; `check_overlap.py` matched 0 lines (18,714 unique board keys), sha256 `035372995688609d1c43741670d199cf6914b1bfaf268001b3871456e190cc3d` |
+| Validation base | `loss_nonmate` 0.00176455, cp MAE nonmate 73.90, cp RMSE nonmate 125.06, corr nonmate 0.9845 |
+| Validation candidate | `loss_nonmate` 0.00319088, cp MAE nonmate 117.92, cp RMSE nonmate 185.21, corr nonmate 0.9752 |
+| Match gate candidate vs base | 100 games at 5+0.05, 17.0% (8 wins, 18 draws, 74 losses), -275.5 Elo (95% CI -365.1 to -185.8), SPRT continue after 100 games with LLR -1.94 (elo0=0, elo1=10), gate rejected, base kept |
+| Total pilot wall time | 1320.43 s (22.01 min) |
+
+The candidate network has sha256 `bdbf276cc41aa9919283a07ee3dd728e48b1ea132d6754bae6128b4d5bbe34a4` (v4, 512 hidden, 8 buckets, 803,904 bytes). The full record is in `build/nnue/teacher/pilot/teacher_loop.json` and `build/nnue/teacher/pilot/iter_000/iteration.json`, with each exact subprocess command in the step metadata files.
+
+The loop tests use a fake runner and do not need a GPU or the Rust binaries:
+
+```bash
+~/.venvs/nnue/bin/python tools/nnue/tests/test_teacher_loop.py
+```
+
 ## Exporting a network
 
 `bullet_export.py` reads `quantised.bin` from a checkpoint and writes a checksummed TROXNNUE v4 file by default, or a v5 file with `--format v5`:
