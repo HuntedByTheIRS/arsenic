@@ -2,6 +2,17 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.6
+
+### Added
+
+- TROXNNUE v5 training accepts custom 32-entry king bucket layouts with `--king-bucket-layout` and initial float weights with `--init-weights`. `tools/nnue/make_v5_init.py` builds a v5 initialisation file from a v4 network by symmetrising feature rows across files and copying them into each king bucket, and tests cover the symmetrisation, transpose, and validation paths (`94c94de`).
+- Version 5 inference materialises pending 16-bit accumulators lazily at evaluate and inlines mirrored feature row addressing in `apply_feature_changes16`, keeping bench nodes and scores identical while lifting v5 `bench 12` NPS about 4.5 percent (`6ce8c2e`, `152c18b`).
+
+### Measured
+
+- A TROXNNUE v5 512-hidden network with four king buckets and the mirrored layout `0,0,1,1,0,0,1,1,2,2,3,3,2,2,3,3,2,2,3,3,2,2,3,3,2,2,3,3,2,2,3,3` fine-tuned from the 42M-position v5 base on 9.3M curated teacher positions labeled by embedded v4 depth-6 search for about 8.5 passes at learning rate 0.0005 beat the embedded v4 network by +132.9 Elo (95% CI +96.4 to +169.4) over 400 depth-8 games, +136.0 Elo (CI +118.7 to +153.8) over 800 games at 10+0.1 STC (68.6%, 426 wins, 246 draws, 128 losses, SPRT accept), and +168.4 Elo (CI +121.9 to +221.3) over 100 games at 60+0.6 LTC (72.5%, 57 wins, 31 draws, 12 losses). Teacher labels carried far more strength per position than HCE labels: a 2M-position teacher set scored +0.0 Elo at depth 8 from a v4 initialisation against -116.2 Elo for a 2M HCE control. The candidate is `build/nnue/exp/v5_4b_ft_t10m_e8/v5_4b_ft_t10m_e8.nnue` with gate reports beside it; the official embedded v4 network remains unchanged pending promotion.
+
 ## 0.5.5
 
 ### Changed
