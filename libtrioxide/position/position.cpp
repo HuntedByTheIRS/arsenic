@@ -1,5 +1,7 @@
 #include "trioxide/position.hpp"
 
+#include <array>
+
 #include "trioxide/zobrist.hpp"
 
 namespace trioxide::position {
@@ -18,6 +20,22 @@ using types::opposite;
 using types::rank_of;
 using types::type_of;
 using bitboard::square_bb;
+
+constexpr std::array<std::uint8_t, 64> make_rook_rights_clear() {
+  std::array<std::uint8_t, 64> table{};
+  table[static_cast<std::size_t>(Square::A1)] =
+      static_cast<std::uint8_t>(CastlingRight::WhiteQueenSide);
+  table[static_cast<std::size_t>(Square::H1)] =
+      static_cast<std::uint8_t>(CastlingRight::WhiteKingSide);
+  table[static_cast<std::size_t>(Square::A8)] =
+      static_cast<std::uint8_t>(CastlingRight::BlackQueenSide);
+  table[static_cast<std::size_t>(Square::H8)] =
+      static_cast<std::uint8_t>(CastlingRight::BlackKingSide);
+  return table;
+}
+
+constexpr std::array<std::uint8_t, 64> kRookRightsClear =
+    make_rook_rights_clear();
 using move::Move;
 using zobrist::castling_key;
 using zobrist::ep_key;
@@ -128,152 +146,138 @@ void Position::apply_move_impl(const Move& move) noexcept {
   const Bitboard from_bb = square_bb(from);
   const Bitboard to_bb = square_bb(to);
   const int us_index = static_cast<int>(us);
+  const int moved_type_index = static_cast<int>(moved_type);
+  const unsigned from_index = static_cast<unsigned>(from);
+  types::Key key = key_;
 
-  pieces_[us_index][static_cast<int>(moved_type)] &= ~from_bb;
-  occupied_[us_index] &= ~from_bb;
-  board_[static_cast<unsigned>(from)] = Piece::None;
-  if constexpr (UpdateKey) {
-    key_ ^= piece_key(moved, from);
-  }
-
-  if (move.is_en_passant()) {
-    const Square captured_square = make_square(file_of(to), rank_of(from));
-    const Piece captured_pawn =
-        board_[static_cast<unsigned>(captured_square)];
-    if (captured_pawn != Piece::None) {
-      const int captured_color = static_cast<int>(color_of(captured_pawn));
-      const Bitboard captured_bb = square_bb(captured_square);
-      pieces_[captured_color][static_cast<int>(type_of(captured_pawn))] &=
-          ~captured_bb;
-      occupied_[captured_color] &= ~captured_bb;
-      board_[static_cast<unsigned>(captured_square)] = Piece::None;
+  const bool special_move = move.is_en_passant() || move.is_castle() ||
+                            move.is_promotion();
+  if (!special_move) {
+    if (captured != Piece::None) {
+      const int captured_color = static_cast<int>(color_of(captured));
+      const int captured_type = static_cast<int>(type_of(captured));
+      pieces_[captured_color][captured_type] &= ~to_bb;
+      occupied_[captured_color] &= ~to_bb;
       if constexpr (UpdateKey) {
-        key_ ^= piece_key(captured_pawn, captured_square);
+        key ^= piece_key(captured, to);
       }
     }
-  }
+    pieces_[us_index][moved_type_index] =
+        (pieces_[us_index][moved_type_index] & ~from_bb) | to_bb;
+    occupied_[us_index] = (occupied_[us_index] & ~from_bb) | to_bb;
+    board_[from_index] = Piece::None;
+    board_[to_index] = moved;
+    if constexpr (UpdateKey) {
+      key ^= piece_key(moved, from);
+      key ^= piece_key(moved, to);
+    }
+  } else {
+    pieces_[us_index][moved_type_index] &= ~from_bb;
+    occupied_[us_index] &= ~from_bb;
+    board_[from_index] = Piece::None;
+    if constexpr (UpdateKey) {
+      key ^= piece_key(moved, from);
+    }
 
-  if (move.is_castle()) {
-    const bool king_side = file_of(to) == 6;
-    const int rank = rank_of(from);
-    const Square rook_from = make_square(king_side ? 7 : 0, rank);
-    const Square rook_to = make_square(king_side ? 5 : 3, rank);
-    const Piece rook = piece_on(rook_from);
-    if (rook != Piece::None) {
-      const int rook_color = static_cast<int>(color_of(rook));
-      const int rook_type = static_cast<int>(type_of(rook));
-      const Bitboard rook_from_bb = square_bb(rook_from);
-      const Bitboard rook_to_bb = square_bb(rook_to);
-      pieces_[rook_color][rook_type] &= ~rook_from_bb;
-      occupied_[rook_color] &= ~rook_from_bb;
-      board_[static_cast<unsigned>(rook_from)] = Piece::None;
-      if constexpr (UpdateKey) {
-        key_ ^= piece_key(rook, rook_from);
-      }
-      const Piece rook_dest = board_[static_cast<unsigned>(rook_to)];
-      if (rook_dest != Piece::None) {
-        const int dest_color = static_cast<int>(color_of(rook_dest));
-        const int dest_type = static_cast<int>(type_of(rook_dest));
-        pieces_[dest_color][dest_type] &= ~rook_to_bb;
-        occupied_[dest_color] &= ~rook_to_bb;
+    if (move.is_en_passant()) {
+      const Square captured_square =
+          make_square(file_of(to), rank_of(from));
+      const Piece captured_pawn =
+          board_[static_cast<unsigned>(captured_square)];
+      if (captured_pawn != Piece::None) {
+        const int captured_color = static_cast<int>(color_of(captured_pawn));
+        const int captured_type = static_cast<int>(type_of(captured_pawn));
+        const Bitboard captured_bb = square_bb(captured_square);
+        pieces_[captured_color][captured_type] &= ~captured_bb;
+        occupied_[captured_color] &= ~captured_bb;
+        board_[static_cast<unsigned>(captured_square)] = Piece::None;
         if constexpr (UpdateKey) {
-          key_ ^= piece_key(rook_dest, rook_to);
+          key ^= piece_key(captured_pawn, captured_square);
         }
       }
-      pieces_[rook_color][rook_type] |= rook_to_bb;
-      occupied_[rook_color] |= rook_to_bb;
-      board_[static_cast<unsigned>(rook_to)] = rook;
-      if constexpr (UpdateKey) {
-        key_ ^= piece_key(rook, rook_to);
+    }
+
+    if (move.is_castle()) {
+      const bool king_side = file_of(to) == 6;
+      const int rank = rank_of(from);
+      const Square rook_from = make_square(king_side ? 7 : 0, rank);
+      const Square rook_to = make_square(king_side ? 5 : 3, rank);
+      const Piece rook = piece_on(rook_from);
+      if (rook != Piece::None) {
+        const int rook_color = static_cast<int>(color_of(rook));
+        const int rook_type = static_cast<int>(type_of(rook));
+        const Bitboard rook_from_bb = square_bb(rook_from);
+        const Bitboard rook_to_bb = square_bb(rook_to);
+        pieces_[rook_color][rook_type] &= ~rook_from_bb;
+        occupied_[rook_color] &= ~rook_from_bb;
+        board_[static_cast<unsigned>(rook_from)] = Piece::None;
+        if constexpr (UpdateKey) {
+          key ^= piece_key(rook, rook_from);
+        }
+        const Piece rook_dest = board_[static_cast<unsigned>(rook_to)];
+        if (rook_dest != Piece::None) {
+          const int dest_color = static_cast<int>(color_of(rook_dest));
+          const int dest_type = static_cast<int>(type_of(rook_dest));
+          pieces_[dest_color][dest_type] &= ~rook_to_bb;
+          occupied_[dest_color] &= ~rook_to_bb;
+          if constexpr (UpdateKey) {
+            key ^= piece_key(rook_dest, rook_to);
+          }
+        }
+        pieces_[rook_color][rook_type] |= rook_to_bb;
+        occupied_[rook_color] |= rook_to_bb;
+        board_[static_cast<unsigned>(rook_to)] = rook;
+        if constexpr (UpdateKey) {
+          key ^= piece_key(rook, rook_to);
+        }
       }
     }
-  }
 
-  if (captured != Piece::None) {
-    const int captured_color = static_cast<int>(color_of(captured));
-    pieces_[captured_color][static_cast<int>(type_of(captured))] &= ~to_bb;
-    occupied_[captured_color] &= ~to_bb;
+    if (captured != Piece::None) {
+      const int captured_color = static_cast<int>(color_of(captured));
+      const int captured_type = static_cast<int>(type_of(captured));
+      pieces_[captured_color][captured_type] &= ~to_bb;
+      occupied_[captured_color] &= ~to_bb;
+      if constexpr (UpdateKey) {
+        key ^= piece_key(captured, to);
+      }
+    }
+
+    const Piece placed =
+        move.is_promotion() ? make_piece(us, move.promotion()) : moved;
+    const int placed_type = static_cast<int>(type_of(placed));
+    pieces_[us_index][placed_type] |= to_bb;
+    occupied_[us_index] |= to_bb;
+    board_[to_index] = placed;
     if constexpr (UpdateKey) {
-      key_ ^= piece_key(captured, to);
+      key ^= piece_key(placed, to);
     }
   }
 
-  const Piece placed = move.is_promotion() ? make_piece(us, move.promotion()) : moved;
-  const int placed_type = static_cast<int>(type_of(placed));
-  pieces_[us_index][placed_type] |= to_bb;
-  occupied_[us_index] |= to_bb;
-  board_[to_index] = placed;
-  if constexpr (UpdateKey) {
-    key_ ^= piece_key(placed, to);
-  }
-
-  CastlingRight rights = castling_rights_;
-  if (moved_type == PieceType::King) {
-    rights = static_cast<CastlingRight>(
-        static_cast<std::uint8_t>(rights) &
-        ~static_cast<std::uint8_t>(
-            us == Color::White
-                ? CastlingRight::WhiteKingSide | CastlingRight::WhiteQueenSide
-                : CastlingRight::BlackKingSide |
-                      CastlingRight::BlackQueenSide));
-  } else if (moved_type == PieceType::Rook) {
-    switch (from) {
-      case Square::H1:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::WhiteKingSide));
-        break;
-      case Square::A1:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::WhiteQueenSide));
-        break;
-      case Square::H8:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::BlackKingSide));
-        break;
-      case Square::A8:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::BlackQueenSide));
-        break;
-      default:
-        break;
+  if (castling_rights_ != CastlingRight::None) {
+    std::uint8_t rights_bits = static_cast<std::uint8_t>(castling_rights_);
+    if (moved_type == PieceType::King) {
+      const std::uint8_t clear =
+          us == Color::White
+              ? static_cast<std::uint8_t>(CastlingRight::WhiteKingSide) |
+                    static_cast<std::uint8_t>(CastlingRight::WhiteQueenSide)
+              : static_cast<std::uint8_t>(CastlingRight::BlackKingSide) |
+                    static_cast<std::uint8_t>(CastlingRight::BlackQueenSide);
+      rights_bits &= static_cast<std::uint8_t>(~clear);
+    } else if (moved_type == PieceType::Rook) {
+      rights_bits &= static_cast<std::uint8_t>(~kRookRightsClear[from_index]);
     }
-  }
-  if (captured != Piece::None && type_of(captured) == PieceType::Rook) {
-    switch (to) {
-      case Square::H1:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::WhiteKingSide));
-        break;
-      case Square::A1:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::WhiteQueenSide));
-        break;
-      case Square::H8:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::BlackKingSide));
-        break;
-      case Square::A8:
-        rights = static_cast<CastlingRight>(
-            static_cast<std::uint8_t>(rights) &
-            ~static_cast<std::uint8_t>(CastlingRight::BlackQueenSide));
-        break;
-      default:
-        break;
+    if (captured != Piece::None && type_of(captured) == PieceType::Rook) {
+      rights_bits &= static_cast<std::uint8_t>(~kRookRightsClear[to_index]);
     }
-  }
-  if (rights != castling_rights_) {
-    if constexpr (UpdateKey) {
-      key_ ^= castling_key(castling_rights_);
-      key_ ^= castling_key(rights);
+    const CastlingRight rights = static_cast<CastlingRight>(rights_bits);
+    if (rights != castling_rights_) {
+      if constexpr (UpdateKey) {
+        key ^= castling_key(castling_rights_);
+        key ^= castling_key(rights);
+      }
+      castling_rights_ = rights;
     }
-    castling_rights_ = rights;
   }
 
   const Square next_ep =
@@ -282,8 +286,8 @@ void Position::apply_move_impl(const Move& move) noexcept {
           : Square::None;
   if (next_ep != ep_square_) {
     if constexpr (UpdateKey) {
-      key_ ^= ep_key(ep_square_);
-      key_ ^= ep_key(next_ep);
+      key ^= ep_key(ep_square_);
+      key ^= ep_key(next_ep);
     }
     ep_square_ = next_ep;
   }
@@ -297,7 +301,8 @@ void Position::apply_move_impl(const Move& move) noexcept {
     ++fullmove_number_;
   }
   if constexpr (UpdateKey) {
-    key_ ^= side_key();
+    key ^= side_key();
+    key_ = key;
   }
   side_to_move_ = them;
 }
