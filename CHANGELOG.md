@@ -2,6 +2,16 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.5
+
+### Changed
+
+- Search reuses a process-lifetime SMP worker pool across searches, with a fresh-thread fallback when a second search runs concurrently. On a 7-run alternating `bench 8` median, 1-to-8 scaling rose from 2.07x to 2.54x (164 ms to 134 ms at 8 threads) and 8-thread NPS rose from 26.1M to 32.1M, with the single-thread node count unchanged at 1,530,650. The single standalone `go depth 12` time-to-depth path is unchanged because it creates workers once, and the fix targets the repeated-search cost paid by benches and game moves (`63f936e`, `1cb3f47`).
+
+### Measured
+
+- The default-off search feature screen found no promotable change within the real-clock budget. `multi_extension` scored +137 Elo at depth 6 but -127.0 Elo (95% CI -222.1 to -47.4) over 40 STC games and was rejected; `tt_lmr` reached +34.9 Elo over 40 STC games with a CI spanning zero; the remaining features and the depth-6 SPSA profile (STC -43.7 Elo) stayed below the promotion gate. Defaults in `search.hpp` and Ratsbane remain unchanged, and the reports are in `build/search-tune/`.
+
 ## 0.5.4
 
 ### Added

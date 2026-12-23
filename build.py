@@ -17,7 +17,7 @@ from buildstd import net as net_module
 from buildstd import nnue as nnue_module
 from buildstd import pgo as pgo_module
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 EXE = ".exe" if os.name == "nt" else ""
 
 
