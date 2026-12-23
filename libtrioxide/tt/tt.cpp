@@ -335,6 +335,15 @@ Probe probe(Key key) noexcept {
   return result;
 }
 
+void prefetch(Key key) noexcept {
+  Table& t = table();
+  if (t.buckets == 0 || t.entries == nullptr) {
+    return;
+  }
+  const std::size_t bucket = bucket_of(t, key);
+  __builtin_prefetch(&t.entries[bucket * kBucketSize], 0, 3);
+}
+
 void store(Key key, Depth depth, Score score, Bound bound,
            move::Move best_move, Score static_eval, bool is_pv,
            bool has_eval) noexcept {

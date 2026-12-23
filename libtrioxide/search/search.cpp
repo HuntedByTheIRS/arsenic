@@ -17,6 +17,10 @@
 #include "trioxide/tt.hpp"
 #include "trioxide/types.hpp"
 
+namespace trioxide::tt {
+void prefetch(types::Key key) noexcept;
+}
+
 namespace trioxide::search {
 
 namespace {
@@ -2251,6 +2255,9 @@ class Searcher {
       }
       move_stack_[static_cast<std::size_t>(ply)] = move;
       piece_stack_[static_cast<std::size_t>(ply)] = moving_piece;
+      if (base_child_depth > 0) {
+        tt::prefetch(next.key());
+      }
       EvalNodeGuard eval_guard(eval_, next);
       Score score = 0;
       if (move_index == 0) {
