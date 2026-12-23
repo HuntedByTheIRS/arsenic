@@ -1,0 +1,63 @@
+{
+  "format": "arsenic-gate-ladder",
+  "version": 1,
+  "description": "Opponent ladder for tools/gate.py. Rungs resolve like tools/match.py engine arguments. Missing binaries are reported as skipped by the gate; the gate never installs engines.",
+  "rungs": [
+    {
+      "name": "arsenic-previous",
+      "kind": "previous-arsenic",
+      "engine": "arsenic",
+      "env": "ARSENIC_BASELINE",
+      "description": "Previous-Arsenic baseline concept. By default it resolves to build/arsenic/arsenic. For a real gate, save the prior release binary and set ARSENIC_BASELINE=/path/to/old/arsenic or pass --baseline /path/to/old/arsenic.",
+      "options": {}
+    },
+    {
+      "name": "stockfish-2000",
+      "kind": "external",
+      "engine": "stockfish",
+      "description": "Stockfish 19 with UCI_LimitStrength at 2000 Elo. Present externally on this machine; skipped when Stockfish is missing.",
+      "options": {
+        "UCI_LimitStrength": true,
+        "UCI_Elo": 2000,
+        "Hash": 16,
+        "Threads": 1
+      }
+    },
+    {
+      "name": "stockfish-2200",
+      "kind": "external",
+      "engine": "stockfish",
+      "description": "Stockfish 19 with UCI_LimitStrength at 2200 Elo. Present externally on this machine; skipped when Stockfish is missing.",
+      "options": {
+        "UCI_LimitStrength": true,
+        "UCI_Elo": 2200,
+        "Hash": 16,
+        "Threads": 1
+      }
+    },
+    {
+      "name": "stockfish-2400",
+      "kind": "external",
+      "engine": "stockfish",
+      "description": "Stockfish 19 with UCI_LimitStrength at 2400 Elo. Present externally on this machine; skipped when Stockfish is missing.",
+      "options": {
+        "UCI_LimitStrength": true,
+        "UCI_Elo": 2400,
+        "Hash": 16,
+        "Threads": 1
+      }
+    },
+    {
+      "name": "stockfish-2600",
+      "kind": "external",
+      "engine": "stockfish",
+      "description": "Stockfish 19 with UCI_LimitStrength at 2600 Elo. Present externally on this machine; skipped when Stockfish is missing.",
+      "options": {
+        "UCI_LimitStrength": true,
+        "UCI_Elo": 2600,
+        "Hash": 16,
+        "Threads": 1
+      }
+    }
+  ]
+}
