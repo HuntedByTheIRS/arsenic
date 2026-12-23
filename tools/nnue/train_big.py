@@ -586,10 +586,8 @@ def main() -> int:
                 "--dedup",
                 "--drop-mates",
             ]
-            if fmt == "v4":
-                # v5 inputs already mirror files around the king, so mirrored
-                # copies add no new feature patterns.
-                curate_flags.append("--mirror")
+            # The Bullet trainer mirrors positions on the fly by default, so
+            # static mirror copies here would only duplicate records.
             curate_flags.extend(
                 [
                     "--shuffle-seed",
