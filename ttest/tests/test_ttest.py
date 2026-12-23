@@ -1421,6 +1421,106 @@ class TTestCase(unittest.TestCase):
             ["arsenic-v3.nnue", "arsenic-v4.nnue", "weights-v3.npz", "weights-v4.npz"],
         )
 
+    def test_nnue_v5_quantize_helpers_and_roundtrip(self) -> None:
+        layout = nnue.uniform_king_bucket_layout(8)
+        self.assertEqual(layout, [entry // 4 for entry in range(32)])
+        v5 = nnue.init_weights(
+            6,
+            19,
+            version=5,
+            output_buckets=4,
+            eval_scale_q8=69526,
+            king_buckets=8,
+        )
+        self.assertEqual(v5["feature_weights"].shape, (768 * 8, 6))
+        self.assertEqual(nnue.network_king_buckets(v5), 8)
+        self.assertEqual(nnue.network_king_bucket_layout(v5), layout)
+        blob5, saturation5 = nnue.serialize_nnue(v5)
+        self.assertEqual(
+            struct.unpack("<IIIIII", blob5[8:32]),
+            (5, 768, 6, 4, 69526, 8),
+        )
+        self.assertEqual(blob5[32:64], bytes(layout))
+        self.assertEqual(
+            len(blob5),
+            64 + 768 * 8 * 6 * 2 + 6 * 2 + 4 * 2 * 6 * 2 + 4 * 4 + 4,
+        )
+        self.assertEqual(struct.unpack("<I", blob5[-4:])[0], nnue.fnv1a32(blob5[:-4]))
+        self.assertEqual(set(saturation5), set(nnue.V4_WEIGHT_KEYS))
+        parsed5 = nnue.parse_nnue_bytes(blob5)
+        self.assertEqual(nnue.network_format_version(parsed5), 5)
+        self.assertEqual(nnue.weights_hidden(parsed5), 6)
+        self.assertEqual(nnue.network_output_buckets(parsed5), 4)
+        self.assertEqual(nnue.network_eval_scale_q8(parsed5), 69526)
+        self.assertEqual(nnue.network_king_buckets(parsed5), 8)
+        self.assertEqual(nnue.network_king_bucket_layout(parsed5), layout)
+        self.assertEqual(parsed5["feature_weights"].shape, (768 * 8, 6))
+        self.assertEqual(parsed5["output_weights"].shape, (4, 12))
+        self.assertEqual(parsed5["output_biases"].shape, (4,))
+        self.assertEqual(parsed5["king_bucket_layout"].tolist(), layout)
+        roundtrip5, _ = nnue.serialize_nnue(parsed5)
+        self.assertEqual(roundtrip5, blob5)
+
+        custom_layout = [7 - entry for entry in layout]
+        custom = nnue.init_weights(
+            6,
+            21,
+            version=5,
+            output_buckets=2,
+            eval_scale_q8=102400,
+            king_buckets=8,
+            bucket_layout=custom_layout,
+        )
+        blob_custom, _ = nnue.serialize_nnue(custom)
+        self.assertEqual(blob_custom[32:64], bytes(custom_layout))
+        parsed_custom = nnue.parse_nnue_bytes(blob_custom)
+        self.assertEqual(
+            nnue.network_king_bucket_layout(parsed_custom), custom_layout
+        )
+
+        with self.assertRaises(nnue.NnueError):
+            nnue.init_weights(6, 1, version=5, king_buckets=17)
+        with self.assertRaises(nnue.NnueError):
+            nnue.init_weights(6, 1, version=5, king_buckets=8, bucket_layout=[0] * 32)
+        mismatched = dict(v5, king_buckets=nnue.np.array(4, dtype=nnue.np.int32))
+        with self.assertRaises(nnue.NnueError):
+            nnue.validate_weights(mismatched)
+
+        bad_layout = bytearray(blob5)
+        bad_layout[32:64] = bytes([8] + layout[1:])
+        struct.pack_into(
+            "<I", bad_layout, len(bad_layout) - 4, nnue.fnv1a32(bytes(bad_layout[:-4]))
+        )
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(bytes(bad_layout))
+        duplicate_layout = bytearray(blob5)
+        duplicate_layout[32:64] = bytes([0] * 32)
+        struct.pack_into(
+            "<I",
+            duplicate_layout,
+            len(duplicate_layout) - 4,
+            nnue.fnv1a32(bytes(duplicate_layout[:-4])),
+        )
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(bytes(duplicate_layout))
+        bad_king_buckets = bytearray(blob5)
+        struct.pack_into("<I", bad_king_buckets, 28, 17)
+        struct.pack_into(
+            "<I",
+            bad_king_buckets,
+            len(bad_king_buckets) - 4,
+            nnue.fnv1a32(bytes(bad_king_buckets[:-4])),
+        )
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(bytes(bad_king_buckets))
+        truncated = blob5[:48]
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(truncated)
+        corrupt5 = bytearray(blob5)
+        corrupt5[100] ^= 0xFF
+        with self.assertRaises(nnue.NnueError):
+            nnue.parse_nnue_bytes(bytes(corrupt5))
+
     def test_nnue_lineage_metadata(self) -> None:
         admin = self.make_admin_client()
         user = self.make_user("lineage")
@@ -1832,6 +1932,90 @@ class TTestCase(unittest.TestCase):
         page = self.client.get("/nnue")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"https://files.example/arsenic-nnue/arsenic.nnue", page.data)
+
+    def test_nnue_v5_offline_submission_and_promotion(self) -> None:
+        admin = self.make_admin_client()
+        user = self.make_user("bulleter")
+        from ttest.auth import token_hash
+        import base64
+
+        raw_key = "ttw_v5_submit_key"
+        self.db.create_worker_token(user["id"], "offline", token_hash(raw_key), 1.0)
+        weights = nnue.init_weights(
+            8,
+            11,
+            version=5,
+            output_buckets=4,
+            eval_scale_q8=69526,
+            king_buckets=8,
+        )
+        layout = nnue.uniform_king_bucket_layout(8)
+        blob, _ = nnue.serialize_nnue(weights)
+        payload = {
+            "filename": "bullet-v5.nnue",
+            "nnue_b64": base64.b64encode(blob).decode("ascii"),
+            "metadata": {
+                "validation_loss": 0.029,
+                "positions": 1200,
+                "wdl": 0.0,
+                "superbatches": 10,
+                "batches_per_superbatch": 1980,
+                "device": "cuda",
+                "tool": "Bullet",
+            },
+            "notes": "trained with Bullet v5",
+        }
+        headers = {"Authorization": f"Bearer {raw_key}"}
+        response = self.client.post("/api/nnue/submit", json=payload, headers=headers)
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        candidate_id = response.get_json()["id"]
+        candidate = self.db.nnue_candidate_by_id(candidate_id)
+        assert candidate is not None
+        meta = json.loads(candidate["metadata_json"])
+        self.assertEqual(meta["format_version"], 5)
+        self.assertEqual(meta["hidden"], 8)
+        self.assertEqual(meta["output_buckets"], 4)
+        self.assertEqual(meta["eval_scale_q8"], 69526)
+        self.assertEqual(meta["king_buckets"], 8)
+        self.assertEqual(meta["king_bucket_layout"], layout)
+        self.assertEqual(meta["wdl"], 0.0)
+        self.assertEqual(meta["superbatches"], 10)
+        self.assertEqual(meta["batches_per_superbatch"], 1980)
+        self.assertEqual(meta["tool"], "Bullet")
+        response = self.post_form(
+            admin, f"/admin/nnue/candidates/{candidate_id}/accept", {"note": "tested"}
+        )
+        self.assertEqual(response.status_code, 302)
+        response = self.post_form(
+            admin,
+            f"/admin/nnue/candidates/{candidate_id}/promote",
+            {"note": "v5 verified", "verified": "1"},
+        )
+        self.assertEqual(response.status_code, 302)
+        published = self.config.nnue_publish_dir
+        self.assertEqual((published / "arsenic.nnue").read_bytes(), blob)
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual(manifest["format_version"], 5)
+        self.assertEqual(manifest["output_buckets"], 4)
+        self.assertEqual(manifest["eval_scale_q8"], 69526)
+        self.assertEqual(manifest["king_buckets"], 8)
+        self.assertEqual(manifest["king_bucket_layout"], layout)
+        self.assertEqual(manifest["hidden"], 8)
+        loaded = nnue.load_weights(published / "weights-v1.npz")
+        self.assertEqual(nnue.network_format_version(loaded), 5)
+        self.assertEqual(nnue.network_output_buckets(loaded), 4)
+        self.assertEqual(nnue.network_king_buckets(loaded), 8)
+        self.assertEqual(nnue.network_king_bucket_layout(loaded), layout)
+        self.assertEqual(loaded["feature_weights"].shape, (768 * 8, 8))
+        page = self.client.get("/nnue")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"https://files.example/arsenic-nnue/arsenic.nnue", page.data)
+
+        broken = bytearray(blob)
+        broken[100] ^= 0xFF
+        bad_payload = dict(payload, nnue_b64=base64.b64encode(bytes(broken)).decode())
+        response = self.client.post("/api/nnue/submit", json=bad_payload, headers=headers)
+        self.assertEqual(response.status_code, 400)
 
     def test_selfplay_dataset_distribution_and_offline_download(self) -> None:
         import base64
