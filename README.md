@@ -33,14 +33,13 @@ Ratsbane is the lab engine. It mirrors Arsenic's handcrafted evaluation baseline
 | Average search speed | 4.37M NPS single-threaded and 30.7M NPS with 8 threads (`bench 8`, 12 positions; median of 3 runs)                                                                                         |
 | Peak depth           | 15 plies single-threaded and 17 plies with 8 threads in a 1 s startpos search                                                                                                            |
 | Estimated Elo        | About 2300 to 2400 rated on Lichess blitz and rapid. This is a rough estimate; see the [Arsenic_BOT profile](https://lichess.org/@/Arsenic_BOT) for a more current rating, which may lag |
-| Latest Elo gain      | +136.0 Elo for the TROXNNUE v5 candidate over the embedded snapshot 811 network in 800 games at 10+0.1 STC (68.6%; 95% CI +118.7 to +153.8) and +168.4 Elo in 100 games at 60+0.6 LTC (72.5%; 95% CI +121.9 to +221.3)     |
-| Current NNUE network | TROXNNUE v4, 512 hidden, 8 output buckets, 803,904 bytes, trained on 32,438,586 HCE self-play positions (snapshot 811, official embedded network)                                         |
-| Top NNUE candidate   | TROXNNUE v5, 512 hidden, 4 king buckets, 3,163,236 bytes, fine-tuned on 9.3M teacher-labelled positions; submitted to Trioxide Test for review                                              |
+| Latest Elo gain      | +136.0 Elo for the promoted TROXNNUE v5 network over the previous snapshot 811 network in 800 games at 10+0.1 STC (68.6%; 95% CI +118.7 to +153.8) and +168.4 Elo in 100 games at 60+0.6 LTC (72.5%; 95% CI +121.9 to +221.3)     |
+| Current NNUE network | TROXNNUE v5, 512 hidden, 8 output buckets, 4 king buckets, 3,163,236 bytes, fine-tuned from the 42M-position v5 base on 9.3M teacher-labelled positions (official embedded network) |
 | Multithreading       | `bench 8` runs in 0.30 s at 1 thread and 0.12 s at 8 threads (2.48x), reaching 17 plies instead of 15 in a 1 s startpos search                                                           |
 
 ## Strength
 
-Against Stockfish 19 at fixed depth 5, Arsenic scored **72.0% (+164 Elo)** in 400 games against Stockfish depth 2, and **56.2% (+44 Elo)** in 200 games against Stockfish depth 3. With the promoted snapshot 811 network at depth 7, it scored **95.8% (+541 Elo)** over 200 games against Stockfish depth 2, **86.0% (+315 Elo)** over 200 games against Stockfish depth 4, and **58.0% (+56 Elo)** over 400 games against Stockfish depth 6. The TROXNNUE v5 candidate scored **68.6% (+136.0 Elo)** over 800 games at 10+0.1 STC and **72.5% (+168.4 Elo)** over 100 games at 60+0.6 LTC against the embedded snapshot 811 network. All matches used `tools/openings_random.txt`.
+Against Stockfish 19 at fixed depth 5, Arsenic scored **72.0% (+164 Elo)** in 400 games against Stockfish depth 2, and **56.2% (+44 Elo)** in 200 games against Stockfish depth 3. With the promoted snapshot 811 network at depth 7, it scored **95.8% (+541 Elo)** over 200 games against Stockfish depth 2, **86.0% (+315 Elo)** over 200 games against Stockfish depth 4, and **58.0% (+56 Elo)** over 400 games against Stockfish depth 6. The promoted TROXNNUE v5 network scored **68.6% (+136.0 Elo)** over 800 games at 10+0.1 STC and **72.5% (+168.4 Elo)** over 100 games at 60+0.6 LTC against the previous snapshot 811 network. All matches used `tools/openings_random.txt`.
 
 Ratsbane single-threaded `bench 12` runs at 3.05M NPS on the development machine with the cached evaluation, up from 2.87M in 0.3.9.
 
