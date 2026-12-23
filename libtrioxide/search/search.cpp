@@ -2123,6 +2123,36 @@ class Searcher {
 
     init_picker(position, moves, tt_move, ply);
     quiet_tried_count_[static_cast<std::size_t>(ply)] = 0;
+    const bool lmp_enabled =
+        !in_check && !pv_node && depth <= tuning_.lmp_max_depth &&
+        !(tuning_.eval_gap_prune != 0 && eval_gap_high);
+    int lmp_limit = 0;
+    if (lmp_enabled) {
+      const int lmp_base = tuning_.lmp_base + depth * depth;
+      lmp_limit = improving
+                      ? (lmp_base * tuning_.lmp_improving_percent) / 100
+                      : lmp_base;
+      if (defend_permille != 1000 && defend_permille < 1000 &&
+          defend_permille > 0) {
+        lmp_limit = lmp_limit * 1000 / defend_permille;
+      }
+    }
+    const bool see_prune_enabled =
+        tuning_.see_prune_depth > 0 && !in_check && !pv_node &&
+        depth <= tuning_.see_prune_depth;
+    const int see_prune_limit = -tuning_.see_prune_margin * depth;
+    const int late_move_margin = defense_margin(tuning_.late_move_margin);
+    const bool lmr_available = depth >= 3 && !in_check && !pv_node;
+    const int defensive_lmr_delta = tuning_.defensive_lmr_delta;
+    const bool eval_gap_lmr = tuning_.eval_gap_threshold > 0;
+    const int eval_gap_lmr_delta = tuning_.eval_gap_lmr_delta;
+    const int tt_lmr_weight = tuning_.tt_lmr_weight;
+    const bool fractional_lmr = lmr_fractional_weight != 0;
+    const bool plan_lmr =
+        plan_.move_count > 0 &&
+        (tuning_.plan_lmr_matched_delta > 0 ||
+         tuning_.plan_lmr_low_confidence_extra > 0);
+    const bool history_malus_enabled = tuning_.history_malus != 0;
     for (int move_index = 0;; ++move_index) {
       move::Move move;
       int item_score = 0;
@@ -2135,29 +2165,17 @@ class Searcher {
       const bool quiet = !move.is_capture() && !move.is_promotion();
       const bool is_singular_move = tt_move_singular && move == tt_move;
 
-      const int lmp_base = tuning_.lmp_base + depth * depth;
-      int lmp_limit =
-          improving
-              ? (lmp_base * tuning_.lmp_improving_percent) / 100
-              : lmp_base;
-      if (defend_permille != 1000 && defend_permille < 1000 &&
-          defend_permille > 0) {
-        lmp_limit = lmp_limit * 1000 / defend_permille;
-      }
       const bool lmp_candidate =
-          !in_check && !pv_node && depth <= tuning_.lmp_max_depth && quiet &&
-          move_index >= lmp_limit &&
-          !(tuning_.eval_gap_prune != 0 && eval_gap_high);
+          lmp_enabled && quiet && move_index >= lmp_limit;
       if (lmp_candidate && stats_ != nullptr) {
         ++stats_->late_move_pruning_attempts;
       }
       // Late quiet moves are only pruned when static eval is already well
       // below alpha, and never when the move gives check.
 
-      if (tuning_.see_prune_depth > 0 && !in_check && !pv_node &&
-          depth <= tuning_.see_prune_depth && !quiet &&
-          !move.is_promotion() && item_score < kLosingCaptureLimit &&
-          item_score + kHistoryLimit < -tuning_.see_prune_margin * depth) {
+      if (see_prune_enabled && !quiet && !move.is_promotion() &&
+          item_score < kLosingCaptureLimit &&
+          item_score + kHistoryLimit < see_prune_limit) {
         continue;
       }
       position::Position next = position;
@@ -2203,9 +2221,7 @@ class Searcher {
       }
       if (lmp_candidate && !gives_check) {
         const Score eval_score = ensure_static_eval();
-        const int late_margin =
-            defense_margin(tuning_.late_move_margin);
-        if (eval_score + static_cast<Score>(late_margin * depth) <= alpha) {
+        if (eval_score + static_cast<Score>(late_move_margin * depth) <= alpha) {
           if (stats_ != nullptr) {
             ++stats_->late_move_pruning_successes;
           }
@@ -2221,7 +2237,7 @@ class Searcher {
 
       int reduction = 0;
       int child_lmr_fraction = lmr_fraction_in;
-      if (depth >= 3 && move_index > 0 && quiet && !in_check && !pv_node) {
+      if (lmr_available && move_index > 0 && quiet) {
         reduction = lmr_reduction(depth, move_index + 1);
         // Killer and counter moves keep full depth even when ordered late.
         if (item_score >= kCounterMoveScore && reduction > 0) {
@@ -2232,27 +2248,27 @@ class Searcher {
           ++reduction;
         }
         if (ply & 1) {
-          if (tuning_.defensive_lmr_delta > 0) {
-            reduction = std::max(0, reduction - tuning_.defensive_lmr_delta);
+          if (defensive_lmr_delta > 0) {
+            reduction = std::max(0, reduction - defensive_lmr_delta);
           }
         }
-        if (tuning_.eval_gap_threshold > 0 && reduction > 0) {
-          if (eval_gap_high && tuning_.eval_gap_lmr_delta > 0) {
-            reduction = std::max(0, reduction - tuning_.eval_gap_lmr_delta);
+        if (eval_gap_lmr && reduction > 0) {
+          if (eval_gap_high && eval_gap_lmr_delta > 0) {
+            reduction = std::max(0, reduction - eval_gap_lmr_delta);
           } else if (eval_gap_low) {
             reduction += tuning_.eval_gap_extra_reduction;
           }
         }
-        if (tuning_.tt_lmr_weight > 0 && entry.found && !tt_move.is_null() &&
+        if (tt_lmr_weight > 0 && entry.found && !tt_move.is_null() &&
             entry.depth >= depth - 1) {
           if (entry.bound == tt::Bound::Upper) {
-            reduction = std::max(0, reduction - tuning_.tt_lmr_weight);
+            reduction = std::max(0, reduction - tt_lmr_weight);
           } else if (entry.bound == tt::Bound::Lower ||
                      entry.bound == tt::Bound::Exact) {
-            reduction += tuning_.tt_lmr_weight;
+            reduction += tt_lmr_weight;
           }
         }
-        if (lmr_fractional_weight != 0 && reduction > 0) {
+        if (fractional_lmr && reduction > 0) {
           const int fraction =
               lmr_fraction_hundredths(depth, move_index + 1);
           const int accumulated =
@@ -2261,9 +2277,7 @@ class Searcher {
           reduction += accumulated / kLmrFractionUnit;
           child_lmr_fraction = accumulated % kLmrFractionUnit;
         }
-        if (plan_.move_count > 0 &&
-            (tuning_.plan_lmr_matched_delta > 0 ||
-             tuning_.plan_lmr_low_confidence_extra > 0)) {
+        if (plan_lmr) {
           if (has_plan_move(plan_, move)) {
             if (tuning_.plan_lmr_matched_delta > 0) {
               reduction =
@@ -2284,7 +2298,7 @@ class Searcher {
         }
       }
       const Depth child_depth = base_child_depth - reduction;
-      if (lmr_fractional_weight != 0) {
+      if (fractional_lmr) {
         lmr_fraction_accumulator_[static_cast<std::size_t>(ply + 1)] =
             child_lmr_fraction;
       }
@@ -2314,7 +2328,7 @@ class Searcher {
       if (stopped_) {
         return 0;
       }
-      if (quiet && tuning_.history_malus != 0) {
+      if (quiet && history_malus_enabled) {
         int& count = quiet_tried_count_[static_cast<std::size_t>(ply)];
         if (count < kMoveBufferCapacity) {
           quiet_tried_[static_cast<std::size_t>(ply)]
