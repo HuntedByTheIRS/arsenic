@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.2
+
+### Added
+
+- `tools/gate.py` wraps `tools/match.py` with a reusable two-stage strength gate: STC `10+0.1` and LTC `60+0.6` presets, paired openings, pentanomial SPRT and Elo confidence intervals, `EvalFile` and option pass-through, JSON reports, and accept/reject/continue exit codes. `tools/ladder.json` names the previous-Arsenic baseline and Stockfish 19 strength-limited rungs, and missing engines are skipped. The tools suite covers presets, statistics, verdicts, and CLI errors (`578395b`, `aa83e3f`).
+
 ## 0.5.1
 
 ### Added
