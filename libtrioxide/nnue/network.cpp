@@ -225,45 +225,83 @@ std::array<std::uint64_t, 8> board_words_of(
 int diff_board_words(const std::array<std::uint64_t, 8>& old_words,
                      const std::array<std::uint64_t, 8>& new_words,
                      FeatureChange* changes) noexcept {
-  int count = 0;
+  // Piece values fit in the low nibble of each byte, so a byte is nonzero
+  // when its low nibble has any bit set. Fold each word into one bit per
+  // changed square, then walk only the set bits.
+  constexpr std::uint64_t kByteLowBits = 0x0F0F0F0F0F0F0F0FULL;
+  constexpr std::uint64_t kSquareBits = 0x0101010101010101ULL;
+  constexpr std::uint64_t kGatherMagic = 0x0102040810204080ULL;
+  std::uint64_t square_mask = 0;
   for (int word = 0; word < 8; ++word) {
-    std::uint64_t diff = new_words[static_cast<std::size_t>(word)] ^
-                         old_words[static_cast<std::size_t>(word)];
-    while (diff != 0) {
-      const int offset = std::countr_zero(diff);
-      const int byte = offset >> 3;
-      const int shift = byte * 8;
-      const auto old_piece = static_cast<Piece>(
-          (old_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
-      const auto new_piece = static_cast<Piece>(
-          (new_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
-      const int square = word * 8 + byte;
-      if (old_piece != Piece::None) {
-        changes[count++] = FeatureChange{old_piece,
-                                        static_cast<Square>(square), false};
-      }
-      if (new_piece != Piece::None) {
-        changes[count++] = FeatureChange{new_piece,
-                                        static_cast<Square>(square), true};
-      }
-      diff &= ~(std::uint64_t{0xFF} << shift);
-    }
+    const std::uint64_t diff =
+        old_words[static_cast<std::size_t>(word)] ^
+        new_words[static_cast<std::size_t>(word)];
+    const std::uint64_t low = diff & kByteLowBits;
+    const std::uint64_t nonzero =
+        (low | (low >> 1) | (low >> 2) | (low >> 3)) & kSquareBits;
+    const std::uint64_t bits =
+        (nonzero * kGatherMagic) >> 56;
+    square_mask |= bits << (word * 8);
+  }
+  int count = 0;
+  while (square_mask != 0) {
+    const int square = std::countr_zero(square_mask);
+    square_mask &= square_mask - 1;
+    const std::size_t word = static_cast<std::size_t>(square >> 3);
+    const int shift = (square & 7) * 8;
+    const auto old_piece = static_cast<Piece>(
+        (old_words[word] >> shift) & 0xFFU);
+    const auto new_piece = static_cast<Piece>(
+        (new_words[word] >> shift) & 0xFFU);
+    changes[count] = FeatureChange{old_piece,
+                                   static_cast<Square>(square), false};
+    count += old_piece != Piece::None ? 1 : 0;
+    changes[count] = FeatureChange{new_piece,
+                                   static_cast<Square>(square), true};
+    count += new_piece != Piece::None ? 1 : 0;
   }
   return count;
 }
 
 }  // namespace
 
-int output_bucket_for(const Network& network,
-                      const position::Position& position) noexcept {
+inline int output_bucket_for(const Network& network,
+                             const position::Position& position) noexcept {
   const int buckets =
       network.output_buckets > 0 ? network.output_buckets : 1;
   if (buckets <= 1) {
     return 0;
   }
-  const int divisor = (32 + buckets - 1) / buckets;
   const int pieces = bitboard::popcount(position.occupancy());
-  const int bucket = (pieces - 2) / divisor;
+  int bucket = 0;
+  switch (buckets) {
+    case 2:
+      bucket = (pieces - 2) / 16;
+      break;
+    case 3:
+      bucket = (pieces - 2) / 11;
+      break;
+    case 4:
+      bucket = (pieces - 2) / 8;
+      break;
+    case 5:
+      bucket = (pieces - 2) / 7;
+      break;
+    case 6:
+      bucket = (pieces - 2) / 6;
+      break;
+    case 7:
+      bucket = (pieces - 2) / 6;
+      break;
+    case 8:
+      bucket = (pieces - 2) / 4;
+      break;
+    default: {
+      const int divisor = (32 + buckets - 1) / buckets;
+      bucket = (pieces - 2) / divisor;
+      break;
+    }
+  }
   return std::clamp(bucket, 0, buckets - 1);
 }
 
