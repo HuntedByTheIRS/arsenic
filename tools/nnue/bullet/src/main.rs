@@ -13,7 +13,7 @@ use bullet_lib::{
         inputs::{Chess768, ChessBucketsMirrored, SparseInputType},
         outputs::MaterialCount,
     },
-    nn::optimiser::AdamW,
+    nn::optimiser::{AdamW, AdamWParams},
     trainer::{
         save::SavedFormat,
         schedule::{
@@ -25,6 +25,7 @@ use bullet_lib::{
     },
     value::{ValueTrainerBuilder, loader::DirectSequentialDataLoader},
 };
+use bullet_trainer::reader::DataReader;
 use bulletformat::{BulletFormat, ChessBoard};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
@@ -198,6 +199,7 @@ fn report_checkpoint_saturation(
     net_id: &str,
     feature_buckets: usize,
     hidden: usize,
+    buckets: usize,
 ) {
     let root = Path::new(out_dir);
     let prefix = format!("{net_id}-");
@@ -237,7 +239,7 @@ fn report_checkpoint_saturation(
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        let stats = match output_weight_stats(&bytes, feature_buckets, hidden, BUCKETS) {
+        let stats = match output_weight_stats(&bytes, feature_buckets, hidden, buckets) {
             Ok(stats) => stats,
             Err(error) => {
                 eprintln!("warning: cannot check {}: {error}", path.display());
@@ -364,6 +366,17 @@ struct Config {
     batch_queue_size: usize,
     eval_scale: f32,
     save_rate: usize,
+    seed: u64,
+    mirror_augment: bool,
+    score_clip: Option<i16>,
+    init_scale: f32,
+    weight_decay: f32,
+    beta1: f32,
+    beta2: f32,
+    min_weight: f32,
+    max_weight: f32,
+    loss_power: f32,
+    buckets: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,6 +474,17 @@ impl Default for Config {
             batch_queue_size: 64,
             eval_scale: 271.5856,
             save_rate: 10,
+            seed: 198_273_612,
+            mirror_augment: true,
+            score_clip: Some(2000),
+            init_scale: 0.5,
+            weight_decay: 0.01,
+            beta1: 0.9,
+            beta2: 0.999,
+            min_weight: -1.98,
+            max_weight: 1.98,
+            loss_power: 1.0,
+            buckets: BUCKETS,
         }
     }
 }
@@ -508,6 +532,19 @@ options:
   --batch-queue N     queued batches (default: 64)
   --eval-scale F      Bullet eval scale (default: 271.5856)
   --save-rate N       save every N superbatches (default: 10)
+  --seed N            weight initialisation seed (default: 198273612)
+  --mirror-augment    randomly mirror half the input positions (default: on)
+  --no-mirror-augment disable mirror augmentation
+  --score-clip N      clamp absolute training scores to N centipawns (default:
+                      2000, 0 disables)
+  --init-scale F      multiply Kaiming initial weight stdev by F (default: 0.5)
+  --weight-decay F    AdamW weight decay (default: 0.01)
+  --beta1 F           AdamW beta1 (default: 0.9)
+  --beta2 F           AdamW beta2 (default: 0.999)
+  --min-weight F      AdamW weight clip lower bound (default: -1.98)
+  --max-weight F      AdamW weight clip upper bound (default: 1.98)
+  --loss-power F      loss exponent on |sigmoid(output) - target| (default: 1)
+  --buckets N         output material buckets in 2..=8 (default: 8)
 
 --data files are legacy BulletFormat .data files; prefer --arsp for compressed
 ARSP datasets. Convert text data with the convert subcommand."#
@@ -837,6 +874,31 @@ fn parse_args() -> Config {
             "--batch-queue" => cfg.batch_queue_size = parse_usize(&next(flag), flag),
             "--eval-scale" => cfg.eval_scale = parse_f32(&next(flag), flag),
             "--save-rate" => cfg.save_rate = parse_usize(&next(flag), flag),
+            "--seed" => {
+                cfg.seed = next(flag)
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid --seed value"));
+            }
+            "--mirror-augment" => cfg.mirror_augment = true,
+            "--no-mirror-augment" => cfg.mirror_augment = false,
+            "--score-clip" => {
+                let value = next(flag);
+                let parsed = value
+                    .parse::<i16>()
+                    .unwrap_or_else(|_| panic!("invalid --score-clip: {value}"));
+                if parsed < 0 {
+                    panic!("--score-clip must not be negative");
+                }
+                cfg.score_clip = (parsed > 0).then_some(parsed);
+            }
+            "--init-scale" => cfg.init_scale = parse_f32(&next(flag), flag),
+            "--weight-decay" => cfg.weight_decay = parse_f32(&next(flag), flag),
+            "--beta1" => cfg.beta1 = parse_f32(&next(flag), flag),
+            "--beta2" => cfg.beta2 = parse_f32(&next(flag), flag),
+            "--min-weight" => cfg.min_weight = parse_f32(&next(flag), flag),
+            "--max-weight" => cfg.max_weight = parse_f32(&next(flag), flag),
+            "--loss-power" => cfg.loss_power = parse_f32(&next(flag), flag),
+            "--buckets" => cfg.buckets = parse_usize(&next(flag), flag),
             "-h" | "--help" => usage(),
             other => {
                 eprintln!("unknown option: {other}");
@@ -898,6 +960,21 @@ fn parse_args() -> Config {
     if cfg.lr_step == Some(0) {
         panic!("--lr-step must be positive");
     }
+    if !cfg.init_scale.is_finite() || cfg.init_scale <= 0.0 {
+        panic!("--init-scale must be a positive finite number");
+    }
+    if cfg.min_weight > cfg.max_weight {
+        panic!("--min-weight must not exceed --max-weight");
+    }
+    if !(0.0..=1.0).contains(&cfg.beta1) || !(0.0..1.0).contains(&cfg.beta2) {
+        panic!("--beta1 must be in [0, 1] and --beta2 in [0, 1)");
+    }
+    if cfg.loss_power <= 0.0 {
+        panic!("--loss-power must be positive");
+    }
+    if !(2..=8).contains(&cfg.buckets) {
+        panic!("--buckets must be in 2..=8");
+    }
     match cfg.format {
         FormatVersion::V4 => {
             if cfg.king_buckets.is_some() {
@@ -914,7 +991,7 @@ fn parse_args() -> Config {
     cfg
 }
 
-fn run_trainer<I>(cfg: &Config, input: I)
+fn run_trainer<I, const B: usize>(cfg: &Config, input: I)
 where
     I: SparseInputType<RequiredDataType = ChessBoard>,
 {
@@ -930,7 +1007,7 @@ where
         cfg.format.label(),
         input_size,
         hidden_size,
-        BUCKETS
+        B
     );
     let arsp_loader = cfg.arsp.as_ref().map(|dataset| {
         ArspDataLoader::new(
@@ -989,11 +1066,13 @@ where
             );
         }
     }
+    let init_scale = cfg.init_scale;
+    let loss_power = cfg.loss_power;
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
         .optimiser(AdamW)
         .inputs(input)
-        .output_buckets(MaterialCount::<BUCKETS>)
+        .output_buckets(MaterialCount::<B>)
         .save_format(&[
             SavedFormat::id("l0w").round().quantise::<i16>(QA),
             SavedFormat::id("l0b").round().quantise::<i16>(QA),
@@ -1003,16 +1082,37 @@ where
                 .transpose(),
             SavedFormat::id("l1b").round().quantise::<i16>(QA * QB),
         ])
-        .loss_fn(|output, target| output.sigmoid().squared_error(target))
-        .build(move |builder, stm_inputs, ntm_inputs, output_buckets| {
+        .seed(cfg.seed)
+        .build_custom(move |builder, (stm_inputs, ntm_inputs, output_buckets), targets| {
             let l0 = builder.new_affine("l0", input_size, hidden_size);
-            let l1 = builder.new_affine("l1", 2 * hidden_size, BUCKETS);
+            let l1 = builder.new_affine("l1", 2 * hidden_size, B);
+            if (init_scale - 1.0).abs() > f32::EPSILON {
+                l0.init_with_effective_input_size(scaled_init_size(input_size, init_scale));
+                l1.init_with_effective_input_size(scaled_init_size(
+                    2 * hidden_size,
+                    init_scale,
+                ));
+            }
 
             let stm_hidden = l0.forward(stm_inputs).screlu();
             let ntm_hidden = l0.forward(ntm_inputs).screlu();
             let hidden_layer = stm_hidden.concat(ntm_hidden);
-            l1.forward(hidden_layer).select(output_buckets)
+            let output = l1.forward(hidden_layer).select(output_buckets);
+            let predicted = output.sigmoid();
+            let loss = if loss_power == 2.0 {
+                predicted.squared_error(targets)
+            } else {
+                predicted.power_error(targets, loss_power)
+            };
+            (output, loss)
         });
+    trainer.optimiser.set_params(AdamWParams {
+        decay: cfg.weight_decay,
+        beta1: cfg.beta1,
+        beta2: cfg.beta2,
+        min_weight: cfg.min_weight,
+        max_weight: cfg.max_weight,
+    });
 
     let wdl_schedule = match (cfg.wdl, cfg.wdl_end) {
         (None, None) => WdlSchedule::Constant(wdl::ConstantWDL { value: 0.0 }),
@@ -1063,13 +1163,143 @@ where
         batch_queue_size: cfg.batch_queue_size,
     };
     if let Some(loader) = &arsp_loader {
-        trainer.run(&schedule, &settings, loader);
+        if cfg.mirror_augment || cfg.score_clip.is_some() {
+            let reader = TransformReader::new(
+                loader.clone(),
+                cfg.seed,
+                cfg.mirror_augment,
+                cfg.score_clip,
+            );
+            trainer.run(&schedule, &settings, &reader);
+        } else {
+            trainer.run(&schedule, &settings, loader);
+        }
     } else {
         let file_refs: Vec<&str> = cfg.files.iter().map(String::as_str).collect();
         let dataloader = DirectSequentialDataLoader::new(&file_refs);
-        trainer.run(&schedule, &settings, &dataloader);
+        if cfg.mirror_augment || cfg.score_clip.is_some() {
+            let reader = TransformReader::new(
+                dataloader,
+                cfg.seed,
+                cfg.mirror_augment,
+                cfg.score_clip,
+            );
+            trainer.run(&schedule, &settings, &reader);
+        } else {
+            trainer.run(&schedule, &settings, &dataloader);
+        }
     }
-    report_checkpoint_saturation(&cfg.out_dir, &cfg.net_id, feature_buckets, hidden_size);
+    report_checkpoint_saturation(&cfg.out_dir, &cfg.net_id, feature_buckets, hidden_size, B);
+}
+
+// Mirrors and clips positions on the fly so augmented or filtered training
+// sees the same on-disk BulletFormat files.
+#[derive(Clone)]
+struct TransformReader<R> {
+    inner: R,
+    seed: u64,
+    mirror: bool,
+    score_clip: Option<i16>,
+}
+
+impl<R> TransformReader<R> {
+    fn new(inner: R, seed: u64, mirror: bool, score_clip: Option<i16>) -> Self {
+        Self {
+            inner,
+            seed,
+            mirror,
+            score_clip,
+        }
+    }
+}
+
+impl<R: DataReader<ChessBoard>> DataReader<ChessBoard> for TransformReader<R> {
+    fn read_chunks<F: FnMut(&[ChessBoard]) -> bool>(&self, skip_count: usize, mut f: F) {
+        let seed = self.seed ^ 0x6A09_E667_F3BC_C909;
+        let mirror = self.mirror;
+        let score_clip = self.score_clip;
+        let mut base = skip_count as u64;
+        self.inner.read_chunks(skip_count, |chunk| {
+            let mut transformed = Vec::with_capacity(chunk.len());
+            for (index, board) in chunk.iter().enumerate() {
+                let mut board = *board;
+                if let Some(limit) = score_clip {
+                    board.score = board.score.clamp(-limit, limit);
+                }
+                if mirror {
+                    let counter = base.wrapping_add(index as u64);
+                    if splitmix64(counter ^ seed) & 1 == 1 {
+                        board = mirror_board(&board);
+                    }
+                }
+                transformed.push(board);
+            }
+            base = base.wrapping_add(chunk.len() as u64);
+            f(&transformed)
+        });
+    }
+}
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+fn scaled_init_size(input_size: usize, scale: f32) -> usize {
+    let scale_squared = scale * scale;
+    ((input_size as f32) / scale_squared).round().max(1.0) as usize
+}
+
+fn mirror_occ(occ: u64) -> u64 {
+    let mut value = occ;
+    value = ((value & 0x5555_5555_5555_5555) << 1)
+        | ((value >> 1) & 0x5555_5555_5555_5555);
+    value = ((value & 0x3333_3333_3333_3333) << 2)
+        | ((value >> 2) & 0x3333_3333_3333_3333);
+    ((value & 0x0F0F_0F0F_0F0F_0F0F) << 4)
+        | ((value >> 4) & 0x0F0F_0F0F_0F0F_0F0F)
+}
+
+fn mirror_board(board: &ChessBoard) -> ChessBoard {
+    let count = board.occ.count_ones() as usize;
+    let mut pieces = [0u8; 32];
+    for (index, slot) in pieces.iter_mut().enumerate().take(count) {
+        *slot = (board.pcs[index / 2] >> (4 * (index & 1))) & 0x0F;
+    }
+    let mut start = [0usize; 8];
+    let mut sizes = [0usize; 8];
+    let mut offset = 0usize;
+    for rank in 0..8 {
+        start[rank] = offset;
+        sizes[rank] = ((board.occ >> (rank * 8)) & 0xFF).count_ones() as usize;
+        offset += sizes[rank];
+    }
+    let mut taken = [0usize; 8];
+    let occ = mirror_occ(board.occ);
+    let mut remaining = occ;
+    let mut pcs = [0u8; 16];
+    let mut index = 0usize;
+    while remaining != 0 {
+        let square = remaining.trailing_zeros() as usize;
+        let rank = square / 8;
+        let source = start[rank] + sizes[rank] - 1 - taken[rank];
+        taken[rank] += 1;
+        let piece = pieces[source];
+        pcs[index / 2] |= piece << (4 * (index & 1));
+        index += 1;
+        remaining &= remaining - 1;
+    }
+    ChessBoard {
+        occ,
+        pcs,
+        score: board.score,
+        result: board.result,
+        ksq: board.ksq ^ 7,
+        opp_ksq: board.opp_ksq ^ 7,
+        extra: board.extra,
+    }
 }
 
 fn main() {
@@ -1085,7 +1315,7 @@ fn main() {
     }
     let cfg = parse_args();
     match cfg.format {
-        FormatVersion::V4 => run_trainer(&cfg, Chess768),
+        FormatVersion::V4 => dispatch_trainer(&cfg, Chess768),
         FormatVersion::V5 => {
             let king_buckets = cfg.king_buckets.unwrap_or(8);
             let layout = uniform_king_bucket_layout(king_buckets);
@@ -1093,8 +1323,24 @@ fn main() {
                 "v5 king buckets={} layout={:?}",
                 king_buckets, layout
             );
-            run_trainer(&cfg, ChessBucketsMirrored::new(layout));
+            dispatch_trainer(&cfg, ChessBucketsMirrored::new(layout));
         }
+    }
+}
+
+fn dispatch_trainer<I>(cfg: &Config, input: I)
+where
+    I: SparseInputType<RequiredDataType = ChessBoard>,
+{
+    match cfg.buckets {
+        2 => run_trainer::<I, 2>(cfg, input),
+        3 => run_trainer::<I, 3>(cfg, input),
+        4 => run_trainer::<I, 4>(cfg, input),
+        5 => run_trainer::<I, 5>(cfg, input),
+        6 => run_trainer::<I, 6>(cfg, input),
+        7 => run_trainer::<I, 7>(cfg, input),
+        8 => run_trainer::<I, 8>(cfg, input),
+        other => panic!("--buckets must be in 2..=8, got {other}"),
     }
 }
 
@@ -1173,5 +1419,39 @@ mod tests {
     #[test]
     fn output_weight_stats_reject_short_buffers() {
         assert!(output_weight_stats(&[0u8; 8], 1, 2, BUCKETS).is_err());
+    }
+
+    #[test]
+    fn scaled_init_size_halves_stdev_for_both_layers() {
+        assert_eq!(scaled_init_size(768, 0.5), 3072);
+        assert_eq!(scaled_init_size(1024, 0.5), 4096);
+        assert_eq!(scaled_init_size(768, 1.0), 768);
+    }
+
+    #[test]
+    fn mirror_board_moves_pieces_and_is_an_involution() {
+        for fen in [
+            "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+        ] {
+            let board = format!("{fen} | 17 | 1.0").parse::<ChessBoard>().unwrap();
+            let mirrored = mirror_board(&board);
+            assert_eq!(mirrored.score, board.score);
+            assert_eq!(mirrored.result, board.result);
+            assert_eq!(mirrored.ksq, board.ksq ^ 7);
+            assert_eq!(mirrored.opp_ksq, board.opp_ksq ^ 7);
+            assert_eq!(mirrored.occ, mirror_occ(board.occ));
+            let mut before: Vec<_> = board
+                .into_iter()
+                .map(|(piece, square)| (piece, square ^ 7))
+                .collect();
+            let after: Vec<_> = mirrored.into_iter().collect();
+            before.sort_unstable_by_key(|&(_, square)| square);
+            assert_eq!(after, before);
+            assert_eq!(mirror_board(&mirrored), board);
+        }
+        assert_eq!(mirror_occ(0x0000_0000_0000_0001), 0x0000_0000_0000_0080);
+        assert_eq!(mirror_occ(0x8001_0000_0000_0000), 0x0180_0000_0000_0000);
     }
 }
