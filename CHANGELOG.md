@@ -14,6 +14,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Changed
 
+- README strength results now report the promoted snapshot 811 network at depth 7: 95.8% (+541 Elo) against Stockfish 19 depth 2, 86.0% (+315 Elo) against depth 4, and 58.0% (+56 Elo) against depth 6 over 400 games, with the depth-6 match command added (`a34d21f`).
 - The snapshot 811 TROXNNUE v4 network (`3e041af5...`, 512 hidden, 803,904 bytes, 32,438,586 training positions) is promoted as official version 4 with validation loss 0.002017 and +81.4 Elo over 200 depth-6 games against the previous network; README, CONTRIBUTING, tools/nnue/README.md, and the TTest NNUE page match the live manifest (`570cf45`).
 - NNUE and tool documentation describes the target-position recipe, output weight warnings, board-key overlap checks, mate-label thresholds, self-play provenance, quality endpoints, and the ARSP-only public dataset download. Contributor and Trioxide Test training examples use `--target-positions 330000000` (`58ff2f6`, `e69d9e8`).
 
