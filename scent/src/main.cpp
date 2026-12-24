@@ -1,7 +1,11 @@
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,10 +23,12 @@ void print_usage(std::ostream& out) {
       << "  init     write the default zero-residual v1 network\n"
       << "  inspect  print network metadata and concept table\n"
       << "  trace    print the concept ledger for a FEN\n"
+      << "  anchors  append white-relative concept anchors to a FEN dataset\n"
       << "\n"
       << "Options:\n"
       << "  --net FILE        network file\n"
       << "  --out FILE        output path for init\n"
+      << "  --input FILE      dataset input for anchors\n"
       << "  --mask NAME       disable a concept in trace (repeatable)\n";
 }
 
@@ -184,6 +190,117 @@ int command_trace(const std::vector<std::string>& args) {
   return 0;
 }
 
+std::string trim_text(std::string_view text) {
+  std::size_t begin = 0;
+  std::size_t end = text.size();
+  while (begin < end &&
+         (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\n' ||
+          text[begin] == '\r')) {
+    ++begin;
+  }
+  while (end > begin &&
+         (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+          text[end - 1] == '\n' || text[end - 1] == '\r')) {
+    --end;
+  }
+  return std::string(text.substr(begin, end - begin));
+}
+
+int command_anchors(const std::vector<std::string>& args) {
+  std::string net_path;
+  std::string input_path;
+  std::string output_path;
+  for (std::size_t index = 0; index < args.size(); ++index) {
+    if (args[index] == "--net" && index + 1 < args.size()) {
+      net_path = args[++index];
+    } else if (args[index] == "--input" && index + 1 < args.size()) {
+      input_path = args[++index];
+    } else if (args[index] == "--output" && index + 1 < args.size()) {
+      output_path = args[++index];
+    } else {
+      std::cerr << "unknown anchors argument: " << args[index] << '\n';
+      return 2;
+    }
+  }
+  if (input_path.empty() || output_path.empty()) {
+    std::cerr << "anchors requires --input FILE and --output FILE\n";
+    return 2;
+  }
+  std::optional<scent::Network> network;
+  if (!net_path.empty()) {
+    std::string error;
+    network = scent::load(net_path, &error);
+    if (!network.has_value()) {
+      std::cerr << "failed to load " << net_path << ": " << error << '\n';
+      return 1;
+    }
+  } else {
+    network = scent::make_default_network();
+  }
+  const bool anchors_enabled =
+      (network->flags & scent::kFlagAnchorsEnabled) != 0;
+  const bool kpk_override =
+      (network->flags & scent::kFlagKpkOverride) != 0;
+  std::ifstream input{input_path};
+  if (!input) {
+    std::cerr << "cannot open " << input_path << '\n';
+    return 1;
+  }
+  std::ofstream output{output_path, std::ios::trunc};
+  if (!output) {
+    std::cerr << "cannot write " << output_path << '\n';
+    return 1;
+  }
+  std::string line;
+  std::size_t line_number = 0;
+  while (std::getline(input, line)) {
+    ++line_number;
+    const std::string trimmed = trim_text(line);
+    if (trimmed.empty() || trimmed[0] == '#') {
+      output << line << '\n';
+      continue;
+    }
+    const std::size_t separator = line.find('|');
+    const std::string fen = trim_text(std::string_view(line).substr(
+        0, separator == std::string::npos ? line.size() : separator));
+    const auto position = trioxide::fen::parse_fen(fen);
+    if (!position.has_value()) {
+      std::cerr << input_path << ':' << line_number << ": invalid FEN\n";
+      return 1;
+    }
+    std::array<trioxide::types::Score,
+               static_cast<std::size_t>(
+                   trioxide::evaluation::kConceptCount)>
+        values{};
+    int override_flag = 0;
+    if (anchors_enabled) {
+      const trioxide::evaluation::ConceptBreakdown breakdown =
+          trioxide::evaluation::evaluate_breakdown(
+              *position, network->anchor_parameters);
+      if (breakdown.endgame_override && kpk_override) {
+        override_flag = 1;
+      }
+      const int sign =
+          position->side_to_move() == trioxide::types::Color::White ? 1 : -1;
+      for (int index = 0; index < trioxide::evaluation::kConceptCount;
+           ++index) {
+        values[static_cast<std::size_t>(index)] =
+            static_cast<trioxide::types::Score>(
+                breakdown.values[static_cast<std::size_t>(index)] * sign);
+      }
+    }
+    output << line << '\t';
+    for (std::size_t index = 0; index < values.size(); ++index) {
+      if (index != 0) {
+        output << ',';
+      }
+      output << values[index];
+    }
+    output << ',' << override_flag << '\n';
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -204,6 +321,9 @@ int main(int argc, char** argv) {
   }
   if (command == "trace") {
     return command_trace(args);
+  }
+  if (command == "anchors") {
+    return command_anchors(args);
   }
   if (command == "--help" || command == "help" || command == "-h") {
     print_usage(std::cout);
