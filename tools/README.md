@@ -407,7 +407,9 @@ SPSA CLI with a fake fastchess, plus the normal match path without `--sprt`.
 The strength gate tests cover presets, pentanomial statistics, SPRT decisions,
 verdict rules, ladder loading and missing-binary skipping, option merging,
 match output parsing, JSON report writing, and fake-engine accept, reject, and
-continue paths.
+continue paths. The tactics gate tests cover position validation, allowed and
+forbidden move encoding, equal alternatives, EvalFile and option plumbing, and
+CLI pass and fail exit codes.
 `tools/nnue/test_nnue.py` covers the training recipe helper and the output
 weight saturation checks in `bullet_export.py`.
 
@@ -439,23 +441,39 @@ or `--tc` instead of `--depth` to change the search control.
 
 ## Tactics checker
 
-`tools/tactics.py` runs 19 known tactical positions through a UCI engine. The
-set covers mates in one and two, back-rank mates, forks, skewers, hanging
-pieces, a pin, and promotion. Each position lists an expected move, and mate
-or centipawn score checks where they apply.
+`tools/tactics.py` runs 28 tactical positions through a UCI engine. Nineteen
+are mate, material, and promotion checks. Nine are loss-derived NNUE
+regression positions taken from three Rudim losses (4dk7BLDt, HB6oQHDL, and
+xjfxm6CC): the 12...c5, 14...Rdf8, and 7.Nxf7 blunders plus six
+Stockfish-vs-Arsenic evaluation-disagreement positions. Stockfish 19 at depth
+20 verified every gate position, with depth 12 and 18 checks for depth
+stability. Each gate position lists `allowed` moves, the Stockfish best moves
+and measured near-equal alternatives, and `forbidden` moves, the played
+blunders and other moves Stockfish ranks clearly worse. The 12...c5 position
+allows e6e5 and h7h6 and forbids c6c5.
 
 ```bash
 tools/tactics.py --engine arsenic
-tools/tactics.py --engine arsenic --depth 8
+tools/tactics.py --engine /path/to/arsenic --eval-file build/nnue/candidate.nnue --depth 12
+tools/tactics.py --engine /path/to/arsenic --option EvalFile=build/nnue/candidate.nnue --option Hash=64 --depth 12
 tools/tactics.py --engine stockfish --depth 12
 tools/tactics.py --engine arsenic --movetime 500
 tools/tactics.py --list
 ```
 
 The engine argument accepts the same values as `tools/match.py`. Without
-`--movetime` the checker searches to depth 8. It prints PASS or FAIL per
-position with the returned move and score, then a summary line. The exit code
-is 0 when all positions pass and 1 otherwise.
+`--movetime` the checker searches to depth 8. `--option NAME=VALUE` is
+repeatable and sends `setoption` after `uci` and before `isready`;
+`--eval-file PATH` sets `EvalFile` to a TROXNNUE network and rejects a missing
+file. Both options appear in the engine header line. The checker validates
+every FEN and checks that allowed and forbidden moves are legal and disjoint
+before the engine starts. It prints PASS or FAIL per position with the
+returned move, score, and allowed or forbidden move details, then a summary
+line and a `Gate: PASS` or `Gate: FAIL` line. The exit code is 0 when every
+position passes, 1 when any position fails, and 2 on an engine error. For
+network promotion, run the tactics gate with the candidate network through
+`--eval-file` alongside match evidence and require a passing gate before
+promotion.
 
 ## Benchmark
 
