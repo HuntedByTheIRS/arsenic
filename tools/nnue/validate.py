@@ -41,6 +41,7 @@ if _SCENT_DIR not in sys.path:
 from scent_schema import (  # noqa: E402
     MAX_ACTIVE_ROWS,
     OUTPUT_DENOMINATOR,
+    PIECE_TYPE as SCENT_PIECE_TYPE,
     active_rows as schema_active_rows,
 )
 
@@ -192,7 +193,6 @@ def _trunc_div(values: np.ndarray, divisor: int) -> np.ndarray:
 
 
 SCENT_MAGIC = b"SCENTNN\0"
-SCENT_PIECE_TYPE = {"p": 0, "n": 1, "b": 2, "r": 3, "q": 4, "k": 5}
 
 
 def scent_parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
@@ -352,7 +352,7 @@ class ScentNetwork:
             pieces_count[index] = len(pieces)
             buckets[index] = scent_output_bucket(len(pieces), self.output_buckets)
             signs[index] = 1 if white else -1
-        max_rows = 64
+        max_rows = MAX_ACTIVE_ROWS
         idx_stm = np.full((count, max_rows), self.input_count, dtype=np.int64)
         idx_ntm = np.full((count, max_rows), self.input_count, dtype=np.int64)
         for index, (pieces, white) in enumerate(zip(pieces_list, white_to_move)):
