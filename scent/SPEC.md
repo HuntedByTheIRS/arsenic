@@ -158,7 +158,7 @@ Because blocks are sparse and owned, the cost of adding a concept is its own sma
 
 ## v1 scope
 
-v1 carries interpretability, debugging, and the anchored initialization, with endgame health as a minor goal. It uses piece-square rows, piece-count one-hots, and a side-to-move constant, each declared as a feature group.
+v1 carries interpretability, debugging, and the anchored initialization, with endgame health as a minor goal. From here v1 focuses on a solid foundational structure and refining it for this version and the improvements to come. NPS parity and short-time-control performance are v2 goals. It uses piece-square rows, piece-count one-hots, and a side-to-move constant, each declared as a feature group.
 
 Concepts and owned features:
 
@@ -184,9 +184,9 @@ v1 gates:
 - anchor identity exact over mixed positions, KPK positions, castling, en passant, promotions, and the curated suites;
 - trace terms sum to the score on every evaluated test position, including KPK overrides and nonzero `eval_scale_permille`;
 - invariant suite passes from zero init and after training;
-- leaf cost measured first: report ns for the HCE breakdown plus residuals and set the NPS gate from that measurement, with the residual block overhead alone held to parity with a v4 block of equal width;
+- leaf cost measured first: report ns for the HCE breakdown plus residuals; the residual NPS parity gate and short-time-control performance gate move to v2 while v1 focuses on foundational structure and refinement;
 - holdout cp MAE within 1.5 cp of the v4 512 control at equal labels;
-- match result against the v4 512 control at matched nodes and short time control; the embedded v5 network is a separate benchmark, not a v1 gate;
+- match result against the v4 512 control at matched nodes; the embedded v5 network is a separate benchmark, not a v1 gate;
 - tactics gate passes;
 - endgame slice metrics reported per concept by phase and not worse than the v4 control;
 
@@ -194,7 +194,7 @@ If a matched match at 1600 games or an SPRT against the v4 control shows a loss 
 
 ## v2 scope
 
-v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, an endgame weakness target, and quantization-error control.
+v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, an endgame weakness target, quantization-error control, and NPS and short-time-control performance work. v2 owns the anchored NPS parity gate, the short-time-control match gate, and reducing the unique-position anchor breakdown cost; v1 keeps leaf timing reports as baselines.
 
 New feature groups, extracted by the same bitboard logic the handcrafted evaluator already runs: pawn structure flags per pawn, king zone attacker counts and shield files, safe mobility histograms per piece type, outpost and trapped piece flags, hanging and overloaded defender flags, space counts, and central pawn structure. Each group gets an extractor ID and a version in the feature group table, and is assigned to one concept. New candidate concepts such as `threats` or `space` are added only after the residual analyzer ranks a cluster that needs them. The `activity` concept gets a real block at this point.
 
@@ -210,7 +210,7 @@ Training and data changes: outcome-calibrated scale stored in the file header, d
 
 Tooling: `scent audit` and `scent diff` are in place, as are `validate.py` concept metrics split by phase and an endgame slice. Remaining v2 tooling is the `scent residual` analyzer, `scent ledger` concept experiment records, truth-slice metrics, and Trioxide Test validation, submission, and promotion support for SCENT files. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
 
-v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, a per-concept quantization drift report within threshold, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
+v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, a per-concept quantization drift report within threshold, an anchored NPS gate and short-time-control gate passed, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
 
 ## File format
 

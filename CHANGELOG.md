@@ -24,6 +24,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Changed
 
+- SCENT v1 scope now focuses on a solid foundational structure and refining it for the current version and future improvements. Anchored NPS parity and short-time-control performance gates move to v2; v1 keeps leaf timing and the 2+0.02 match as baselines.
 - Renamed the format, CLI, directory, extensions, magic bytes, TTest manifest fields and routes, helper flags, documentation, and tests to AXCP: `axcp/`, `axcp` binary, `.axcp` shards, `.axcpm` models, `AXCP`/`AXCM`/`AXCPEND` magic, `axcp_*` manifest fields, and `/selfplay/axcp/` routes. Schema 4 and schemas 1 to 3 keep their layouts; old pre-AXCP files and paths are no longer read (`b4b9bdb`).
 - Trioxide Test reuses the model already published in `axcp/manifest.json` when it appends self-play shards, so an existing schema 2 dataset keeps accepting batches while new datasets start on schema 4 (`43e14bd`).
 - Rebuilt `tools/arsenic_book.bin` from the curated opening tree at Stockfish depth 18 with a 10 cp margin: 1687 entries in 26992 bytes, top-weight mean loss 1.34 cp and worst offered move 23 cp over the 59-line sample, against 14657 entries and 110 moves at or above 50 cp loss in the old Komodo book. `tools/gen_book.py` adds `--openings-limit`, uses the stronger defaults, and makes `--verify` reject banned trap entries (`e808862`).
