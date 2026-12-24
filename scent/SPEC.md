@@ -224,7 +224,7 @@ Residual arithmetic reuses the v4 dual-perspective integer path per block: SCReL
 
 Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection weights, scalar weights. The loader validates concept indices in range and distinct, rank within the cap, positive bounds, and matching weight counts.
 
-Loader validation also checks: nonzero per-bucket bounds, nonzero `active_buckets`, hidden widths within the existing cap (zero allowed only for anchor-only concepts), total hidden within the configured sum cap, anchor snapshot schema and size, calibration map schema and size when present, `eval_scale_q8` nonzero, and KPK override consistency with the anchor snapshot.
+Loader validation also checks: nonnegative per-bucket bounds (positive when the concept has nonzero hidden width), nonzero `active_buckets`, hidden widths within the existing cap (zero allowed only for anchor-only concepts), total hidden within the configured sum cap, anchor snapshot schema and size, calibration map schema and size when present, `eval_scale_q8` nonzero, and KPK override consistency with the anchor snapshot.
 
 The prototype currently writes `interaction_count = 0` and `calibration_count = 0`; interaction records and calibration maps stay reserved until their fixed layouts are specified.
 
