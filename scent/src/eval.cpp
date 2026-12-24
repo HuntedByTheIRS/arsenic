@@ -476,19 +476,32 @@ struct IncrementalEvaluator::Impl {
     std::memcpy(dst_base, src_base,
                 stride * sizeof(std::int16_t));
     for (int perspective = 0; perspective < 2; ++perspective) {
-      struct RowUpdate {
-        int row;
-        std::int8_t sign;
-      };
-      std::array<RowUpdate, 32> updates{};
-      int update_count = 0;
-      const auto add_update = [&](int row, std::int8_t sign) {
-        if (row < 0 || row >= static_cast<int>(row_owner.size()) ||
-            update_count >= static_cast<int>(updates.size())) {
+      const auto apply_row = [&](int row, int sign) {
+        if (row < 0 || row >= static_cast<int>(row_owner.size())) {
           return;
         }
-        updates[static_cast<std::size_t>(update_count++)] =
-            RowUpdate{row, sign};
+        const int owner = row_owner[static_cast<std::size_t>(row)];
+        if (owner < 0) {
+          return;
+        }
+        const int hidden = concept_hidden[static_cast<std::size_t>(owner)];
+        if (hidden == 0) {
+          return;
+        }
+        const Concept& block = net.concepts[static_cast<std::size_t>(owner)];
+        const int local = row_local[static_cast<std::size_t>(row)];
+        const std::int16_t* weights =
+            block.feature_weights.data() +
+            static_cast<std::size_t>(local) *
+                static_cast<std::size_t>(hidden);
+        std::int16_t* dst =
+            dst_base + static_cast<std::size_t>(perspective) * total_hidden +
+            concept_offset[static_cast<std::size_t>(owner)];
+        if (sign >= 0) {
+          kernels::add_row16(dst, weights, hidden);
+        } else {
+          kernels::subtract_row16(dst, weights, hidden);
+        }
       };
       for (int change_index = 0; change_index < node.change_count;
            ++change_index) {
@@ -497,14 +510,14 @@ struct IncrementalEvaluator::Impl {
         const Piece old_piece = static_cast<Piece>(change.old_piece);
         const Piece new_piece = static_cast<Piece>(change.new_piece);
         if (old_piece != Piece::None) {
-          add_update(piece_square_row(old_piece, change.square,
-                                      perspective == 0),
-                     -1);
+          apply_row(piece_square_row(old_piece, change.square,
+                                     perspective == 0),
+                    -1);
         }
         if (new_piece != Piece::None) {
-          add_update(piece_square_row(new_piece, change.square,
-                                      perspective == 0),
-                     1);
+          apply_row(piece_square_row(new_piece, change.square,
+                                     perspective == 0),
+                    1);
         }
       }
       const int count_base = perspective * 12;
@@ -517,35 +530,8 @@ struct IncrementalEvaluator::Impl {
             node.counts[static_cast<std::size_t>(count_base + relative_type)],
             10);
         if (old_bucket != new_bucket) {
-          add_update(kMaterialOffset + relative_type * 11 + old_bucket, -1);
-          add_update(kMaterialOffset + relative_type * 11 + new_bucket, 1);
-        }
-      }
-      for (int update_index = 0; update_index < update_count;
-           ++update_index) {
-        const RowUpdate& update =
-            updates[static_cast<std::size_t>(update_index)];
-        const int owner = row_owner[static_cast<std::size_t>(update.row)];
-        if (owner < 0) {
-          continue;
-        }
-        const int hidden = concept_hidden[static_cast<std::size_t>(owner)];
-        if (hidden == 0) {
-          continue;
-        }
-        const Concept& block = net.concepts[static_cast<std::size_t>(owner)];
-        const int local = row_local[static_cast<std::size_t>(update.row)];
-        const std::int16_t* weights =
-            block.feature_weights.data() +
-            static_cast<std::size_t>(local) *
-                static_cast<std::size_t>(hidden);
-        std::int16_t* dst =
-            dst_base + static_cast<std::size_t>(perspective) * total_hidden +
-            concept_offset[static_cast<std::size_t>(owner)];
-        if (update.sign >= 0) {
-          kernels::add_row16(dst, weights, hidden);
-        } else {
-          kernels::subtract_row16(dst, weights, hidden);
+          apply_row(kMaterialOffset + relative_type * 11 + old_bucket, -1);
+          apply_row(kMaterialOffset + relative_type * 11 + new_bucket, 1);
         }
       }
     }

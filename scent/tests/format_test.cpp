@@ -320,6 +320,22 @@ int main() {
   run_incremental_sequence("4k3/8/8/8/4P3/8/8/4K1N1 w - - 0 1",
                            {"e4e5"}, residual_scaled);
 
+  // A network whose worst-case accumulator sum exceeds int16 must take the
+  // int32 stack fallback and still match stateless evaluation.
+  Network int32_stack = residual_net;
+  for (auto& block : int32_stack.concepts) {
+    if (block.hidden == 0) {
+      continue;
+    }
+    std::fill(block.feature_weights.begin(), block.feature_weights.end(),
+              static_cast<std::int16_t>(1000));
+  }
+  run_incremental_sequence(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      {"e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6",
+       "e1g1", "g8f6", "d2d4", "e5d4"},
+      int32_stack);
+
   // Round trip a network with weights and non-zero residual arrays.
   const std::vector<std::uint8_t> residual_bytes = serialize(residual_net);
   check(!residual_bytes.empty(), "residual network serializes");
