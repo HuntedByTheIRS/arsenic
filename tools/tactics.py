@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Tactics regression checker for Arsenic, Ratsbane, and Stockfish.
+"""Tactics regression gate for Arsenic, Ratsbane, and Stockfish.
 
 Runs a fixed set of FEN positions through a UCI engine and checks that the
-engine returns the expected move. Mate positions also check that the reported
+engine returns an allowed move. Mate positions also check that the reported
 score is a mate within the stated distance, and winning material positions
 check a minimum centipawn score.
+
+The set includes loss-derived NNUE regression positions from three Rudim
+losses. Each gate position lists allowed moves, which include equal
+alternatives measured with Stockfish, and forbidden moves, which are the
+blunders played in those games or other moves Stockfish ranks clearly worse.
+A candidate network can be tested through the EvalFile engine option.
 
 Only the Python standard library is required. The UCI process wrapper and
 engine resolution are shared with tools/match.py.
@@ -13,6 +19,8 @@ Examples:
   tools/tactics.py --engine arsenic
   tools/tactics.py --engine arsenic --depth 8
   tools/tactics.py --engine stockfish --movetime 500
+  tools/tactics.py --engine build/arsenic/arsenic --eval-file net.nnue --depth 12
+  tools/tactics.py --engine build/arsenic/arsenic --option EvalFile=net.nnue
   tools/tactics.py --list
 """
 
@@ -143,11 +151,70 @@ TACTICS: list[dict] = [
         "moves": ("d5c6", "b5c6"),
         "min_cp": 100,
     },
+    {
+        "name": "Rudim loss 4dk7BLDt: 12...c5 blunder",
+        "fen": "r2q1rk1/1b1n1ppp/p1pbpn2/1p4N1/3PP3/2N5/PPQ1BPPP/R1B2RK1 b - - 0 12",
+        "allowed": ("e6e5", "h7h6"),
+        "forbidden": ("c6c5",),
+    },
+    {
+        "name": "Rudim loss HB6oQHDL: 14...Rdf8 blunder",
+        "fen": "1k1r3r/1ppq2pp/2nbp3/p2np1B1/PPB1N3/2PP4/5PPP/R2Q1RK1 b - - 1 14",
+        "allowed": ("d6e7", "a5b4"),
+        "forbidden": ("d8f8",),
+    },
+    {
+        "name": "Rudim loss xjfxm6CC: 7.Nxf7 blunder",
+        "fen": "r1b1k2r/ppppqppp/5n2/2b1N3/2BnP3/2N5/PPPP1PPP/R1BQK2R w KQkq - 1 7",
+        "allowed": ("e5f3", "e5d3"),
+        "forbidden": ("e5f7",),
+    },
+    {
+        "name": "SF/Arsenic disagreement HB6oQHDL: 13...a5",
+        "fen": "1k1r3r/1ppq2pp/p1nbp3/3np3/PPB1N3/2PP4/5PPP/R1BQ1RK1 b - b3 0 13",
+        "allowed": ("c6e7",),
+        "forbidden": ("a6a5",),
+    },
+    {
+        "name": "SF/Arsenic disagreement 4dk7BLDt: 23...d3",
+        "fen": "r1r3k1/5pp1/p3p2p/1p6/3pb3/8/PP1BBPP1/2R2RK1 b - - 3 23",
+        "allowed": ("g7g5", "f7f6", "e4d5"),
+        "forbidden": ("d4d3",),
+    },
+    {
+        "name": "SF/Arsenic disagreement HB6oQHDL: 14.Bg5",
+        "fen": "1k1r3r/1ppq2pp/2nbp3/p2np3/PPB1N3/2PP4/5PPP/R1BQ1RK1 w - - 0 14",
+        "allowed": ("c4b5",),
+        "forbidden": ("c1g5", "b4b5"),
+    },
+    {
+        "name": "SF/Arsenic disagreement HB6oQHDL: 24.Bb6",
+        "fen": "1k5r/1p3rp1/2q1pn1p/B1P1p3/P7/8/2Q2PPP/R4RK1 w - - 1 24",
+        "allowed": ("a5c3",),
+        "forbidden": ("a5b6", "a1b1"),
+    },
+    {
+        "name": "SF/Arsenic disagreement HB6oQHDL: 56...Qe6",
+        "fen": "kn4r1/3q2r1/1B6/P2R2p1/3Q4/7P/5PP1/2R3K1 b - - 22 56",
+        "allowed": ("b8c6", "d7f7"),
+        "forbidden": ("d7e6", "d7b7"),
+    },
+    {
+        "name": "SF/Arsenic disagreement HB6oQHDL: 25...Qxe4",
+        "fen": "1k5r/1p1n1rp1/1Bq1p2p/2P1p3/P7/8/1Q3PPP/R4RK1 b - - 4 25",
+        "allowed": ("e5e4", "h8f8", "f7f5", "f7f4", "h8c8"),
+        "forbidden": ("c6e4",),
+    },
 ]
 
 
-def validate_tactics() -> None:
-    for test in TACTICS:
+def allowed_moves(test: dict) -> tuple[str, ...]:
+    moves = test.get("allowed") or test.get("moves") or (test["move"],)
+    return tuple(moves)
+
+
+def validate_tactics(entries: list[dict] | None = None) -> None:
+    for test in TACTICS if entries is None else entries:
         try:
             board = match.Board.from_fen(test["fen"])
         except ValueError as exc:
@@ -157,12 +224,22 @@ def validate_tactics() -> None:
             raise SystemExit(
                 f"error: {test['name']}: non-moving side is already in check"
             )
-        expected = test.get("moves") or (test["move"],)
+        expected = allowed_moves(test)
+        forbidden = tuple(test.get("forbidden", ()))
         legal = {match.move_to_uci(move) for move in board.legal_moves()}
         for move in expected:
             if move not in legal:
                 raise SystemExit(
                     f"error: {test['name']}: expected move {move} is not legal"
+                )
+        for move in forbidden:
+            if move in expected:
+                raise SystemExit(
+                    f"error: {test['name']}: move {move} is both allowed and forbidden"
+                )
+            if move not in legal:
+                raise SystemExit(
+                    f"error: {test['name']}: forbidden move {move} is not legal"
                 )
 
 
@@ -211,7 +288,8 @@ def run_test(
 
     tokens = best_line.strip().split()
     best = tokens[1].lower() if len(tokens) >= 2 else "(none)"
-    expected = test.get("moves") or (test["move"],)
+    expected = allowed_moves(test)
+    forbidden = tuple(test.get("forbidden", ()))
     score_kind, score_value = parse_score(infos)
     if score_kind and score_value is not None:
         if score_kind == "mate":
@@ -221,6 +299,11 @@ def run_test(
     else:
         score_text = "no score"
 
+    if best in forbidden:
+        return (
+            False,
+            f"bestmove {best} is forbidden, allowed {'/'.join(expected)} ({score_text})",
+        )
     if best not in expected:
         return False, f"bestmove {best}, expected {'/'.join(expected)} ({score_text})"
 
@@ -247,8 +330,10 @@ def run_test(
 def list_tactics() -> None:
     print(f"Tactics positions ({len(TACTICS)}):")
     for index, test in enumerate(TACTICS, 1):
-        expected = test.get("moves") or (test["move"],)
+        expected = allowed_moves(test)
         requirement = " or ".join(expected)
+        if "forbidden" in test:
+            requirement += f"; forbidden {'/'.join(test['forbidden'])}"
         if "mate" in test:
             requirement += f", mate <= {test['mate']}"
         if "min_cp" in test:
@@ -270,6 +355,19 @@ def build_parser() -> argparse.ArgumentParser:
         default="arsenic",
         metavar="ENGINE",
         help="engine: path, arsenic, ratsbane, or stockfish (default: arsenic)",
+    )
+    parser.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="repeatable UCI engine option, for example EvalFile=net.nnue",
+    )
+    parser.add_argument(
+        "--eval-file",
+        metavar="PATH",
+        default=None,
+        help="test a TROXNNUE network by setting the EvalFile option",
     )
     parser.add_argument(
         "--depth",
@@ -298,6 +396,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def build_options(raw_options: list[str], eval_file: str | None) -> list[tuple[str, str]]:
+    options = [match.parse_option(option) for option in raw_options]
+    if eval_file is not None:
+        path = Path(eval_file).expanduser()
+        if not path.is_file():
+            raise SystemExit(f"error: eval file not found: {eval_file}")
+        options = [
+            (name, value) for name, value in options if name.lower() != "evalfile"
+        ]
+        options.append(("EvalFile", str(path)))
+    return options
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -313,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("error: --movetime must be positive")
 
     validate_tactics()
+    options = build_options(args.option, args.eval_file)
     spec = match.resolve_engine(args.engine)
     if args.movetime is not None:
         go_command = f"go movetime {args.movetime}"
@@ -324,8 +436,13 @@ def main(argv: list[str] | None = None) -> int:
         timeout = args.timeout or 30.0
         control_text = f"depth {depth}"
 
-    engine = match.Engine(spec.label, spec.path)
-    print(f"Engine: {spec.label} ({spec.path}), {control_text}")
+    engine = match.Engine(spec.label, spec.path, options)
+    option_text = ""
+    if options:
+        option_text = ", options: " + ", ".join(
+            f"{name}={value}" for name, value in options
+        )
+    print(f"Engine: {spec.label} ({spec.path}), {control_text}{option_text}")
     passed = 0
     failed = 0
     start = time.monotonic()
@@ -352,7 +469,9 @@ def main(argv: list[str] | None = None) -> int:
         f"Summary: {passed} passed, {failed} failed of {len(TACTICS)} "
         f"in {time.monotonic() - start:.1f}s"
     )
-    return 0 if failed == 0 and passed == len(TACTICS) else 1
+    passed_gate = failed == 0 and passed == len(TACTICS)
+    print(f"Gate: {'PASS' if passed_gate else 'FAIL'}")
+    return 0 if passed_gate else 1
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ import labels  # noqa: E402
 import match  # noqa: E402
 import openings_to_epd  # noqa: E402
 import spsa  # noqa: E402
+import tactics  # noqa: E402
 
 
 FAKE_ENGINE_SOURCE = r'''#!/usr/bin/env python3
@@ -1823,6 +1824,334 @@ class ToolsSmokeTests(unittest.TestCase):
             labels.nonmate_mask(scores, 10000),
             [False, False, True, True, True, False, False],
         )
+
+
+FAKE_TACTICS_ENGINE_SOURCE = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+
+sys.path.insert(0, __TOOLS_DIR__)
+
+import match
+
+
+def main():
+    log_path = os.environ.get("FAKE_TACTICS_OPTION_LOG")
+    map_path = os.environ.get("FAKE_TACTICS_MAP")
+    mapping = {}
+    if map_path:
+        with open(map_path, encoding="utf-8") as handle:
+            mapping = json.load(handle)
+    board = match.Board.startpos()
+    current_fen = ""
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        tokens = line.split()
+        if line == "uci":
+            print("id name FakeTactics", flush=True)
+            print("uciok", flush=True)
+        elif tokens[0] == "setoption":
+            if log_path:
+                with open(log_path, "a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+        elif line == "isready":
+            print("readyok", flush=True)
+        elif tokens[0] == "position":
+            if len(tokens) > 1 and tokens[1] == "startpos":
+                board = match.Board.startpos()
+                current_fen = ""
+            elif len(tokens) > 1 and tokens[1] == "fen":
+                idx = tokens.index("moves") if "moves" in tokens else len(tokens)
+                current_fen = " ".join(tokens[2:idx])
+                board = match.Board.from_fen(current_fen)
+        elif tokens[0] == "go":
+            entry = mapping.get(current_fen)
+            if isinstance(entry, dict):
+                move = entry["move"]
+                info = entry["info"]
+            elif isinstance(entry, str):
+                move = entry
+                info = f"info depth 1 score cp 0 pv {move}"
+            else:
+                legal = board.legal_moves()
+                move = match.move_to_uci(legal[0]) if legal else "(none)"
+                info = f"info depth 1 score cp 0 pv {move}"
+            print(info, flush=True)
+            print(f"bestmove {move}", flush=True)
+        elif line == "quit":
+            break
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+class TacticsGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tempdir = tempfile.TemporaryDirectory()
+        cls.temp = Path(cls.tempdir.name)
+        cls.fake_engine = cls.temp / "fake_tactics_engine.py"
+        source = FAKE_TACTICS_ENGINE_SOURCE.replace(
+            "__TOOLS_DIR__", repr(str(TOOLS))
+        )
+        cls.fake_engine.write_text(source, encoding="utf-8")
+        cls.fake_engine.chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tempdir.cleanup()
+
+    def run_tool(self, script: str, args: list[str], env: dict | None = None,
+                 timeout: float = 120.0) -> subprocess.CompletedProcess:
+        full_env = os.environ.copy()
+        if env:
+            full_env.update(env)
+        return subprocess.run(
+            [sys.executable, str(TOOLS / script), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=full_env,
+            check=False,
+        )
+
+    def test_tactics_positions_and_validation(self) -> None:
+        tactics.validate_tactics()
+        self.assertEqual(len(tactics.TACTICS), 28)
+        loss_fens = {
+            "r2q1rk1/1b1n1ppp/p1pbpn2/1p4N1/3PP3/2N5/PPQ1BPPP/R1B2RK1 b - - 0 12": "c6c5",
+            "1k1r3r/1ppq2pp/2nbp3/p2np1B1/PPB1N3/2PP4/5PPP/R2Q1RK1 b - - 1 14": "d8f8",
+            "r1b1k2r/ppppqppp/5n2/2b1N3/2BnP3/2N5/PPPP1PPP/R1BQK2R w KQkq - 1 7": "e5f7",
+        }
+        by_fen = {test["fen"]: test for test in tactics.TACTICS}
+        for fen, forbidden in loss_fens.items():
+            self.assertIn(fen, by_fen)
+            self.assertIn("allowed", by_fen[fen])
+            self.assertIn(forbidden, by_fen[fen]["forbidden"])
+        gate_tests = [test for test in tactics.TACTICS if "forbidden" in test]
+        self.assertGreaterEqual(len(gate_tests), 9)
+        for test in gate_tests:
+            self.assertTrue(test["allowed"])
+            self.assertTrue(test["forbidden"])
+            self.assertFalse(set(test["allowed"]) & set(test["forbidden"]))
+
+        with self.assertRaises(SystemExit):
+            tactics.validate_tactics(
+                [
+                    {
+                        "name": "overlap",
+                        "fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+                        "allowed": ("e1e2",),
+                        "forbidden": ("e1e2",),
+                    }
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            tactics.validate_tactics(
+                [
+                    {
+                        "name": "illegal forbidden",
+                        "fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+                        "allowed": ("e1e2",),
+                        "forbidden": ("a1a2",),
+                    }
+                ]
+            )
+
+    def test_tactics_run_test_allowed_and_forbidden(self) -> None:
+        class StubEngine:
+            def __init__(self, lines: list[str]):
+                self.lines = list(lines)
+
+            def send(self, command: str) -> None:
+                pass
+
+            def wait_for(self, predicate, timeout: float, what: str) -> str:
+                for line in self.lines:
+                    if predicate(line):
+                        return line
+                raise AssertionError("missing bestmove")
+
+        gate_test = {
+            "name": "gate",
+            "fen": "r2q1rk1/1b1n1ppp/p1pbpn2/1p4N1/3PP3/2N5/PPQ1BPPP/R1B2RK1 b - - 0 12",
+            "allowed": ("e6e5", "h7h6"),
+            "forbidden": ("c6c5",),
+        }
+        ok, detail = tactics.run_test(
+            StubEngine(["info depth 1 score cp -9 pv e6e5", "bestmove e6e5"]),
+            gate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertTrue(ok, detail)
+        ok, detail = tactics.run_test(
+            StubEngine(["info depth 1 score cp -9 pv h7h6", "bestmove h7h6"]),
+            gate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertTrue(ok, detail)
+        ok, detail = tactics.run_test(
+            StubEngine(["info depth 1 score cp 26 pv c6c5", "bestmove c6c5"]),
+            gate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertFalse(ok)
+        self.assertIn("forbidden", detail)
+        ok, detail = tactics.run_test(
+            StubEngine(["bestmove d6c7"]),
+            gate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertFalse(ok)
+        self.assertIn("expected", detail)
+
+        mate_test = {
+            "name": "mate",
+            "fen": "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+            "allowed": ("a1a8",),
+            "forbidden": ("a1a7",),
+            "mate": 1,
+        }
+        ok, detail = tactics.run_test(
+            StubEngine(["info score mate 1 pv a1a8", "bestmove a1a8"]),
+            mate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertTrue(ok, detail)
+        ok, detail = tactics.run_test(
+            StubEngine(["info score mate 1 pv a1a7", "bestmove a1a7"]),
+            mate_test,
+            "go depth 1",
+            5.0,
+        )
+        self.assertFalse(ok)
+        self.assertIn("forbidden", detail)
+
+    def test_tactics_build_options_and_eval_file(self) -> None:
+        net = self.temp / "candidate.nnue"
+        net.write_bytes(b"TROXNNUE")
+        self.assertEqual(tactics.build_options([], None), [])
+        self.assertEqual(
+            tactics.build_options(["Hash=64"], None), [("Hash", "64")]
+        )
+        self.assertEqual(
+            tactics.build_options(
+                ["EvalFile=old.nnue", "Hash=64"], str(net)
+            ),
+            [("Hash", "64"), ("EvalFile", str(net))],
+        )
+        with self.assertRaises(SystemExit):
+            tactics.build_options(["BadOption"], None)
+        with self.assertRaises(SystemExit):
+            tactics.build_options([], str(self.temp / "missing.nnue"))
+
+        args = tactics.build_parser().parse_args(
+            ["--option", "Hash=32", "--eval-file", str(net), "--depth", "4"]
+        )
+        self.assertEqual(args.option, ["Hash=32"])
+        self.assertEqual(args.eval_file, str(net))
+        self.assertEqual(args.depth, 4)
+
+    def test_tactics_cli_eval_file_and_gate_exit_codes(self) -> None:
+        net = self.temp / "candidate.nnue"
+        net.write_bytes(b"TROXNNUE")
+        option_log = self.temp / "tactics_options.log"
+        if option_log.exists():
+            option_log.unlink()
+        mapping_path = self.temp / "tactics_map.json"
+        allowed_map = {}
+        for test in tactics.TACTICS:
+            move = tactics.allowed_moves(test)[0]
+            if "mate" in test:
+                info = f"info depth 1 score mate {test['mate']} pv {move}"
+            elif "min_cp" in test:
+                info = f"info depth 1 score cp {test['min_cp']} pv {move}"
+            else:
+                info = f"info depth 1 score cp 0 pv {move}"
+            allowed_map[test["fen"]] = {"move": move, "info": info}
+        mapping_path.write_text(json.dumps(allowed_map), encoding="utf-8")
+
+        proc = self.run_tool(
+            "tactics.py",
+            [
+                "--engine",
+                str(self.fake_engine),
+                "--depth",
+                "1",
+                "--eval-file",
+                str(net),
+                "--option",
+                "Hash=32",
+            ],
+            env={
+                "FAKE_TACTICS_MAP": str(mapping_path),
+                "FAKE_TACTICS_OPTION_LOG": str(option_log),
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Gate: PASS", proc.stdout)
+        self.assertIn("28 passed, 0 failed", proc.stdout)
+        self.assertIn(f"EvalFile={net}", proc.stdout)
+        logged = option_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn(f"setoption name EvalFile value {net}", logged)
+        self.assertIn("setoption name Hash value 32", logged)
+
+        c5_fen = (
+            "r2q1rk1/1b1n1ppp/p1pbpn2/1p4N1/3PP3/2N5/PPQ1BPPP/R1B2RK1 "
+            "b - - 0 12"
+        )
+        bad_map = dict(allowed_map)
+        bad_map[c5_fen] = {
+            "move": "c6c5",
+            "info": "info depth 1 score cp 26 pv c6c5",
+        }
+        mapping_path.write_text(json.dumps(bad_map), encoding="utf-8")
+        proc = self.run_tool(
+            "tactics.py",
+            [
+                "--engine",
+                str(self.fake_engine),
+                "--depth",
+                "1",
+                "--timeout",
+                "10",
+            ],
+            env={"FAKE_TACTICS_MAP": str(mapping_path)},
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("Gate: FAIL", proc.stdout)
+        self.assertIn("12...c5 blunder", proc.stdout)
+        self.assertIn("forbidden", proc.stdout)
+        self.assertIn("27 passed, 1 failed", proc.stdout)
+
+        proc = self.run_tool(
+            "tactics.py",
+            [
+                "--engine",
+                str(self.fake_engine),
+                "--depth",
+                "1",
+                "--eval-file",
+                str(self.temp / "missing.nnue"),
+            ],
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("eval file not found", proc.stderr)
+
+        proc = self.run_tool("tactics.py", ["--list"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Tactics positions (28):", proc.stdout)
+        self.assertIn("forbidden c6c5", proc.stdout)
 
 
 if __name__ == "__main__":
