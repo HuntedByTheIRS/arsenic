@@ -114,6 +114,89 @@ void run_checks() {
       expected[static_cast<std::size_t>(index)] -= row[static_cast<std::size_t>(index)];
     }
     check(dst == expected, "subtract_row matches scalar reference");
+    std::vector<std::int16_t> stm16(static_cast<std::size_t>(hidden));
+    std::vector<std::int16_t> ntm16(static_cast<std::size_t>(hidden));
+    for (int index = 0; index < hidden; ++index) {
+      stm16[static_cast<std::size_t>(index)] = static_cast<std::int16_t>(
+          stm[static_cast<std::size_t>(index)]);
+      ntm16[static_cast<std::size_t>(index)] = static_cast<std::int16_t>(
+          ntm[static_cast<std::size_t>(index)]);
+    }
+    for (const bool narrow : {true, false}) {
+      std::vector<std::int16_t> weights(static_cast<std::size_t>(2) * hidden);
+      for (int index = 0; index < 2 * hidden; ++index) {
+        if (narrow) {
+          weights[static_cast<std::size_t>(index)] =
+              static_cast<std::int16_t>(
+                  static_cast<int>(next_random(state) % 255) - 127);
+        } else {
+          weights[static_cast<std::size_t>(index)] =
+              static_cast<std::int16_t>(
+                  static_cast<int>(next_random(state) % 40001) - 20000);
+        }
+      }
+      for (const std::int32_t scale : scales) {
+        for (const std::int32_t bias : biases) {
+          for (const std::int32_t bound : bounds) {
+            const std::int32_t expected_output = reference_dual_output(
+                stm.data(), ntm.data(), weights.data(), hidden, bias,
+                static_cast<std::uint32_t>(scale), bound);
+            const std::int32_t actual_output = dual_output16(
+                stm16.data(), ntm16.data(), weights.data(), hidden, bias,
+                static_cast<std::uint32_t>(scale), bound, narrow);
+            check(actual_output == expected_output,
+                  "dual_output16 matches scalar reference");
+          }
+        }
+      }
+    }
+    std::vector<std::int16_t> dst16(static_cast<std::size_t>(hidden));
+    std::vector<std::int16_t> expected16(static_cast<std::size_t>(hidden));
+    std::vector<std::int16_t> row16(static_cast<std::size_t>(hidden));
+    for (int index = 0; index < hidden; ++index) {
+      dst16[static_cast<std::size_t>(index)] = static_cast<std::int16_t>(
+          static_cast<int>(next_random(state) % 10000) - 5000);
+      expected16[static_cast<std::size_t>(index)] =
+          dst16[static_cast<std::size_t>(index)];
+      row16[static_cast<std::size_t>(index)] = static_cast<std::int16_t>(
+          static_cast<int>(next_random(state) % 4001) - 2000);
+    }
+    add_row16(dst16.data(), row16.data(), hidden);
+    for (int index = 0; index < hidden; ++index) {
+      expected16[static_cast<std::size_t>(index)] =
+          static_cast<std::int16_t>(
+              expected16[static_cast<std::size_t>(index)] +
+              row16[static_cast<std::size_t>(index)]);
+    }
+    check(dst16 == expected16, "add_row16 matches scalar reference");
+    subtract_row16(dst16.data(), row16.data(), hidden);
+    for (int index = 0; index < hidden; ++index) {
+      expected16[static_cast<std::size_t>(index)] =
+          static_cast<std::int16_t>(
+              expected16[static_cast<std::size_t>(index)] -
+              row16[static_cast<std::size_t>(index)]);
+    }
+    check(dst16 == expected16, "subtract_row16 matches scalar reference");
+    std::vector<std::int16_t> copy_src(static_cast<std::size_t>(hidden));
+    for (int index = 0; index < hidden; ++index) {
+      copy_src[static_cast<std::size_t>(index)] = static_cast<std::int16_t>(
+          static_cast<int>(next_random(state) % 2001) - 1000);
+    }
+    std::vector<std::int16_t> copy_dst(static_cast<std::size_t>(hidden));
+    std::vector<std::int16_t> copy_expected(static_cast<std::size_t>(hidden));
+    const std::int16_t* rows[3] = {row16.data(), dst16.data(), row16.data()};
+    const std::int8_t signs[3] = {1, -1, 1};
+    copy_add_rows16(copy_dst.data(), copy_src.data(), rows, signs, 3, hidden);
+    for (int index = 0; index < hidden; ++index) {
+      copy_expected[static_cast<std::size_t>(index)] =
+          static_cast<std::int16_t>(
+              static_cast<int>(copy_src[static_cast<std::size_t>(index)]) +
+              static_cast<int>(row16[static_cast<std::size_t>(index)]) -
+              static_cast<int>(dst16[static_cast<std::size_t>(index)]) +
+              static_cast<int>(row16[static_cast<std::size_t>(index)]));
+    }
+    check(copy_dst == copy_expected,
+          "copy_add_rows16 matches scalar reference");
   }
   // Saturated activations at the int8 weight limit: catches int32 lane
   // overflow in the fast kernels at large hidden widths.
@@ -130,6 +213,13 @@ void run_checks() {
         10000000, true);
     check(actual == expected,
           "saturated narrow weights match scalar reference");
+    std::vector<std::int16_t> stm16(static_cast<std::size_t>(hidden), 255);
+    std::vector<std::int16_t> ntm16(static_cast<std::size_t>(hidden), 255);
+    const std::int32_t actual16 = dual_output16(
+        stm16.data(), ntm16.data(), weights.data(), hidden, 0, 400u * 256u,
+        10000000, true);
+    check(actual16 == expected,
+          "saturated narrow weights match scalar reference (int16)");
   }
 }
 

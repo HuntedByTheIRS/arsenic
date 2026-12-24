@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 
@@ -121,12 +122,69 @@ struct IncrementalEvaluator::Impl {
   std::vector<std::uint8_t> output_fits_int8;
   int total_hidden = 0;
   int material_owner = -1;
+  bool fits_int16 = false;
 
   int depth = 0;
   int capacity = 0;
   std::vector<std::int32_t> stack_acc;
   std::vector<std::array<std::uint8_t, 64>> stack_board;
   std::vector<std::int32_t> scratch_acc;
+
+  struct Change {
+    std::uint8_t square = 0;
+    std::uint8_t old_piece = 0;
+    std::uint8_t new_piece = 0;
+  };
+  struct Node16 {
+    std::array<std::uint64_t, 8> board{};
+    std::array<std::uint8_t, 24> counts{};
+    std::array<Change, 8> changes{};
+    std::uint8_t change_count = 0;
+    bool pending = false;
+  };
+  std::vector<Node16> stack16;
+  std::vector<std::int16_t> stack16_acc;
+  int capacity16 = 0;
+
+  static std::array<std::uint64_t, 8> board_words(
+      const trioxide::position::Position& position) noexcept {
+    std::array<std::uint64_t, 8> words{};
+    static_assert(sizeof(Piece) == 1);
+    std::memcpy(words.data(), position.board().data(), sizeof(words));
+    return words;
+  }
+
+  static int diff_words(const std::array<std::uint64_t, 8>& old_words,
+                        const std::array<std::uint64_t, 8>& new_words,
+                        std::array<Change, 8>& changes) noexcept {
+    int count = 0;
+    for (int word = 0; word < 8; ++word) {
+      const std::uint64_t diff = old_words[static_cast<std::size_t>(word)] ^
+                                 new_words[static_cast<std::size_t>(word)];
+      if (diff == 0) {
+        continue;
+      }
+      for (int byte = 0; byte < 8; ++byte) {
+        const int shift = byte * 8;
+        if (((diff >> shift) & 0xFFU) == 0) {
+          continue;
+        }
+        const int square = word * 8 + byte;
+        const auto old_piece = static_cast<Piece>(
+            (old_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
+        const auto new_piece = static_cast<Piece>(
+            (new_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
+        if (old_piece == new_piece || count >= 8) {
+          continue;
+        }
+        changes[static_cast<std::size_t>(count++)] = Change{
+            static_cast<std::uint8_t>(square),
+            static_cast<std::uint8_t>(old_piece),
+            static_cast<std::uint8_t>(new_piece)};
+      }
+    }
+    return count;
+  }
 
   void bind(const Network& net) {
     network = &net;
@@ -138,6 +196,7 @@ struct IncrementalEvaluator::Impl {
     output_fits_int8.clear();
     total_hidden = 0;
     material_owner = -1;
+    fits_int16 = true;
     for (std::size_t index = 0; index < net.concepts.size(); ++index) {
       const Concept& block = net.concepts[index];
       concept_offset.push_back(total_hidden);
@@ -150,6 +209,20 @@ struct IncrementalEvaluator::Impl {
         }
       }
       anchor_slot.push_back(slot);
+      if (block.hidden > 0 && fits_int16) {
+        for (std::size_t unit = 0; unit < block.hidden; ++unit) {
+          std::int64_t worst =
+              std::abs(static_cast<std::int64_t>(block.feature_bias[unit]));
+          for (std::size_t row = 0; row < block.feature_row_count; ++row) {
+            worst += std::abs(static_cast<std::int64_t>(
+                block.feature_weights[row * block.hidden + unit]));
+          }
+          if (worst > 32767) {
+            fits_int16 = false;
+            break;
+          }
+        }
+      }
       for (std::uint32_t row = block.feature_row_offset;
            row < block.feature_row_offset + block.feature_row_count; ++row) {
         if (row < net.input_count) {
@@ -183,6 +256,9 @@ struct IncrementalEvaluator::Impl {
     stack_acc.clear();
     stack_board.clear();
     scratch_acc.assign(static_cast<std::size_t>(2) * total_hidden, 0);
+    capacity16 = 0;
+    stack16.clear();
+    stack16_acc.clear();
   }
 
   const std::int32_t* slice(const std::int32_t* base, int index) const {
@@ -300,6 +376,237 @@ struct IncrementalEvaluator::Impl {
     stack_acc.resize(static_cast<std::size_t>(new_capacity) * 2 * total_hidden);
     stack_board.resize(static_cast<std::size_t>(new_capacity));
     capacity = new_capacity;
+  }
+
+  void ensure_capacity16(int needed) {
+    if (needed <= capacity16) {
+      return;
+    }
+    const int new_capacity =
+        std::max(needed, capacity16 == 0 ? 16 : capacity16 * 2);
+    stack16_acc.resize(static_cast<std::size_t>(new_capacity) * 2 *
+                       total_hidden);
+    capacity16 = new_capacity;
+  }
+
+  void init_int16_from_position(const Network& net,
+                                const trioxide::position::Position& position,
+                                std::int16_t* dst) {
+    init_from_position(net, position, scratch_acc.data());
+    for (std::size_t index = 0;
+         index < static_cast<std::size_t>(2) * total_hidden; ++index) {
+      dst[index] = static_cast<std::int16_t>(scratch_acc[index]);
+    }
+  }
+
+  void init_counts16(Node16& node,
+                     const trioxide::position::Position& position) {
+    node.counts.fill(0);
+    for (int index = 0; index < 64; ++index) {
+      const Piece piece =
+          position.piece_on(static_cast<trioxide::types::Square>(index));
+      if (piece == Piece::None) {
+        continue;
+      }
+      const std::size_t type =
+          static_cast<std::size_t>(trioxide::types::type_of(piece));
+      if (trioxide::types::color_of(piece) == Color::White) {
+        node.counts[type] = static_cast<std::uint8_t>(node.counts[type] + 1);
+        node.counts[12 + type + 6] =
+            static_cast<std::uint8_t>(node.counts[12 + type + 6] + 1);
+      } else {
+        node.counts[12 + type] =
+            static_cast<std::uint8_t>(node.counts[12 + type] + 1);
+        node.counts[type + 6] =
+            static_cast<std::uint8_t>(node.counts[type + 6] + 1);
+      }
+    }
+  }
+
+  static void apply_count16(Node16& node, Piece piece, int sign) {
+    if (piece == Piece::None) {
+      return;
+    }
+    const std::size_t type =
+        static_cast<std::size_t>(trioxide::types::type_of(piece));
+    if (trioxide::types::color_of(piece) == Color::White) {
+      node.counts[type] = static_cast<std::uint8_t>(
+          static_cast<int>(node.counts[type]) + sign);
+      node.counts[12 + type + 6] = static_cast<std::uint8_t>(
+          static_cast<int>(node.counts[12 + type + 6]) + sign);
+    } else {
+      node.counts[12 + type] = static_cast<std::uint8_t>(
+          static_cast<int>(node.counts[12 + type]) + sign);
+      node.counts[type + 6] = static_cast<std::uint8_t>(
+          static_cast<int>(node.counts[type + 6]) + sign);
+    }
+  }
+
+  void materialize16(const Network& net, int index) {
+    Node16& node = stack16[static_cast<std::size_t>(index)];
+    if (!node.pending) {
+      return;
+    }
+    if (index <= 0) {
+      node.pending = false;
+      return;
+    }
+    materialize16(net, index - 1);
+    const Node16& parent = stack16[static_cast<std::size_t>(index - 1)];
+    node.change_count = static_cast<std::uint8_t>(
+        diff_words(parent.board, node.board, node.changes));
+    node.counts = parent.counts;
+    for (int change_index = 0; change_index < node.change_count;
+         ++change_index) {
+      const Change& change =
+          node.changes[static_cast<std::size_t>(change_index)];
+      if (change.old_piece != static_cast<std::uint8_t>(Piece::None)) {
+        apply_count16(node, static_cast<Piece>(change.old_piece), -1);
+      }
+      if (change.new_piece != static_cast<std::uint8_t>(Piece::None)) {
+        apply_count16(node, static_cast<Piece>(change.new_piece), 1);
+      }
+    }
+    const std::size_t stride =
+        static_cast<std::size_t>(2) * static_cast<std::size_t>(total_hidden);
+    std::int16_t* dst_base =
+        stack16_acc.data() + static_cast<std::size_t>(index) * stride;
+    const std::int16_t* src_base =
+        stack16_acc.data() + static_cast<std::size_t>(index - 1) * stride;
+    std::memcpy(dst_base, src_base,
+                stride * sizeof(std::int16_t));
+    for (int perspective = 0; perspective < 2; ++perspective) {
+      struct RowUpdate {
+        int row;
+        std::int8_t sign;
+      };
+      std::array<RowUpdate, 32> updates{};
+      int update_count = 0;
+      const auto add_update = [&](int row, std::int8_t sign) {
+        if (row < 0 || row >= static_cast<int>(row_owner.size()) ||
+            update_count >= static_cast<int>(updates.size())) {
+          return;
+        }
+        updates[static_cast<std::size_t>(update_count++)] =
+            RowUpdate{row, sign};
+      };
+      for (int change_index = 0; change_index < node.change_count;
+           ++change_index) {
+        const Change& change =
+            node.changes[static_cast<std::size_t>(change_index)];
+        const Piece old_piece = static_cast<Piece>(change.old_piece);
+        const Piece new_piece = static_cast<Piece>(change.new_piece);
+        if (old_piece != Piece::None) {
+          add_update(piece_square_row(old_piece, change.square,
+                                      perspective == 0),
+                     -1);
+        }
+        if (new_piece != Piece::None) {
+          add_update(piece_square_row(new_piece, change.square,
+                                      perspective == 0),
+                     1);
+        }
+      }
+      const int count_base = perspective * 12;
+      for (int relative_type = 0; relative_type < 12; ++relative_type) {
+        const int old_bucket = std::min<int>(
+            parent.counts[static_cast<std::size_t>(count_base +
+                                                   relative_type)],
+            10);
+        const int new_bucket = std::min<int>(
+            node.counts[static_cast<std::size_t>(count_base + relative_type)],
+            10);
+        if (old_bucket != new_bucket) {
+          add_update(kMaterialOffset + relative_type * 11 + old_bucket, -1);
+          add_update(kMaterialOffset + relative_type * 11 + new_bucket, 1);
+        }
+      }
+      for (int update_index = 0; update_index < update_count;
+           ++update_index) {
+        const RowUpdate& update =
+            updates[static_cast<std::size_t>(update_index)];
+        const int owner = row_owner[static_cast<std::size_t>(update.row)];
+        if (owner < 0) {
+          continue;
+        }
+        const int hidden = concept_hidden[static_cast<std::size_t>(owner)];
+        if (hidden == 0) {
+          continue;
+        }
+        const Concept& block = net.concepts[static_cast<std::size_t>(owner)];
+        const int local = row_local[static_cast<std::size_t>(update.row)];
+        const std::int16_t* weights =
+            block.feature_weights.data() +
+            static_cast<std::size_t>(local) *
+                static_cast<std::size_t>(hidden);
+        std::int16_t* dst =
+            dst_base + static_cast<std::size_t>(perspective) * total_hidden +
+            concept_offset[static_cast<std::size_t>(owner)];
+        if (update.sign >= 0) {
+          kernels::add_row16(dst, weights, hidden);
+        } else {
+          kernels::subtract_row16(dst, weights, hidden);
+        }
+      }
+    }
+    node.pending = false;
+  }
+
+  std::int32_t residual_from_acc16(const Network& net,
+                                   std::size_t concept_index, int bucket,
+                                   const std::int16_t* stm,
+                                   const std::int16_t* ntm) const {
+    const Concept& block = net.concepts[concept_index];
+    if (block.hidden == 0 ||
+        (block.active_buckets & (1u << bucket)) == 0) {
+      return 0;
+    }
+    const int hidden = concept_hidden[concept_index];
+    const int offset = concept_offset[concept_index];
+    const std::int16_t* outputs =
+        block.output_weights.data() +
+        static_cast<std::size_t>(bucket) * 2 * static_cast<std::size_t>(hidden);
+    const std::size_t fit_index =
+        concept_index * static_cast<std::size_t>(net.output_buckets) +
+        static_cast<std::size_t>(bucket);
+    const bool fits_int8 =
+        fit_index < output_fits_int8.size() && output_fits_int8[fit_index] != 0;
+    return kernels::dual_output16(
+        stm + offset, ntm + offset, outputs, hidden,
+        block.output_bias[static_cast<std::size_t>(bucket)], net.eval_scale_q8,
+        block.residual_bound_cp[static_cast<std::size_t>(bucket)], fits_int8);
+  }
+
+  std::int32_t score_from_acc16(
+      const Network& net, const trioxide::position::Position& position,
+      const std::int16_t* acc, std::uint32_t disabled_mask,
+      const trioxide::evaluation::ConceptBreakdown& breakdown,
+      bool anchors_enabled, bool kpk_override_enabled, int bucket) const {
+    if (breakdown.endgame_override && kpk_override_enabled) {
+      return kpk_endgame_score(net, breakdown, disabled_mask);
+    }
+    const int perspective_index =
+        position.side_to_move() == Color::White ? 0 : 1;
+    const std::int16_t* stm =
+        acc + static_cast<std::size_t>(perspective_index) * total_hidden;
+    const std::int16_t* ntm =
+        acc + static_cast<std::size_t>(1 - perspective_index) * total_hidden;
+    std::int64_t pre_scale = 0;
+    for (std::size_t index = 0; index < net.concepts.size(); ++index) {
+      if ((disabled_mask & (1u << index)) != 0) {
+        continue;
+      }
+      std::int32_t anchor = 0;
+      if (anchors_enabled && anchor_slot[index] >= 0) {
+        anchor = breakdown.values[static_cast<std::size_t>(anchor_slot[index])];
+      }
+      pre_scale += static_cast<std::int64_t>(anchor) +
+                   residual_from_acc16(net, index, bucket, stm, ntm);
+    }
+    if (anchors_enabled && net.anchor_parameters.eval_scale_permille != 0) {
+      pre_scale = pre_scale * net.anchor_parameters.eval_scale_permille / 1000;
+    }
+    return static_cast<std::int32_t>(pre_scale);
   }
 
   std::int32_t residual_from_acc(const Network& net, std::size_t concept_index,
@@ -464,6 +771,21 @@ void IncrementalEvaluator::push_root(
   if (impl_->network != &network) {
     impl_->bind(network);
   }
+  if (impl_->fits_int16) {
+    if (impl_->stack16.empty()) {
+      impl_->stack16.resize(1);
+    }
+    impl_->ensure_capacity16(1);
+    Impl::Node16& root = impl_->stack16[0];
+    root = Impl::Node16{};
+    root.board = Impl::board_words(position);
+    impl_->init_int16_from_position(network, position,
+                                    impl_->stack16_acc.data());
+    impl_->init_counts16(root, position);
+    root.pending = false;
+    impl_->depth = 1;
+    return;
+  }
   impl_->ensure_capacity(1);
   impl_->depth = 1;
   std::int32_t* acc = impl_->slice_mut(impl_->stack_acc.data(), 0);
@@ -485,6 +807,19 @@ void IncrementalEvaluator::push_child(
   if (impl_->network != &network) {
     impl_->bind(network);
     push_root(network, position);
+    return;
+  }
+  if (impl_->fits_int16) {
+    if (static_cast<int>(impl_->stack16.size()) <= impl_->depth) {
+      impl_->stack16.resize(static_cast<std::size_t>(impl_->depth) + 1);
+    }
+    impl_->ensure_capacity16(impl_->depth + 1);
+    Impl::Node16& child =
+        impl_->stack16[static_cast<std::size_t>(impl_->depth)];
+    child.board = Impl::board_words(position);
+    child.change_count = 0;
+    child.pending = true;
+    ++impl_->depth;
     return;
   }
   const int parent_index = impl_->depth - 1;
@@ -563,6 +898,15 @@ std::int32_t IncrementalEvaluator::evaluate(
     return impl_->kpk_endgame_score(network, breakdown, disabled_mask);
   }
   if (impl_->depth > 0 && impl_->network == &network) {
+    if (impl_->fits_int16) {
+      impl_->materialize16(network, impl_->depth - 1);
+      const std::int16_t* acc =
+          impl_->stack16_acc.data() +
+          static_cast<std::size_t>(impl_->depth - 1) * 2 * impl_->total_hidden;
+      return impl_->score_from_acc16(network, position, acc, disabled_mask,
+                                     breakdown, anchors_enabled,
+                                     kpk_override_enabled, bucket);
+    }
     const std::int32_t* acc = impl_->slice(
         impl_->stack_acc.data(), impl_->depth - 1);
     return impl_->score_from_acc(network, position, acc, disabled_mask,
@@ -586,7 +930,19 @@ EvaluationTrace IncrementalEvaluator::trace(
   }
   const std::int32_t* acc = nullptr;
   if (impl_->depth > 0) {
-    acc = impl_->slice(impl_->stack_acc.data(), impl_->depth - 1);
+    if (impl_->fits_int16) {
+      impl_->materialize16(network, impl_->depth - 1);
+      const std::int16_t* source =
+          impl_->stack16_acc.data() +
+          static_cast<std::size_t>(impl_->depth - 1) * 2 * impl_->total_hidden;
+      for (std::size_t index = 0;
+           index < static_cast<std::size_t>(2) * impl_->total_hidden; ++index) {
+        impl_->scratch_acc[index] = source[index];
+      }
+      acc = impl_->scratch_acc.data();
+    } else {
+      acc = impl_->slice(impl_->stack_acc.data(), impl_->depth - 1);
+    }
   } else {
     impl_->init_from_position(network, position, impl_->scratch_acc.data());
     acc = impl_->scratch_acc.data();
