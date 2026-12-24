@@ -1,4 +1,6 @@
 /build/
+/target/
+/Cargo.lock
 /.omh/
 /tools/lichess-bot/
 /tools/lichess-config.yml

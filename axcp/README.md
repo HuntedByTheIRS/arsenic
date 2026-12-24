@@ -73,6 +73,12 @@ python3 build.py axcp -j4
 ninja -C build axcp-test
 ```
 
+The Rust bindings live under `axcp/rust/`. They build the same C++ sources and
+run with `cargo test`. The crate exposes high-level dataset and model
+operations at the crate root and performance-oriented frame, shard, model, and
+record operations in the `low` module. `axcp/rust/README.md` documents both
+layers.
+
 The tests cover the arithmetic coder, text canonicalization, model training and
 roundtrip, legacy column frames, AXCP sequence frames in both forward and
 reversed order, shard and manifest structure, dataset writer streaming and

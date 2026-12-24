@@ -1,0 +1,42 @@
+[package]
+name = "axcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "BSD-3-Clause"
+description = "Rust bindings for AXCP, a compressed append-only container for labeled chess positions"
+repository = "https://github.com/HuntedByTheIRS/arsenic"
+homepage = "https://github.com/HuntedByTheIRS/arsenic/tree/main/axcp"
+documentation = "https://docs.rs/axcp"
+readme = "axcp/rust/README.md"
+keywords = ["chess", "compression", "dataset", "nnue"]
+categories = ["api-bindings", "compression", "science"]
+build = "axcp/rust/build.rs"
+autotests = false
+autobenches = false
+include = [
+  "LICENSE",
+  "axcp/rust/**",
+  "axcp/include/**",
+  "axcp/src/*.cpp",
+  "axcp/models/*.axcpm",
+  "axcp/SPEC.md",
+  "libtrioxide/include/**",
+  "libtrioxide/attack/attack.cpp",
+  "libtrioxide/fen/fen.cpp",
+  "libtrioxide/movegen/movegen.cpp",
+  "libtrioxide/position/position.cpp",
+  "libtrioxide/util/util.cpp",
+  "libtrioxide/zobrist/zobrist.cpp",
+]
+
+[lib]
+name = "axcp"
+path = "axcp/rust/src/lib.rs"
+
+[[test]]
+name = "bindings"
+path = "axcp/rust/tests/bindings.rs"
+
+[build-dependencies]
+cc = "1.0"
