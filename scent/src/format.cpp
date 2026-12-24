@@ -345,6 +345,9 @@ ValidationReport validate(const Network& network) {
   if (network.eval_scale_q8 == 0) {
     return fail("eval_scale_q8 is zero");
   }
+  if (network.eval_scale_q8 > kMaxEvalScaleQ8) {
+    return fail("eval_scale_q8 too large");
+  }
   if (network.output_buckets == 0 ||
       network.output_buckets > kMaxOutputBuckets) {
     return fail("output_buckets out of range");
@@ -386,10 +389,26 @@ ValidationReport validate(const Network& network) {
     return fail("feature groups do not form a complete disjoint cover");
   }
 
+  const bool anchors_enabled =
+      (network.flags & kFlagAnchorsEnabled) != 0;
+  const bool kpk_override = (network.flags & kFlagKpkOverride) != 0;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> concept_ranges;
   std::set<std::string_view> names;
+  std::uint32_t anchor_slots_seen = 0;
   const std::uint32_t bucket_limit = 1u << network.output_buckets;
   std::uint64_t total_hidden = 0;
+  const auto known_v1_concept_range = [](std::uint32_t offset,
+                                         std::uint32_t count) {
+    if (count == 0) {
+      return offset == 0;
+    }
+    return (offset == 0 && count == 128) ||
+           (offset == 128 && count == 256) ||
+           (offset == 384 && count == 256) ||
+           (offset == 640 && count == 128) ||
+           (offset == 768 && count == 132) ||
+           (offset == 900 && count == 1);
+  };
   for (const Concept& block : network.concepts) {
     const std::string_view name = block.name_view();
     if (name.empty()) {
@@ -422,6 +441,14 @@ ValidationReport validate(const Network& network) {
            ~((1u << trioxide::evaluation::kConceptCount) - 1)) != 0) {
         return fail("anchor_mask must name one concept anchor or be zero");
       }
+      if ((anchor_slots_seen & block.anchor_mask) != 0) {
+        return fail("anchor_mask slot is used more than once");
+      }
+      anchor_slots_seen |= block.anchor_mask;
+    }
+    if (!known_v1_concept_range(block.feature_row_offset,
+                                block.feature_row_count)) {
+      return fail("v1 concept feature range is not part of the fixed layout");
     }
     if (block.residual_bound_cp.size() != network.output_buckets ||
         block.output_bias.size() != network.output_buckets) {
@@ -457,10 +484,12 @@ ValidationReport validate(const Network& network) {
   if (!ranges_cover(concept_ranges, network.input_count)) {
     return fail("concept feature ranges do not form a complete disjoint cover");
   }
+  if (anchors_enabled &&
+      anchor_slots_seen !=
+          ((1u << trioxide::evaluation::kConceptCount) - 1)) {
+    return fail("anchor_mask does not cover every concept anchor");
+  }
 
-  const bool anchors_enabled =
-      (network.flags & kFlagAnchorsEnabled) != 0;
-  const bool kpk_override = (network.flags & kFlagKpkOverride) != 0;
   if (!anchors_enabled && kpk_override) {
     return fail("kpk override requires anchors");
   }

@@ -62,6 +62,23 @@ int main() {
   check(!deserialize(corrupted).has_value(),
         "corrupted bytes fail checksum validation");
 
+  Network duplicate_anchor = baseline;
+  duplicate_anchor.concepts[0].anchor_mask = baseline.concepts[1].anchor_mask;
+  check(!validate(duplicate_anchor).valid,
+        "duplicate anchor mask slot is rejected");
+  Network missing_anchor = baseline;
+  missing_anchor.concepts[0].anchor_mask = 0;
+  check(!validate(missing_anchor).valid,
+        "incomplete anchor mask coverage is rejected");
+  Network wrong_range = baseline;
+  wrong_range.concepts[1].feature_row_offset = 64;
+  check(!validate(wrong_range).valid,
+        "non-manifest concept feature range is rejected");
+  Network huge_scale = baseline;
+  huge_scale.eval_scale_q8 = kMaxEvalScaleQ8 + 1;
+  check(!validate(huge_scale).valid,
+        "eval_scale_q8 above the cap is rejected");
+
   const std::vector<std::string> fens = {
       "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
       "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",

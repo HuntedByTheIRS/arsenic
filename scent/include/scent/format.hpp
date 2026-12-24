@@ -22,6 +22,7 @@ inline constexpr std::uint32_t kMaxOutputBuckets = 8;
 inline constexpr std::uint32_t kMaxConcepts = 32;
 inline constexpr std::uint32_t kMaxFeatureGroups = 64;
 inline constexpr std::uint32_t kMaxTotalHidden = 4096;
+inline constexpr std::uint32_t kMaxEvalScaleQ8 = 1'000'000;
 inline constexpr std::uint32_t kDefaultEvalScaleQ8 = 400u * 256u;
 
 inline constexpr std::uint32_t kFlagAnchorsEnabled = 1u << 0;
