@@ -26,7 +26,10 @@
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
 #include "datagen/rng.hpp"
+#include "scent/eval.hpp"
+#include "scent/format.hpp"
 #include "trioxide/book.hpp"
+#include "trioxide/eval_file.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
 #include "trioxide/nnue.hpp"
@@ -461,6 +464,7 @@ bool validate_config(const Config& config, std::string& error) {
 }
 
 std::optional<trioxide::nnue::Network> active_network;
+std::optional<scent::Network> active_scent;
 
 // Direct-mapped evaluation cache: 64-bit key plus a 16-bit score. Scores
 // outside the stored range bypass the cache, so the optimization never
@@ -493,6 +497,8 @@ trioxide::types::Score evaluate_handcrafted(
 struct NnueThreadState {
   trioxide::nnue::IncrementalEvaluator evaluator;
   bool bound = false;
+  scent::IncrementalEvaluator scent_evaluator;
+  bool scent_bound = false;
 };
 
 thread_local NnueThreadState nnue_state;
@@ -501,6 +507,13 @@ void ensure_nnue_bound() noexcept {
   if (!nnue_state.bound && active_network.has_value()) {
     nnue_state.evaluator.bind(*active_network);
     nnue_state.bound = true;
+  }
+}
+
+void ensure_scent_bound() noexcept {
+  if (!nnue_state.scent_bound && active_scent.has_value()) {
+    nnue_state.scent_evaluator.bind(*active_scent);
+    nnue_state.scent_bound = true;
   }
 }
 
@@ -516,6 +529,20 @@ void push_nnue(const trioxide::position::Position& position) noexcept {
 }
 
 void pop_nnue() noexcept { nnue_state.evaluator.pop(); }
+
+trioxide::types::Score evaluate_scent(
+    const trioxide::position::Position& position) noexcept {
+  ensure_scent_bound();
+  return static_cast<trioxide::types::Score>(
+      nnue_state.scent_evaluator.evaluate(*active_scent, position));
+}
+
+void push_scent(const trioxide::position::Position& position) noexcept {
+  ensure_scent_bound();
+  nnue_state.scent_evaluator.push_child(*active_scent, position);
+}
+
+void pop_scent() noexcept { nnue_state.scent_evaluator.pop(); }
 
 }  // namespace
 
@@ -569,21 +596,42 @@ int main(int argc, char** argv) {
 
   trioxide::search::Evaluator evaluator;
   if (config.eval == "nnue") {
+    bool loaded = false;
     if (config.net.empty()) {
       active_network = trioxide::nnue::load_embedded();
+      loaded = active_network.has_value();
+    } else if (trioxide::eval_file::detect(config.net) ==
+               trioxide::eval_file::Format::Scent) {
+      std::string scent_error;
+      auto network = scent::load(config.net, &scent_error);
+      if (network.has_value()) {
+        active_scent = std::move(*network);
+        loaded = true;
+      } else {
+        std::cerr << "datagen: could not load SCENT network " << config.net
+                  << ": " << scent_error << '\n';
+        return 1;
+      }
     } else {
       active_network = trioxide::nnue::load(config.net);
+      loaded = active_network.has_value();
     }
-    if (!active_network.has_value()) {
+    if (!loaded) {
       std::cerr << "datagen: could not load "
                 << (config.net.empty() ? std::string("the embedded NNUE network")
                                        : config.net)
                 << "; check the network file or use --eval handcrafted\n";
       return 1;
     }
-    evaluator.evaluate = &evaluate_nnue;
-    evaluator.push = &push_nnue;
-    evaluator.pop = &pop_nnue;
+    if (active_scent.has_value()) {
+      evaluator.evaluate = &evaluate_scent;
+      evaluator.push = &push_scent;
+      evaluator.pop = &pop_scent;
+    } else {
+      evaluator.evaluate = &evaluate_nnue;
+      evaluator.push = &push_nnue;
+      evaluator.pop = &pop_nnue;
+    }
   } else {
     evaluator.evaluate = &evaluate_handcrafted;
     evaluator.push = nullptr;

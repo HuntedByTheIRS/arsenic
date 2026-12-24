@@ -11,6 +11,7 @@
 
 #include "scent/eval.hpp"
 #include "scent/format.hpp"
+#include "trioxide/eval_file.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/types.hpp"
 
@@ -266,24 +267,6 @@ void bind_scent(ScentThreadState& state) noexcept {
   }
 }
 
-bool has_scent_magic(std::string_view path) {
-  std::ifstream input{std::string(path), std::ios::binary};
-  if (!input) {
-    return false;
-  }
-  std::array<char, scent::kMagicSize> bytes{};
-  input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-  if (!input) {
-    return false;
-  }
-  for (std::size_t index = 0; index < bytes.size(); ++index) {
-    if (static_cast<std::uint8_t>(bytes[index]) != scent::kMagic[index]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool parse_concept_mask(const scent::Network& network, std::string_view names,
                         std::uint32_t& mask) {
   mask = 0;
@@ -360,7 +343,7 @@ bool load_network(std::string_view path) {
     clear_network();
     return true;
   }
-  if (!has_scent_magic(path)) {
+  if (trioxide::eval_file::detect(path) != trioxide::eval_file::Format::Scent) {
     return false;
   }
   std::string error;
