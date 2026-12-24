@@ -1,3 +1,4 @@
+#include <array>
 #include <iostream>
 #include <string_view>
 
@@ -479,6 +480,119 @@ int main() {
   check(score_of("4k3/8/8/4P3/3N4/2P5/8/4K2R w - - 0 1", defaults) ==
             score_of("4k2r/8/2p5/3n4/4p3/8/8/4K3 b - - 0 1", defaults),
         "positional terms are symmetric under color swap");
+
+  // SCENT concept breakdown: anchor terms sum to the pre-scale evaluation and
+  // attribute each term to one concept.
+  const auto breakdown_of = [](std::string_view line,
+                               const evaluation::Parameters& parameters) {
+    const auto parsed = fen::parse_fen(line);
+    check(parsed.has_value(), line);
+    if (!parsed.has_value()) {
+      return evaluation::ConceptBreakdown{};
+    }
+    return evaluation::evaluate_breakdown(*parsed, parameters);
+  };
+  const auto sum_values = [](const evaluation::ConceptBreakdown& b) {
+    Score total = 0;
+    for (const Score value : b.values) {
+      total += value;
+    }
+    return total;
+  };
+  const auto index_of = [](evaluation::Concept concept_index) {
+    return static_cast<std::size_t>(concept_index);
+  };
+
+  const std::array<std::string_view, 12> breakdown_fens = {
+      fen::kStartFen,
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+      "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2",
+      "4k3/8/8/4P3/3N4/2P5/8/4K2R w - - 0 1",
+      "4k3/8/8/8/8/8/4p3/4K3 b - - 0 1",
+      "8/3P4/8/8/8/8/8/4K2k w - - 0 1",
+      "4k3/2p2ppp/8/3n4/8/5N2/PPP2PPP/4K3 w - - 0 1",
+      "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1",
+      "k7/P7/K7/8/8/8/8/8 w - - 0 1",
+      "8/8/8/4k3/4P3/4K3/8/8 w - - 0 1",
+      "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
+      "3k4/8/8/8/8/8/8/3KQ3 w - - 0 1",
+  };
+  for (const std::string_view line : breakdown_fens) {
+    const auto parsed = fen::parse_fen(line);
+    check(parsed.has_value(), line);
+    if (!parsed.has_value()) {
+      continue;
+    }
+    const evaluation::ConceptBreakdown breakdown =
+        evaluation::evaluate_breakdown(*parsed, defaults);
+    const Score expected = evaluation::evaluate(*parsed, defaults);
+    check(sum_values(breakdown) == expected, "breakdown sums to evaluation");
+    if (breakdown.endgame_override) {
+      check(breakdown.values[index_of(evaluation::Concept::Endgame)] ==
+                expected,
+            "kpk override puts the score in the endgame concept");
+      Score others = 0;
+      for (int c = 0; c < evaluation::kConceptCount; ++c) {
+        if (c != static_cast<int>(evaluation::Concept::Endgame)) {
+          others += breakdown.values[static_cast<std::size_t>(c)];
+        }
+      }
+      check(others == 0, "kpk override zeroes every other concept");
+    }
+  }
+
+  const auto material_breakdown =
+      breakdown_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", material);
+  check(material_breakdown.values[index_of(evaluation::Concept::Material)] ==
+            9,
+        "material concept owns piece values");
+  check(sum_values(material_breakdown) == 9,
+        "material-only breakdown has no other terms");
+
+  const auto isolated_breakdown =
+      breakdown_of("4k3/8/8/8/4P3/8/8/4K3 w - - 0 1", isolated);
+  check(isolated_breakdown.values[index_of(evaluation::Concept::Pawns)] ==
+            -10,
+        "pawns concept owns isolated pawn penalty");
+
+  const auto tempo_breakdown =
+      breakdown_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1", tempo);
+  check(tempo_breakdown.values[index_of(evaluation::Concept::Tempo)] == 10,
+        "tempo concept owns tempo bonus");
+
+  const auto kpk_win_breakdown =
+      breakdown_of("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", defaults);
+  check(kpk_win_breakdown.endgame_override, "kpk win sets override flag");
+  check(kpk_win_breakdown.values[index_of(evaluation::Concept::Endgame)] ==
+            evaluation::evaluate(
+                *fen::parse_fen("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1"), defaults),
+        "kpk win endgame anchor equals evaluation");
+  const auto kpk_draw_breakdown =
+      breakdown_of("k7/P7/K7/8/8/8/8/8 w - - 0 1", defaults);
+  check(kpk_draw_breakdown.endgame_override,
+        "kpk draw still sets override flag");
+  check(kpk_draw_breakdown.values[index_of(evaluation::Concept::Endgame)] == 0,
+        "kpk draw endgame anchor is zero");
+
+  evaluation::Parameters scaled_breakdown = material;
+  scaled_breakdown.eval_scale_permille = 2000;
+  const auto scaled_result =
+      breakdown_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", scaled_breakdown);
+  check(scaled_result.values[index_of(evaluation::Concept::Material)] == 9,
+        "breakdown excludes eval scale permille");
+  check(sum_values(scaled_result) * 2000 / 1000 ==
+            score_of("4k3/8/8/8/8/8/8/4KQ2 w - - 0 1", scaled_breakdown),
+        "scaled sum equals scaled evaluation");
+
+  evaluation::Parameters hanging_heavy;
+  hanging_heavy.hanging_piece_penalty[static_cast<int>(PieceType::Rook)] = {15,
+                                                                            15};
+  const auto heavy_breakdown =
+      breakdown_of("4k3/4r3/8/8/4r3/8/8/K3R3 w - - 0 1", hanging_heavy);
+  check(heavy_breakdown.values[index_of(evaluation::Concept::Heavies)] == -15,
+        "hanging rook penalty belongs to heavies");
+  check(heavy_breakdown.values[index_of(evaluation::Concept::Minors)] == 0,
+        "hanging rook penalty stays out of minors");
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";

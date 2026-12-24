@@ -522,9 +522,14 @@ EvalContext make_eval_context(const position::Position& position) noexcept {
   return context;
 }
 
-Score hanging_piece_score(const position::Position& position, Color color,
-                          const BlendedTerms& blended,
-                          const EvalContext& context) noexcept {
+struct HangingScores {
+  Score minors = 0;
+  Score heavies = 0;
+};
+
+HangingScores hanging_piece_score(const position::Position& position,
+                                  Color color, const BlendedTerms& blended,
+                                  const EvalContext& context) noexcept {
   Score penalties[5] = {};
   bool any = false;
   for (int index = static_cast<int>(PieceType::Knight);
@@ -535,13 +540,13 @@ Score hanging_piece_score(const position::Position& position, Color color,
     }
   }
   if (!any) {
-    return 0;
+    return {};
   }
   const Bitboard enemy_attacks =
       context.attacks[static_cast<std::size_t>(types::opposite(color))];
   const Bitboard own_attacks =
       context.attacks[static_cast<std::size_t>(color)];
-  Score total = 0;
+  HangingScores scores;
   for (int index = static_cast<int>(PieceType::Knight);
        index <= static_cast<int>(PieceType::Queen); ++index) {
     if (penalties[index] == 0) {
@@ -554,11 +559,15 @@ Score hanging_piece_score(const position::Position& position, Color color,
       const Bitboard square_mask = bitboard::square_bb(square);
       if ((enemy_attacks & square_mask) != 0 &&
           (own_attacks & square_mask) == 0) {
-        total -= penalties[index];
+        if (index <= static_cast<int>(PieceType::Bishop)) {
+          scores.minors -= penalties[index];
+        } else {
+          scores.heavies -= penalties[index];
+        }
       }
     }
   }
-  return total;
+  return scores;
 }
 
 Score rook_placement_score(const position::Position& position, Color color,
@@ -858,11 +867,17 @@ Score rook_behind_passed_pawn_score(const position::Position& position,
   return total;
 }
 
-Score mobility_score(const position::Position& position, Color color,
-                     const Parameters& parameters,
-                     const BlendedTerms& blended,
-                     const EvalContext& context) noexcept {
-  Score total = 0;
+struct MobilityScores {
+  Score activity = 0;
+  Score minors = 0;
+  Score heavies = 0;
+};
+
+MobilityScores mobility_score(const position::Position& position,
+                              Color color, const Parameters& parameters,
+                              const BlendedTerms& blended,
+                              const EvalContext& context) noexcept {
+  MobilityScores scores;
   const Bitboard own_occupied = position.occupancy(color);
   const int trapped_threshold = parameters.trapped_mobility_threshold;
   bool need_safe = false;
@@ -888,10 +903,10 @@ Score mobility_score(const position::Position& position, Color color,
         const Bitboard moves =
             context.piece_attacks[static_cast<std::size_t>(square)] &
             ~own_occupied;
-        total += weight * static_cast<Score>(bitboard::popcount(moves));
+        scores.activity += weight * static_cast<Score>(bitboard::popcount(moves));
       }
     }
-    return total;
+    return scores;
   }
   const Bitboard enemy_pawn_attacks =
       context.pawn_attacks[static_cast<std::size_t>(types::opposite(color))];
@@ -904,6 +919,9 @@ Score mobility_score(const position::Position& position, Color color,
     if (weight == 0 && safe_weight == 0 && trapped_weight == 0) {
       return;
     }
+    Score& trapped_sink =
+        index <= static_cast<int>(PieceType::Bishop) ? scores.minors
+                                                     : scores.heavies;
     Bitboard pieces = position.pieces(color, type);
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
@@ -914,24 +932,24 @@ Score mobility_score(const position::Position& position, Color color,
         const Score moves_count =
             static_cast<Score>(bitboard::popcount(moves));
         if (weight != 0) {
-          total += weight * moves_count;
+          scores.activity += weight * moves_count;
         }
         if (trapped_weight != 0 && moves_count <= 3) {
           const Bitboard safe_moves = moves & ~enemy_pawn_attacks;
           const Score safe_count =
               static_cast<Score>(bitboard::popcount(safe_moves));
           if (safe_weight != 0) {
-            total += safe_weight * safe_count;
+            scores.activity += safe_weight * safe_count;
           }
           if (safe_count < trapped_threshold) {
-            total -= trapped_weight * (trapped_threshold - safe_count);
+            trapped_sink -= trapped_weight * (trapped_threshold - safe_count);
           }
         } else if (safe_weight != 0) {
-          total += safe_weight * static_cast<Score>(
+          scores.activity += safe_weight * static_cast<Score>(
               bitboard::popcount(moves & ~enemy_pawn_attacks));
         }
       } else if (safe_weight != 0) {
-        total += safe_weight * static_cast<Score>(
+        scores.activity += safe_weight * static_cast<Score>(
             bitboard::popcount(moves & ~enemy_pawn_attacks));
       }
     }
@@ -940,7 +958,7 @@ Score mobility_score(const position::Position& position, Color color,
   accumulate(PieceType::Bishop);
   accumulate(PieceType::Rook);
   accumulate(PieceType::Queen);
-  return total;
+  return scores;
 }
 
 Score king_safety_score(const position::Position& position, Color color,
@@ -1252,49 +1270,77 @@ std::array<Score, 2> cached_pawn_terms(const position::Position& position,
   return scores;
 }
 
-Score score_for_color(const position::Position& position, Color color,
-                      const Parameters& parameters,
-                      const BlendedTerms& blended,
-                      const EvalContext& context,
-                      Score pawn_terms,
-                      const std::array<std::array<Score, 64>, 6>& pst) noexcept {
-  Score total = 0;
+std::array<Score, kConceptCount> score_for_color(
+    const position::Position& position, Color color,
+    const Parameters& parameters, const BlendedTerms& blended,
+    const EvalContext& context, Score pawn_terms,
+    const std::array<std::array<Score, 64>, 6>& pst) noexcept {
+  std::array<Score, kConceptCount> scores{};
   for (int index = 0; index < 6; ++index) {
     const auto type = static_cast<PieceType>(index);
+    int concept_index = static_cast<int>(Concept::King);
+    if (type == PieceType::Pawn) {
+      concept_index = static_cast<int>(Concept::Pawns);
+    } else if (type == PieceType::Knight || type == PieceType::Bishop) {
+      concept_index = static_cast<int>(Concept::Minors);
+    } else if (type == PieceType::Rook || type == PieceType::Queen) {
+      concept_index = static_cast<int>(Concept::Heavies);
+    }
     Bitboard pieces = position.pieces(color, type);
-    total += parameters.piece_values[index] *
-             static_cast<Score>(bitboard::popcount(pieces));
+    scores[static_cast<std::size_t>(Concept::Material)] +=
+        parameters.piece_values[index] *
+        static_cast<Score>(bitboard::popcount(pieces));
     while (pieces != 0) {
       const Square square = bitboard::pop_lsb(pieces);
       const int table = table_index(color, square);
-      total += pst[static_cast<std::size_t>(index)]
-                  [static_cast<std::size_t>(table)];
+      scores[static_cast<std::size_t>(concept_index)] +=
+          pst[static_cast<std::size_t>(index)]
+             [static_cast<std::size_t>(table)];
     }
   }
 
   if (bitboard::popcount(position.pieces(color, PieceType::Bishop)) >= 2 &&
       blended.bishop_pair_bonus != 0) {
-    total += blended.bishop_pair_bonus;
+    scores[static_cast<std::size_t>(Concept::Minors)] +=
+        blended.bishop_pair_bonus;
   }
-  total += pawn_terms;
-  total += mobility_score(position, color, parameters, blended, context);
-  total += king_safety_score(position, color, parameters, blended, context);
-  total += rook_placement_score(position, color, blended);
+  scores[static_cast<std::size_t>(Concept::Pawns)] += pawn_terms;
+
+  const MobilityScores mobility =
+      mobility_score(position, color, parameters, blended, context);
+  scores[static_cast<std::size_t>(Concept::Activity)] += mobility.activity;
+  scores[static_cast<std::size_t>(Concept::Minors)] += mobility.minors;
+  scores[static_cast<std::size_t>(Concept::Heavies)] += mobility.heavies;
+
+  scores[static_cast<std::size_t>(Concept::King)] +=
+      king_safety_score(position, color, parameters, blended, context);
+  scores[static_cast<std::size_t>(Concept::Heavies)] +=
+      rook_placement_score(position, color, blended);
   if (blended.knight_outpost_bonus != 0) {
-    total += knight_outpost_score(position, color, blended);
+    scores[static_cast<std::size_t>(Concept::Minors)] +=
+        knight_outpost_score(position, color, blended);
   }
   if (blended.bishop_outpost_bonus != 0) {
-    total += bishop_outpost_score(position, color, blended);
+    scores[static_cast<std::size_t>(Concept::Minors)] +=
+        bishop_outpost_score(position, color, blended);
   }
-  total += pawn_threat_score(position, color, blended, context);
-  total += hanging_piece_score(position, color, blended, context);
+  scores[static_cast<std::size_t>(Concept::Pawns)] +=
+      pawn_threat_score(position, color, blended, context);
+
+  const HangingScores hanging =
+      hanging_piece_score(position, color, blended, context);
+  scores[static_cast<std::size_t>(Concept::Minors)] += hanging.minors;
+  scores[static_cast<std::size_t>(Concept::Heavies)] += hanging.heavies;
+
   if (blended.overloaded_defender_penalty != 0) {
-    total += overloaded_defender_score(position, color, blended, context);
+    scores[static_cast<std::size_t>(Concept::Activity)] +=
+        overloaded_defender_score(position, color, blended, context);
   }
   if (blended.rook_behind_passed_pawn_bonus != 0) {
-    total += rook_behind_passed_pawn_score(position, color, blended);
+    scores[static_cast<std::size_t>(Concept::Heavies)] +=
+        rook_behind_passed_pawn_score(position, color, blended);
   }
-  return total;
+  return scores;
 }
 
 }  // namespace
@@ -1394,13 +1440,16 @@ const Parameters& default_parameters() noexcept {
   return kDefaultParameters;
 }
 
-types::Score evaluate(const position::Position& position,
-                      const Parameters& parameters) noexcept {
+ConceptBreakdown evaluate_breakdown(const position::Position& position,
+                                    const Parameters& parameters) noexcept {
+  ConceptBreakdown breakdown;
   Score kpk = 0;
   if (parameters.enable_kpk_bitbase &&
       bitboard::popcount(position.occupancy()) == 3 &&
       probe_kpk(position, kpk)) {
-    return kpk;
+    breakdown.values[static_cast<std::size_t>(Concept::Endgame)] = kpk;
+    breakdown.endgame_override = true;
+    return breakdown;
   }
   const int phase = game_phase(position);
   const EvalContext context = make_eval_context(position);
@@ -1433,16 +1482,40 @@ types::Score evaluate(const position::Position& position,
     fill_pst_tables(parameters, phase, local_pst);
     pst = &local_pst;
   }
-  const Score white =
+  const std::array<Score, kConceptCount> white =
       score_for_color(position, Color::White, parameters, blended, context,
                       pawn_terms[0], *pst);
-  const Score black =
+  const std::array<Score, kConceptCount> black =
       score_for_color(position, Color::Black, parameters, blended, context,
                       pawn_terms[1], *pst);
-  const Score difference = white - black;
-  const Score relative = position.side_to_move() == Color::White ? difference
-                                                                 : -difference;
-  Score score = relative + parameters.tempo_bonus + blended.tapered_tempo_bonus;
+  const bool white_to_move = position.side_to_move() == Color::White;
+  for (int c = 0; c < kConceptCount; ++c) {
+    const Score difference =
+        white[static_cast<std::size_t>(c)] -
+        black[static_cast<std::size_t>(c)];
+    breakdown.values[static_cast<std::size_t>(c)] =
+        white_to_move ? difference : -difference;
+  }
+  breakdown.values[static_cast<std::size_t>(Concept::Tempo)] +=
+      parameters.tempo_bonus + blended.tapered_tempo_bonus;
+  return breakdown;
+}
+
+ConceptBreakdown evaluate_breakdown(
+    const position::Position& position) noexcept {
+  return evaluate_breakdown(position, default_parameters());
+}
+
+types::Score evaluate(const position::Position& position,
+                      const Parameters& parameters) noexcept {
+  const ConceptBreakdown breakdown = evaluate_breakdown(position, parameters);
+  if (breakdown.endgame_override) {
+    return breakdown.values[static_cast<std::size_t>(Concept::Endgame)];
+  }
+  Score score = 0;
+  for (const Score value : breakdown.values) {
+    score += value;
+  }
   if (parameters.eval_scale_permille != 0) {
     score = score * parameters.eval_scale_permille / 1000;
   }

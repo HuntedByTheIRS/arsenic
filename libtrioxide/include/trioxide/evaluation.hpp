@@ -164,6 +164,35 @@ types::Score evaluate(const position::Position& position,
                       const Parameters& parameters) noexcept;
 types::Score evaluate(const position::Position& position) noexcept;
 
+// SCENT concept buckets. Every handcrafted term belongs to one concept, and
+// the eight values sum to the pre-scale handcrafted score from the
+// side-to-move perspective. Resolved KPK positions set endgame_override and
+// place the lookup value in Endgame with every other concept at zero.
+enum class Concept : int {
+  Material = 0,
+  Pawns,
+  Minors,
+  Heavies,
+  King,
+  Activity,
+  Tempo,
+  Endgame,
+  Count,
+};
+inline constexpr int kConceptCount = static_cast<int>(Concept::Count);
+inline constexpr std::array<const char*, kConceptCount> kConceptNames = {
+    "material", "pawns", "minors", "heavies",
+    "king", "activity", "tempo", "endgame"};
+
+struct ConceptBreakdown {
+  std::array<types::Score, kConceptCount> values{};
+  bool endgame_override = false;
+};
+
+ConceptBreakdown evaluate_breakdown(const position::Position& position,
+                                    const Parameters& parameters) noexcept;
+ConceptBreakdown evaluate_breakdown(const position::Position& position) noexcept;
+
 // Material plus piece-square tables only, from the side-to-move perspective.
 // Used to measure how much positional machinery drives the full evaluation.
 types::Score evaluate_skeleton(const position::Position& position,
