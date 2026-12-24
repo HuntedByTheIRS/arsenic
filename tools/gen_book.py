@@ -12,9 +12,12 @@ legality. Stockfish must be available when generating; verification and
 probing only read the generated binary.
 
 Examples:
-  tools/gen_book.py --stockfish /usr/local/bin/stockfish --jobs 16
+  tools/gen_book.py --stockfish /usr/local/bin/stockfish --openings none --jobs 16
   tools/gen_book.py --verify tools/arsenic_book.bin
   tools/gen_book.py --probe e2e4 e7e5 g1f3 b8c6
+
+The checked-in tools/arsenic_book.bin is generated from the curated tree only
+with the defaults (depth 18, margin 10) and --openings none.
 """
 
 from __future__ import annotations
@@ -46,8 +49,9 @@ CURATED_DEPTH = 10
 CURATED_REPLY_DEPTH = 2
 CURATED_REPLY_BRANCH = 4
 COVER_DEPTH = 4
-DEFAULT_DEPTH = 14
-DEFAULT_MARGIN = 20
+DEFAULT_OPENINGS_LIMIT = 400
+DEFAULT_DEPTH = 18
+DEFAULT_MARGIN = 10
 ROOT_MARGIN = 35
 MAX_BRANCH = 2
 
@@ -410,6 +414,7 @@ def build_book(
     cover_depth: int = COVER_DEPTH,
     max_branch: int = MAX_BRANCH,
     margin: int = DEFAULT_MARGIN,
+    openings_limit: int = DEFAULT_OPENINGS_LIMIT,
 ) -> None:
     bans = trap_bans()
     entries: dict[tuple[int, int], int] = {}
@@ -436,7 +441,7 @@ def build_book(
 
     stats = {"positions": 0, "entries": 0, "trap_skips": 0}
     analysis_cache: dict[int, list[Line]] = {}
-    multipv = 6
+    multipv = max(6, max_branch + 1)
     hash_mb = 32
     context = multiprocessing.get_context("spawn")
     with context.Pool(
@@ -494,6 +499,8 @@ def build_book(
                 roots = openings_path
             else:
                 roots = load_epd(openings_path)
+            if openings_limit > 0:
+                roots = roots[:openings_limit]
             frontier = [
                 (f"cover:{index}:root", board, "")
                 for index, board in enumerate(roots)
@@ -576,6 +583,13 @@ def verify_book(path: Path) -> int:
         raise SystemExit("error: book is empty")
     previous = -1
     seen: set[tuple[int, int]] = set()
+    bans = trap_bans()
+    banned_entries = {}
+    for (key, uci), reason in bans.items():
+        move = match.parse_uci_move(uci)
+        if move is None:
+            raise SystemExit(f"error: bad trap move: {uci}")
+        banned_entries[(key, encode_move(move))] = reason
     for index, (key, raw, weight, learn) in enumerate(book):
         if key < previous:
             raise SystemExit(f"error: entry {index} is not sorted by key")
@@ -589,13 +603,16 @@ def verify_book(path: Path) -> int:
             raise SystemExit(f"error: non-zero learn field at {index}")
         if raw == 0:
             raise SystemExit(f"error: null move at {index}")
+        reason = banned_entries.get((key, raw))
+        if reason is not None:
+            raise SystemExit(f"error: banned trap entry at {index}: {reason}")
     start = match.Board.startpos()
     start_moves = book_lookup(book, start)
     if not start_moves:
         raise SystemExit("error: book has no moves from the start position")
     print(
         f"verified {path}: {len(book)} entries, {path.stat().st_size} bytes, "
-        f"start moves: "
+        f"trap bans checked: {len(banned_entries)}, start moves: "
         + ", ".join(f"{uci}({weight})" for uci, weight in sorted(start_moves))
     )
     return 0
@@ -638,6 +655,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--openings", default=str(DEFAULT_OPENINGS),
         help="EPD or match.py opening file for coverage positions; "
         "use 'none' to skip coverage",
+    )
+    parser.add_argument(
+        "--openings-limit",
+        type=int,
+        default=DEFAULT_OPENINGS_LIMIT,
+        help="maximum number of coverage openings to read; 0 means all",
     )
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--cover-depth", type=int, default=COVER_DEPTH)
@@ -683,6 +706,7 @@ def main(argv: list[str]) -> int:
         cover_depth=args.cover_depth,
         max_branch=args.branch,
         margin=args.margin,
+        openings_limit=args.openings_limit,
     )
     return verify_book(Path(args.out))
 
