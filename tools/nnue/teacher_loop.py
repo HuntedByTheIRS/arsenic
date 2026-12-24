@@ -4,9 +4,9 @@
 Each iteration plays shallow self-play games with the current teacher network,
 labels sampled positions with a deeper network search, curates the dataset,
 trains a fresh TROXNNUE v4 network with the established recipe, exports it,
-validates it on a no-overlap held-out deep-labeled set, and gates it against
-the teacher with an STC SPRT match.  A candidate that wins the gate becomes
-the teacher for the next iteration.
+validates it on a no-overlap held-out deep-labeled set, runs the loss-derived
+tactics gate, and gates it against the teacher with an STC SPRT match.  A
+candidate is promoted only when both the tactics gate and the match gate pass.
 """
 
 from __future__ import annotations
@@ -130,6 +130,7 @@ def run_cached(
     force: bool = False,
     runner: Runner | None = None,
     inputs: list[Path] | None = None,
+    allow_failure: bool = False,
 ) -> StepResult:
     step_dir.mkdir(parents=True, exist_ok=True)
     meta_path = step_dir / f"step_{name}.json"
@@ -149,7 +150,7 @@ def run_cached(
         output=output,
         reused=False,
     )
-    if code != 0:
+    if code != 0 and not allow_failure:
         tail = "\n".join(output.splitlines()[-20:])
         raise SystemExit(
             f"error: {name} failed with exit code {code}: {' '.join(result.command)}\n{tail}"
@@ -338,6 +339,48 @@ def parse_match_output(text: str) -> dict[str, Any]:
             "alpha": float(sprt.group(6)),
             "beta": float(sprt.group(7)),
         }
+    return result
+
+
+def parse_tactics_output(text: str) -> dict[str, Any]:
+    summary = re.search(
+        r"^Summary: (\d+) passed, (\d+) failed of (\d+)", text, re.MULTILINE
+    )
+    gates = re.findall(r"^Gate: (PASS|FAIL)\s*$", text, re.MULTILINE)
+    failed_positions: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        failed = re.match(r"^FAIL\s+(\d+)\.\s+(.*)$", line)
+        if not failed:
+            continue
+        index = int(failed.group(1))
+        rest = failed.group(2)
+        if ": bestmove " in rest:
+            name, detail = rest.split(": bestmove ", 1)
+            detail = "bestmove " + detail
+        elif ": engine error" in rest:
+            name, detail = rest.split(": engine error", 1)
+            detail = "engine error" + detail
+        elif ": " in rest:
+            name, detail = rest.rsplit(": ", 1)
+        else:
+            name, detail = rest, ""
+        failed_positions.append(
+            {"index": index, "name": name, "detail": detail}
+        )
+    if summary is None and not gates:
+        raise ValueError(f"cannot parse tactics output: {text[-500:]}")
+    gate = gates[-1] if gates else (
+        "PASS" if summary and int(summary.group(2)) == 0 else "FAIL"
+    )
+    result: dict[str, Any] = {
+        "gate": gate,
+        "passed": gate == "PASS",
+        "failed_positions": failed_positions,
+    }
+    if summary:
+        result["passed_positions"] = int(summary.group(1))
+        result["failed"] = int(summary.group(2))
+        result["total"] = int(summary.group(3))
     return result
 
 
@@ -616,6 +659,33 @@ def build_match_command(
         "--b-option",
         f"EvalFile={base}",
         "--quiet",
+    ]
+
+
+def resolve_tactics_tool(
+    explicit: Path | None, root: Path = ROOT
+) -> Path:
+    if explicit is not None:
+        return Path(explicit)
+    return Path(root) / "tools" / "tactics.py"
+
+
+def build_tactics_command(
+    config: argparse.Namespace,
+    candidate: Path,
+    tactics_tool: Path,
+) -> list[str]:
+    return [
+        str(config.python),
+        str(tactics_tool),
+        "--engine",
+        str(config.arsenic),
+        "--eval-file",
+        str(candidate),
+        "--depth",
+        str(config.tactics_depth),
+        "--timeout",
+        str(config.tactics_timeout),
     ]
 
 
@@ -933,10 +1003,50 @@ def run_iteration(
         )
     )
 
-    # 8. Run the STC match gate against the teacher.
-    gate_tool, _is_gate_py = resolve_gate_tool(
-        config.gate_tool, Path(config.root) if hasattr(config, "root") else ROOT
+    # 8. Run the tactics gate against the candidate network.
+    root = Path(config.root) if hasattr(config, "root") else ROOT
+    tactics_tool = resolve_tactics_tool(config.tactics_tool, root)
+    if not tactics_tool.is_file():
+        raise SystemExit(f"error: tactics tool not found: {tactics_tool}")
+    tactics_result = run_cached(
+        iter_dir,
+        "tactics",
+        build_tactics_command(config, candidate, tactics_tool),
+        [],
+        config.force,
+        runner,
+        [candidate, Path(config.arsenic), tactics_tool],
+        allow_failure=True,
     )
+    tactics_metrics = parse_tactics_output(tactics_result.output)
+    tactics_passed = (
+        bool(tactics_metrics.get("passed")) and tactics_result.returncode == 0
+    )
+    tactics_metrics.update(
+        {
+            "passed": tactics_passed,
+            "verdict": "passed" if tactics_passed else "failed",
+            "returncode": tactics_result.returncode,
+            "engine": str(config.arsenic),
+            "eval_file": str(candidate),
+            "depth": int(config.tactics_depth),
+            "timeout": float(config.tactics_timeout),
+            "tool": str(tactics_tool),
+            "seconds": tactics_result.seconds,
+            "command": tactics_result.command,
+            "log": str(iter_dir / "tactics.log"),
+        }
+    )
+    record["tactics"] = tactics_metrics
+    print(
+        f"  tactics: {'PASS' if tactics_passed else 'FAIL'}"
+        f" ({tactics_metrics.get('passed_positions', 0)} passed, "
+        f"{tactics_metrics.get('failed', len(tactics_metrics['failed_positions']))} "
+        "failed)"
+    )
+
+    # 9. Run the STC match gate against the teacher.
+    gate_tool, _is_gate_py = resolve_gate_tool(config.gate_tool, root)
     match = run_cached(
         iter_dir,
         "match",
@@ -949,11 +1059,14 @@ def run_iteration(
     match_metrics = parse_match_output(match.output)
     sprt = match_metrics.get("sprt")
     decision = sprt["decision"] if sprt else "no_sprt"
-    promoted = decision == "accept_h1"
+    match_passed = decision == "accept_h1"
+    promoted = match_passed and tactics_passed
     match_metrics.update(
         {
             "verdict": "promoted" if promoted else "rejected",
             "decision": decision,
+            "match_passed": match_passed,
+            "tactics_passed": tactics_passed,
             "gate_tool": str(gate_tool),
             "seconds": match.seconds,
             "command": match.command,
@@ -1038,6 +1151,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--match-seed", type=int, default=1)
     parser.add_argument("--match-openings", type=Path, default=None)
     parser.add_argument("--gate-tool", type=Path, default=None)
+    parser.add_argument("--tactics-tool", type=Path, default=None)
+    parser.add_argument("--tactics-depth", type=int, default=12)
+    parser.add_argument("--tactics-timeout", type=float, default=30.0)
     parser.add_argument("--stop-on-gate-fail", action="store_true")
 
     parser.add_argument("--python", default=default_python())
@@ -1084,6 +1200,10 @@ def validate_config(config: argparse.Namespace, parser: argparse.ArgumentParser)
         parser.error("--sprt requires ELO0 < ELO1")
     if not 0.0 < config.alpha < 1.0 or not 0.0 < config.beta < 1.0:
         parser.error("--alpha and --beta must be between 0 and 1")
+    if config.tactics_depth < 1:
+        parser.error("--tactics-depth must be positive")
+    if config.tactics_timeout <= 0:
+        parser.error("--tactics-timeout must be positive")
     if not Path(config.base_net).is_file():
         parser.error(f"base network not found: {config.base_net}")
     if config.val is not None and not Path(config.val).is_file():
@@ -1102,7 +1222,7 @@ def run_loop(
         record = run_iteration(config, iteration, base_net, runner)
         iterations.append(record)
         base_net = Path(record["next_base_net"])
-        if record["match"].get("decision") != "accept_h1" and config.stop_on_gate_fail:
+        if not record["promoted"] and config.stop_on_gate_fail:
             break
     summary = {
         "initial_base_net": str(initial_base),

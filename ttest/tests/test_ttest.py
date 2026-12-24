@@ -1586,7 +1586,9 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(self.client.get("/api/nnue/lineage/not-a-sha").status_code, 404)
         # Promoting records lineage in the manifest.
         response = self.post_form(
-            admin, f"/admin/nnue/candidates/{child_id}/promote", {"verified": "1"}
+            admin,
+            f"/admin/nnue/candidates/{child_id}/promote",
+            {"verified": "1", "tactics_verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         manifest = json.loads(
@@ -1789,7 +1791,7 @@ class TTestCase(unittest.TestCase):
         self.assertFalse(public_path.is_file())
         response = self.post_form(
             admin, f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "too early", "verified": "1"},
+            {"note": "too early", "verified": "1", "tactics_verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         dropped = self.db.nnue_candidate_by_id(candidate_id)
@@ -1805,7 +1807,7 @@ class TTestCase(unittest.TestCase):
         response = self.post_form(
             admin,
             f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "forgot the checkbox", "verified": ""},
+            {"note": "forgot the match checkbox", "verified": "", "tactics_verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         unverified = self.db.nnue_candidate_by_id(candidate_id)
@@ -1815,13 +1817,31 @@ class TTestCase(unittest.TestCase):
         response = self.post_form(
             admin,
             f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "stronger at depth 10", "verified": "1"},
+            {"note": "forgot the tactics checkbox", "verified": "1", "tactics_verified": ""},
+            follow_redirects=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"tactics gate passed", response.data)
+        no_tactics = self.db.nnue_candidate_by_id(candidate_id)
+        assert no_tactics is not None
+        self.assertEqual(no_tactics["status"], "accepted")
+        self.assertFalse((self.config.nnue_publish_dir / "arsenic.nnue").exists())
+        response = self.post_form(
+            admin,
+            f"/admin/nnue/candidates/{candidate_id}/promote",
+            {
+                "note": "stronger at depth 10, tactics gate passed",
+                "verified": "1",
+                "tactics_verified": "1",
+            },
         )
         self.assertEqual(response.status_code, 302)
         promoted = self.db.nnue_candidate_by_id(candidate_id)
         assert promoted is not None
         self.assertEqual(promoted["status"], "promoted")
-        self.assertEqual(promoted["review_note"], "stronger at depth 10")
+        self.assertEqual(
+            promoted["review_note"], "stronger at depth 10, tactics gate passed"
+        )
         self.assertFalse(public_path.exists())
         published = self.config.nnue_publish_dir
         self.assertEqual((published / "arsenic.nnue").read_bytes(), blob)
@@ -1835,6 +1855,22 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["source_submission"], candidate_id)
         self.assertEqual(manifest["promoted_by"], "admin")
         self.assertEqual(manifest["sha256"]["nnue"], sha)
+        self.assertEqual(
+            manifest["promotion_evidence"],
+            {
+                "match_verified": True,
+                "tactics_gate_passed": True,
+                "tactics_tool": "tools/tactics.py",
+            },
+        )
+        audit_log = self.db.list_audit(limit=20)
+        self.assertTrue(
+            any(
+                entry["action"] == "nnue.promote"
+                and "tactics gate passed" in entry["detail"]
+                for entry in audit_log
+            )
+        )
         self.assertIn("nnue_versioned", manifest["files"])
         self.assertIn("weights", manifest["files"])
         self.assertTrue((published / "weights-v1.npz").is_file())
@@ -1916,7 +1952,7 @@ class TTestCase(unittest.TestCase):
         response = self.post_form(
             admin,
             f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "v4 verified", "verified": "1"},
+            {"note": "v4 verified", "verified": "1", "tactics_verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         published = self.config.nnue_publish_dir
@@ -1989,7 +2025,7 @@ class TTestCase(unittest.TestCase):
         response = self.post_form(
             admin,
             f"/admin/nnue/candidates/{candidate_id}/promote",
-            {"note": "v5 verified", "verified": "1"},
+            {"note": "v5 verified", "verified": "1", "tactics_verified": "1"},
         )
         self.assertEqual(response.status_code, 302)
         published = self.config.nnue_publish_dir
