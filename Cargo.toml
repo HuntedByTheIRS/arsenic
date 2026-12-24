@@ -15,7 +15,7 @@ build = "axcp/rust/build.rs"
 autotests = false
 autobenches = false
 include = [
-  "LICENSE",
+  "/LICENSE",
   "axcp/rust/**",
   "axcp/include/**",
   "axcp/src/*.cpp",
