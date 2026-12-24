@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Compute validation loss for a TROXNNUE v4 or v5 network on text data.
+"""Compute validation loss for a TROXNNUE v4/v5 or SCENT network on text data.
 
-The network runs the same integer inference as libtrioxide, so the reported
-score is the quantized centipawn evaluation the engine would return.  The
-default loss is the trainer's sigmoid mean squared error with the network's
-own eval scale, which makes runs trained on the same data comparable.
+For TROXNNUE the network runs the same integer inference as libtrioxide, so
+the reported score matches the engine.  For SCENT files validate.py uses the
+scent CLI for handcrafted anchors and reports concept residual statistics,
+ablation deltas, and phase and endgame slices.  Scores still match the C++
+integer inference.  The default loss is the trainer's sigmoid mean squared
+error with the network's own eval scale, which makes runs trained on the
+same data comparable.
 
 Input lines are ``FEN | score | result`` where score is white-relative
 centipawns and result is an optional game result.  With ``--wdl`` the target
@@ -649,7 +652,7 @@ def load_data(path: Path, limit: int | None) -> tuple[list[str], np.ndarray, np.
                 raise SystemExit(f"{path}:{line_number}: bad score") from error
             result = 0.5
             if len(parts) >= 3:
-                token = parts[2]
+                token = parts[2].split("\t", 1)[0].strip()
                 if token in ("1-0", "win"):
                     result = 1.0
                 elif token in ("0-1", "loss"):

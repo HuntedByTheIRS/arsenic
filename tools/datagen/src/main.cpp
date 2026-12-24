@@ -140,7 +140,7 @@ void print_usage(std::ostream& out) {
       << "  --hash MB               shared transposition table size in MB (default 0;\n"
       << "                          keep 0 for identical results across worker counts)\n"
       << "  --eval nnue|handcrafted evaluation source (default nnue, embedded)\n"
-      << "  --net FILE              TROXNNUE network for --eval nnue (default embedded)\n"
+      << "  --net FILE              TROXNNUE or SCENT network for --eval nnue\n"
       << "  --resign-score CP       resign after losing by this many centipawns (0 off)\n"
       << "  --resign-plies N        consecutive losing plies before resigning (default 3)\n"
       << "  --filter-quiet          skip checks, captures, and promotions (default)\n"
