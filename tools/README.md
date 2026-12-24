@@ -469,7 +469,7 @@ tools/tactics.py --list
 The engine argument accepts the same values as `tools/match.py`. Without
 `--movetime` the checker searches to depth 8. `--option NAME=VALUE` is
 repeatable and sends `setoption` after `uci` and before `isready`;
-`--eval-file PATH` sets `EvalFile` to a TROXNNUE network and rejects a missing
+`--eval-file PATH` sets `EvalFile` to a TROXNNUE or SCENT network and rejects a missing
 file. Both options appear in the engine header line. The checker validates
 every FEN and checks that allowed and forbidden moves are legal and disjoint
 before the engine starts. It prints PASS or FAIL per position with the

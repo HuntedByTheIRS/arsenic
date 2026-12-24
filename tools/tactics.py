@@ -367,7 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--eval-file",
         metavar="PATH",
         default=None,
-        help="test a TROXNNUE network by setting the EvalFile option",
+        help="test a TROXNNUE or SCENT network by setting the EvalFile option",
     )
     parser.add_argument(
         "--depth",
