@@ -1,20 +1,18 @@
 # SCENT: a sum-of-concepts evaluator
 
-SCENT (Sum of Concepts, Exactly Named and Traced) is a proposed eval architecture for Arsenic. It keeps the parts that make NNUE fast, incremental integer accumulators over sparse chess features, dual perspectives, SCReLU, quantized weights, material output buckets. It replaces the single dense hidden layer that mixes every feature into every unit with a fixed set of named concept blocks and an explicit residual ledger.
+SCENT (Sum of Concepts, Exactly Named and Traced) is a proposed eval architecture for Arsenic. It keeps the parts that make NNUE fast: incremental integer accumulators over sparse chess features, dual perspectives, SCReLU activations, quantized weights, and material output buckets. It replaces the single dense hidden layer that mixes every feature into every unit with a fixed set of named concept blocks and an explicit residual ledger.
 
-This document is a design spec, not a report of implemented behavior. It covers v1 and v2. The measurement numbers quoted below come from the existing NNUE work in `tools/nnue/README.md` and `CHANGELOG.md`.
+This document is a design spec, not a report of implemented behavior. It covers v1 and v2. Measurements quoted below come from `tools/nnue/README.md`, `CHANGELOG.md`, and `build/nnue/rudim-candidate/report.json`.
 
 ## Why NNUE stalls here
 
-The current TROXNNUE pipeline has five concrete problems, all visible in past measurements.
-
 Poor interpretability. A network produces one scalar from 512 or 1024 hidden units. Nothing in the score is addressable. The only way to ask "why is this +80 cp" is to probe weights or ablate terms that do not exist as terms.
 
-Training data dependency. Width from 128 to 1024 hidden stayed flat on both cp MAE and match Elo. Data volume dominated instead: 18,820 positions scored 211 cp MAE, 1.1M scored 98, and public training runs needed about 330M positions to flatten. The trainer spends its effort fitting data that, in a different form, the handcrafted evaluator already encodes.
+Training data dependency. Width from 128 to 1024 hidden stayed flat on cp MAE up to 1.2M positions, and at 1.04M positions the 1024 network scored -12.2 Elo against 512 and -30.5 against 768 at depth 7 over 400 games, with 95 percent confidence intervals crossing zero. Data volume dominated instead: 18,820 positions scored 211.4 cp MAE, 1.1M scored 98.3, and public training runs needed about 330M positions to flatten. The trainer spends its effort fitting data that, in a different form, the handcrafted evaluator already encodes.
 
-Teacher bias. A student trained on HCE labels inherits HCE's omissions. A student trained on another network inherits that network's blind spots. The old embedded net labeled a side up a queen as about +440 cp. The 2M teacher-labeled set matched 42M HCE positions, which shows the effect is strong and real. The teacher loop then gates candidates by beating the same teacher, so the bias is rewarded. The tactics gate exists because a student can improve validation loss and still fail basic chess.
+Teacher bias. A student trained on HCE labels inherits HCE's omissions. A student trained on another network inherits that network's blind spots. A 2M-position teacher-labeled set matched the depth-8 strength of 42M HCE positions after v4-initialised training (+0.0 Elo, 95% CI -34.0 to +34.0), while a 2M HCE control scored -116.2 Elo (CI -152.1 to -80.3), so teacher labels carried far more strength per position than HCE labels and the student moves toward the teacher. The teacher loop then gates candidates by beating the same teacher, so the bias is rewarded. The tactics gate exists because a candidate can improve its training metrics and still fail basic chess: the rejected Rudim candidate passed 21 of 28 tactics positions and failed 7, including 12...c5, while losing 200 depth-6 games to the embedded network by -541 Elo, and label RMSE was not used in that decision.
 
-Difficult debugging. Validation loss is not comparable across datasets. A network with lower loss can fail 21 of 28 tactics positions. Quantization limits, output weight clamps at +-127, accumulator overflow bounds, and feature indexing all have to be checked with separate tools, and when a check fails it does not say which part of the function moved.
+Difficult debugging. Validation loss is not comparable across datasets, and the Rudim candidate shows that a training run can pass its own loss checks while failing 7 of 28 tactics positions. Quantization limits, output weight clamps at +-127, accumulator overflow bounds, and feature indexing all have to be checked with separate tools, and when a check fails it does not say which part of the function moved.
 
 Diminishing returns. The width sweep, king bucket experiments on small data, and larger layer counts all returned small or negative gains once the easy signal was fit. More dense units add capacity with no new chess idea behind them. Every new unit shares the same global weights and the same training loss, so there is no way to say what a new parameter was supposed to learn or whether it learned it.
 
@@ -35,20 +33,28 @@ The residual part keeps the NNUE shape inside each block:
 
 ```
 a_{c,p} = SCReLU(W_c x_{c,p} + b_c)              p in {stm, ntm}
-residual_c(P) = head_c[bucket(P)] . [a_{c,stm}; a_{c,ntm}] / scale + bias_c[bucket(P)]
+residual_c(P) = clamp(head_c[bucket(P)] . [a_{c,stm}; a_{c,ntm}] / scale + bias_c[bucket(P)], -R_c, +R_c)
 ```
 
-Weights are `int16` in the same scales as TROXNNUE, activations are SCReLU, and material buckets select each concept's output head. Each block keeps its own accumulator per perspective. A move updates only the blocks whose features changed. The Finny cache and the int16 guarded path work per block, so the engine-side machinery carries over. The eval cost at equal total hidden is close to v4, and the incremental update cost is lower when a move touches few blocks.
+Weights are `int16` in the same scales as TROXNNUE, activations are SCReLU, material buckets select each concept's output head, and the int16 guarded path carries over per block. Each block keeps its own accumulator per perspective, and a move updates only the blocks whose features changed.
 
-Anchors make initialization exact. Each handcrafted term in `trioxide::evaluation` is assigned to one concept. `anchor_c(P)` is the sum of that concept's assigned terms. At initialization the learned residual weights are zero, so `E(P)` equals the handcrafted evaluation for every position. The concept decomposition of the handcrafted evaluator is a single new function:
+Cost has two parts. At equal total hidden, the residual blocks cost about the same as v4 plus per-block head and bias overhead, and incremental updates are cheaper when a move touches few blocks. The anchors are on the hot path: computing `anchor_c` for every concept is essentially the handcrafted evaluation, including pawn structure, mobility, king safety, and the cached pawn terms. A v1 leaf therefore costs roughly HCE plus the residual blocks unless anchors are cached or maintained incrementally. Measure that cost before setting an NPS gate. v5's Finny cache belongs to king buckets, which v1 does not use.
+
+Anchors make initialization exact. Each handcrafted term in `trioxide::evaluation` is assigned to one concept, and `anchor_c(P)` is the sum of that concept's assigned terms from a single new function:
 
 ```
 std::array<Score, kConceptCount> evaluate_breakdown(const Position&, const Parameters&);
 ```
 
-A unit test sums the breakdown and checks equality against `trioxide::evaluation::evaluate` over a large position set. The anchors are serialized in the SCENT file as a parameter snapshot, so a network evaluates the same way after Arsenic's engine-side handcrafted parameters change.
+The breakdown follows the handcrafted evaluator's control flow:
 
-Residual bounds are policy. `R_c` is stored in the file manifest and shown in traces. A bound of 100 cp on material means a teacher can move material scoring by at most 100 cp away from the stored material anchor. The old +440 cp queen compression becomes impossible by construction rather than by hoping the loss fixes it. Bounds start from measured anchor error per concept on a validation set and are tightened when a concept needs less correction.
+- On resolved KPK positions, the endgame anchor holds the `probe_kpk` value, every other anchor is zero, and the evaluation returns that anchor directly before residuals, tempo, and `eval_scale_permille`. The handcrafted evaluator returns `probe_kpk` at the same point.
+- Otherwise the anchors are side-to-move relative and exclude the global `eval_scale_permille`. The final score applies `eval_scale_permille` once to the sum of anchors, residuals, and interactions, matching the handcrafted evaluator's final multiply.
+- With zero output weights, zero output biases, zero interaction weights, and the KPK rule above, `E(P)` equals `trioxide::evaluation::evaluate(P, parameters)` exactly.
+
+The anchor terms, their assignment, and the anchor parameter snapshot (including `eval_scale_permille` and `enable_kpk_bitbase`) are serialized in the SCENT file, so a network evaluates the same way after Arsenic's engine-side handcrafted parameters change. An anchor identity test covers mixed positions, KPK positions, castling, en passant, promotions, and the curated suites.
+
+Residual bounds are policy. `R_c` is stored per output bucket in the file manifest and shown in traces. A bound sets how far the learned residual can move a concept term away from its anchor. With a material bound of 100 cp, a teacher can change the material term by at most 100 cp in either direction. The sum of downward bounds still limits how much the whole score can move, so keeping large material edges safe is a policy check on the bound table, not a free guarantee.
 
 Interactions are explicit and few. An interaction term owns two small projections of the two concepts' hidden activations and a bounded scalar:
 
@@ -57,7 +63,7 @@ u_c = V_c a_c        (rank r, default 4)
 m_{cd}(P) = clamp(sum_{j=1..r} u_{c,j,stm} u_{d,j,stm} + the ntm pair, -M_{cd}, +M_{cd})
 ```
 
-It exists in the file only if named in the manifest. v1 ships with no interactions unless the strength gate in the next section fails.
+It exists in the file only if named in the manifest. v1 ships with no interactions unless the strength gate at the end of the v1 scope fails.
 
 ## Interpretability by construction
 
@@ -73,42 +79,52 @@ heavies          +9        +2    ±80   +11
 king             -4        -9   ±120   -13
 activity        +22       -11   ±120   +11
 tempo           +12         0    ±20   +12
+endgame           0         0      0     0
 interactions      0         0
 total                                        +69
 ```
 
-The numbers above are an illustration of the output shape, not a measured position. The invariant is that the printed terms sum to the integer the search received, on every position, and a test enforces it.
+The numbers above are an illustration of the output shape, not a measured position. The invariant is that the printed pre-scale terms sum to the pre-scale total and the printed score equals that total after `eval_scale_permille` and the KPK override, on every position. A test enforces it.
 
-Feature ownership is declared in the file manifest. A reader can see which piece-square rows or motif features feed each block. A concept can be switched off at runtime (`EvalConceptMask`) to measure exactly what it contributes on a position or in a match, and no other concept changes its output when a concept is masked.
+Feature ownership is declared in the file manifest. A reader can see which piece-square rows, count features, or motif features feed each block. A concept can be switched off at runtime with `EvalConceptMask` to measure what it contributes on a position or in a match, and no other concept changes its output when a concept is masked.
+
+## Concept metrics
+
+A scalar label has no concept decomposition, so per-concept error needs defined metrics. SCENT uses three.
+
+- Residual statistics. For each concept on a held-out set, report mean, standard deviation, and maximum of `residual_c`, the mean absolute residual as a fraction of `R_c`, and the same split by phase and material bucket. This shows whether a concept's correction is quiet, saturated at its bound, or biased in sign.
+- Ablation delta. Mask one concept's residual (or its whole term) and measure the change in a report metric. On cp-labeled data this is `dMAE_c = MAE(all) - MAE(concept c masked)` and the same for sigmoid loss. On tactics or tablebase truth sets it is the change in passed tactics count, tablebase WDL log-loss, sign agreement, or conversion rate on won positions. A positive `dMAE_c` means the concept helped; a negative value means it hurt.
+- Truth profile. On truth sets, report those ablation metrics plus the signed residual distribution on won, drawn, and lost positions. Tablebase WDL, tactics moves, and mate distance have no centipawn labels, so they are never scored as per-concept centipawn error.
 
 ## Debugging
 
-Concept invariants are tests that live next to the architecture. Some are hard constraints checked at export and promotion time, and others are regression tests. Examples:
+Concept invariants are tests that live next to the architecture. The hard set is checked at export and promotion time by `scent audit`; differentiable ones also appear as training regularizers. Concept terms are compared in a fixed white-relative convention with the side to move accounted for.
 
-- material: capturing a free queen increases the score by at least the anchor value minus the residual bound.
-- symmetry: horizontal mirroring of a position leaves the score within a tiny tolerance on v4-style features.
-- kings: removing every pawn shield on a castled king cannot improve the king concept more than its bound.
-- pawns: a passed pawn's concept term is monotone in rank when nothing blocks it.
-- tempo: the tempo term stays inside its declared bound.
+- material: capturing a free queen raises the material concept term by at least the anchor material gain minus `2 R_material`. Other concepts can change the total score and are out of this check.
+- symmetry: each learned residual term mirrors horizontally within a tolerance of zero at integer precision. The anchors are exempt in v1 because the handcrafted tables are not mirror symmetric: `kQueenView` differs by 5 cp across some mirror pairs.
+- kings: removing the pawn shield around a castled king does not raise the king concept term by more than `2 R_king`.
+- passed pawns: each passed-pawn anchor bonus table is nondecreasing across ranks 1 through 6 at fixed phase. The whole pawns concept term is not claimed monotone, because pawn piece-square values move in the opposite direction on some ranks.
+- tempo: the tempo residual stays inside `[-R_tempo, +R_tempo]`. The tempo anchor is a stored parameter that is printed, not bounded.
+- endgame: on a resolved KPK position the trace shows only the endgame anchor, the score equals that anchor, and all residual terms are zero.
 
-Every quantization check gets a concept attribution. Output weight clamps, int16 accumulator fit, and the per-block float-to-integer error report list the offending block by name. `validate.py` reports loss and cp error per concept, not only overall.
+Every quantization check gets a concept attribution. Output weight clamps, int16 accumulator fit, and the per-block float-to-integer error report list the offending block by name. `validate.py` reports the concept metrics above for each concept.
 
-The diff tools work at concept level. `eval diff <net-a> <net-b> --data val.txt` prints per-concept mean and variance of the score delta and the positions with the largest change. `scent audit <net>` runs the invariant suite and prints pass or fail per concept. If a candidate regresses, the concept diff says which term moved before a match is spent; if the move looks wrong in a single position, `eval trace` says which term moved there. Existing regression bisection can bisect by concept mask as well as by commit.
+The diff tools work at concept level. `eval diff <net-a> <net-b> --data val.txt` prints per-concept residual and term deltas and the positions with the largest change. `scent audit <net>` runs the invariant suite and prints pass or fail per concept. If a candidate regresses, the concept diff and ablation report say which term moved before a match is spent. Commit-level bisection compares the concept diff reports at its endpoints; concept masking is a separate diagnostic tool, not an existing bisection feature.
 
 ## Training data dependency
 
 Zero-residual initialization starts at the current handcrafted strength with zero labels. Every label teaches a bounded correction to a named term instead of teaching piece values from random noise. On small pools this changes the question from "how many positions to rediscover chess" to "how many positions to fix the handcrafted terms' errors."
 
-The structure also lowers the parameter count needed per function. A 512-total-hidden SCENT network is several small heads with disjoint feature views, not one 512-unit layer that must represent every term through shared weights. The trainer logs each concept's residual distribution and error, so a concept whose residuals are already near zero stops receiving capacity and labels.
+The structure also lowers the parameter count needed per function. A 512-total-hidden SCENT network is several small heads with disjoint feature views, not one 512-unit layer that must represent every term through shared weights. The trainer logs each concept's residual statistics and ablation delta, so a concept whose residuals are already near zero stops receiving capacity and labels.
 
 Label-free signals reduce the label budget further:
 
 - tactical hinge loss: on tactical positions with a known winning move, require the eval margin between the best move and the runner-up to exceed a margin. This trains the same property the tactics gate checks and needs no teacher score.
-- search consistency: on quiet positions, the eval should agree with a shallow search value within a tolerance, with the search run by the engine itself.
+- search consistency: on quiet positions, compare the eval with a shallow search run by the frozen anchor evaluator or by an audited teacher. Disagreement becomes an audit or re-labeling priority instead of training the student on its own output.
 - outcome anchoring and calibration, described under teacher bias.
-- invariant losses for monotone and symmetric concepts.
+- invariant losses for monotone and symmetric concepts, from the differentiable subset of the invariant suite.
 
-Data collection becomes a query. Positions where the residual on a concept is large, or where the current model and a stronger search disagree, are more useful than another quiet position from a game that the model already scores well. The datagen interface can accept an acquisition score and keep sampled positions above a threshold.
+Data collection becomes a query. Positions where a concept residual is large or saturated, or where the model and a stronger search disagree, are more useful than another quiet position from a game the model already scores well. The datagen interface can accept an acquisition score and keep sampled positions above a threshold.
 
 The acceptance test for this section is a curve, not a claim: compare SCENT v1 and a v4 control on matched label budgets (100k, 1M, 10M positions from the same pool) with cp MAE on the frozen validation set and a match at matched nodes.
 
@@ -118,11 +134,11 @@ Teacher labels are one signal in SCENT, not the target function.
 
 Anchors bound what a teacher can change. Known terms are stored in the file, and the learned residual on each one has a hard cp bound. A teacher that compresses material values can only spend the material residual budget. A teacher that ignores king safety can only move the king term inside its bound.
 
-Outcomes anchor the scale. AXCP records already carry the game result. Fit a monotone calibration map from score to expected game score per material bucket on held-out games, and store it with the network. The teacher supplies ordering inside a position; outcomes fix the scale and the extremes. A side up a queen has to map near a win probability, and the calibration error is reported as a number. This catches systematic compression without blending noisy results into the training loss, which the 2026-12-21 study showed hurts held-out error.
+Outcomes anchor the scale. AXCP records already carry the game result. Fit a monotone calibration map from score to expected game score per material bucket on held-out games, and store it in the file header with a schema version. The teacher supplies ordering inside a position; outcomes fix the scale and the extremes. A side up a queen has to map near a win probability, and the calibration error is reported as a number. This catches systematic compression without blending noisy results into the training loss, which the 2026-12-21 study showed hurts held-out error.
 
 Teacher disagreement is a data-quality signal. Label positions with two budgets or two sources (for example, depths 6 and 8, or HCE and the current network). Train on positions where the two labels agree within a tolerance. Positions where they disagree go to an audit queue and get a third, deeper label or a tablebase result before training. The abstention rate is reported per batch. A self-distillation loop with no disagreement audit is how a teacher's blind spot becomes the student's weights.
 
-Truth sets produce a bias profile. Tablebase positions up to seven men, the tactics suite, forced mates, and elementary endgames have known answers. For each candidate network, compute signed error per concept and per phase on those sets and store the profile beside the network. Promotion rejects a candidate whose concept error on a truth set exceeds its bound, regardless of match Elo. The teacher loop checks the candidate against truth before it checks it against the teacher, so a candidate cannot win by copying more of the teacher's bias.
+Truth sets produce the bias profile. Tablebase positions up to seven men, the tactics suite, forced mates, and elementary endgames have known answers. For each candidate network, compute the truth profile metrics defined above per concept, by phase and material bucket, and store the profile beside the network. Promotion rejects a candidate whose ablation on a truth set is negative for a concept beyond its threshold, regardless of match Elo. The teacher loop checks the candidate against truth before it checks it against the teacher, so a candidate cannot win by copying more of the teacher's bias.
 
 ## Diminishing returns
 
@@ -130,85 +146,97 @@ SCENT scales by adding concepts and features that correspond to chess ideas, not
 
 A residual analyzer runs the current network over a held-out pool and clusters the remaining error by interpretable predicates: piece count, phase, castling state, pawn structure flags, open files, king zone attackers, material imbalance. It ranks clusters by mean signed residual and by how much error a new feature group could remove. The report names candidate concepts, for example "rook on open file with no opposing rook" or "minor piece trapped behind own pawns". A person picks one, adds a named feature group and block, and trains it.
 
-A new concept enters the network only through a gate. It has to reduce cp error on its target cluster, pass its invariant suite, pass the tactics gate, and win a match against the parent network at fixed nodes and at short time control. The result, pass or fail, is recorded in a concept ledger next to the network. The ledger is the scaling curve: each row is one chess idea tried, with its measured effect. Widening an existing block is allowed under the same gate, and a block whose residual is near zero can be pruned to zero cost.
+A new concept enters the network only through a gate. It has to reduce cp error on its target cluster according to the ablation metric, pass its invariant suite, pass the tactics gate, and win a match against the parent network at fixed nodes and at short time control. The result, pass or fail, is recorded in a concept ledger next to the network. The ledger is the scaling curve: each row is one chess idea tried, with its measured effect. Widening an existing block is allowed under the same gate, and a block whose residual is near zero can be pruned to zero cost.
 
 Because blocks are sparse and owned, the cost of adding a concept is its own small block, and the analyzer can point at the cluster that pays for it. Capacity growth stops being a global width knob and becomes a list of measured hypotheses.
 
 ## v1 scope
 
-v1 carries interpretability, debugging, and the anchored initialization, with endgame health as a minor goal. It uses only the feature kinds the current accumulators already handle.
+v1 carries interpretability, debugging, and the anchored initialization, with endgame health as a minor goal. It uses piece-square rows, piece-count one-hots, and a side-to-move constant, each declared as a feature group.
 
 Concepts and owned features:
 
-| concept | v1 features | anchor terms |
+| concept | v1 feature group | anchor terms |
 | --- | --- | --- |
 | material | piece-count one-hots per type and side | material values |
-| pawns | pawn piece-square rows | pawn PS, doubled, isolated, backward, connected, islands, central, storm, passed, blockade, pawn threats |
-| minors | knight and bishop piece-square rows | minor PS, bishop pair, outposts, trapped, hanging |
-| heavies | rook and queen piece-square rows | heavy PS, open and semi-open files, seventh rank, rook behind passed pawn |
-| king | king piece-square rows | king PS and endgame table, shield, attack weights, attacker counts, escape, exposure, front pawn, open file |
+| pawns | pawn piece-square rows | pawn PS and endgame PS, doubled, isolated, backward, connected, islands, central, storm, passed bonuses and blockades, pawn threat penalties |
+| minors | knight and bishop piece-square rows | minor PS and endgame PS, bishop pair, minor outposts, trapped and hanging penalties for knights and bishops |
+| heavies | rook and queen piece-square rows | heavy PS and endgame PS, trapped and hanging penalties for rooks and queens, open and semi-open files, seventh rank, rook behind passed pawn |
+| king | king piece-square rows | king PS and king endgame PS, shield, attack weights, attacker counts, escape, exposure, front pawn, open file |
 | activity | none in v1 | mobility, safe mobility, overloaded defender |
-| tempo | side-to-move constant | tempo bonus |
+| tempo | side-to-move constant | tempo bonus and tapered tempo bonus |
+| endgame | none in v1 | KPK lookup override |
 
-Every handcrafted term is assigned to exactly one concept. The default total hidden stays around 512, split across the blocks by the manifest. The `activity` block has zero width in v1 because its features are not in the 768 piece-square layout; it still appears in the trace through its anchor. The manifest allows any widths and any number of concepts, so v2 changes the split without a format change.
+Every handcrafted term is assigned to exactly one concept. The feature groups are: `ps768` (the 768 piece-square rows), `piece_count` (12 piece types times 11 count buckets, count 0 through 10, one-hot), and `side_to_move` (one constant row). The total input row count is declared in the header along with a feature group table, so the loader checks that concept row ranges form a complete disjoint cover. The `activity` and `endgame` blocks have zero width in v1 because they have no owned feature group yet; they still appear in the trace through their anchors. The default total hidden stays around 512, split across blocks by the manifest.
 
-v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in libtrioxide, the breakdown function in the handcrafted evaluator, export and trace tooling, per-concept validation, and the invariant suite. The trainer gains block masks, bounded residual heads, zero initialization, and per-concept logging. The first comparison is against a v4 512 network at equal labels and against the embedded v5 network.
-
-The v1 endgame minor goal is measurement and visibility, not a new endgame model. Endgame anchors, especially the king endgame table and the exact king-and-pawn lookup, are assigned and traced like every other term. Per-concept validation is split by game phase, so middlegame and endgame errors are reported separately from the first checkpoint. The validation set includes an endgame slice built from tablebase positions and low-material games, and the invariant suite includes endgame positions for material, passed pawns, and king proximity. v1 reports endgame error per concept and keeps it from regressing; the dedicated endgame work is in v2.
+v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in libtrioxide, the breakdown function with the KPK rule, export and trace tooling, `EvalConceptMask`, `validate.py` concept metrics, the invariant suite and its differentiable training regularizers, and the trainer changes for block masks, bounded residual heads, zero output initialization, and concept logging. `EvalFile` detection must accept the new magic. The first cost measurement runs before the engine path is built out.
 
 v1 gates:
 
-- anchor identity exact over 100k mixed positions and the curated suites;
-- trace terms sum to the engine score on every evaluated test position;
-- invariant suite passes;
-- `bench 8` NPS at least 90 percent of the v4 512 control;
-- holdout cp MAE within 1.5 cp of the v4 control and a match result that keeps the embedded network's strength within its confidence interval;
+- anchor identity exact over mixed positions, KPK positions, castling, en passant, promotions, and the curated suites;
+- trace terms sum to the score on every evaluated test position, including KPK overrides and nonzero `eval_scale_permille`;
+- invariant suite passes from zero init and after training;
+- leaf cost measured first: report ns for the HCE breakdown plus residuals and set the NPS gate from that measurement, with the residual block overhead alone held to parity with a v4 block of equal width;
+- holdout cp MAE within 1.5 cp of the v4 512 control at equal labels;
+- match result against the v4 512 control at matched nodes and short time control; the embedded v5 network is a separate benchmark, not a v1 gate;
 - tactics gate passes;
-- endgame slice error is reported per concept by phase and does not regress against the v4 control.
+- endgame slice metrics reported per concept by phase and not worse than the v4 control.
 
-If block separation costs more than about 30 Elo over 400 games, add named interaction pairs before starting v2. The loss of expressiveness is the price of exact attribution, and it must be measured and paid for explicitly.
+If a matched match at 1600 games or an SPRT against the v4 control shows a loss with a 95 percent confidence interval excluding zero, add named interaction pairs before starting v2. The loss of expressiveness is the price of exact attribution, and it must be measured and paid for explicitly.
 
 ## v2 scope
 
 v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, and an endgame weakness target.
 
-New feature groups, extracted by the same bitboard logic the handcrafted evaluator already runs: pawn structure flags per pawn, king zone attacker counts and shield files, safe mobility histograms per piece type, outpost and trapped piece flags, hanging and overloaded defender flags, space counts, and central pawn structure. Each group is assigned to one concept and written in the manifest. New candidate concepts such as `threats` or `space` are added only after the residual analyzer ranks a cluster that needs them. The `activity` concept gets a real block at this point.
+New feature groups, extracted by the same bitboard logic the handcrafted evaluator already runs: pawn structure flags per pawn, king zone attacker counts and shield files, safe mobility histograms per piece type, outpost and trapped piece flags, hanging and overloaded defender flags, space counts, and central pawn structure. Each group gets an extractor ID and a version in the feature group table, and is assigned to one concept. New candidate concepts such as `threats` or `space` are added only after the residual analyzer ranks a cluster that needs them. The `activity` concept gets a real block at this point.
 
 Endgame weakness gets dedicated treatment in v2 because it is where the teacher chain is weakest and where the concept ledger pays off most. Three mechanisms carry it:
 
-- Endgame features and concepts. The feature bank adds passed pawn race features (king distance to the promotion square, control of the promotion path, rook behind the passed pawn, blockade), king proximity and opposition, tempo and zugzwang markers, fortress and draw tendencies, underpromotion, and the minor-piece mating patterns. Residual bounds become per output bucket, so endgame buckets can tighten or loosen a concept independently of middlegame buckets. A wide endgame bucket can carry a larger residual block without widening the middlegame path.
-- Tablebase truth. Tablebase positions up to seven men supply exact win, draw, and loss labels instead of teacher centipawn labels. They train the endgame buckets directly, and the endgame truth-set gate measures signed error per concept and conversion rate on won positions, not cp MAE alone. `tablebase conversion` and `endgame result error` join the promotion record.
-- Endgame residual analysis. The residual analyzer reports low-material clusters separately, ranks endgame feature candidates, and gates them with an endgame match suite built from tablebase positions and low-material openings. A concept added for the endgame must cut endgame truth error and win its endgame match before it enters the network.
+- Endgame features and concepts. The feature bank adds passed pawn race features (king distance to the promotion square, control of the promotion path, rook behind the passed pawn, blockade), king proximity and opposition, tempo and zugzwang markers, fortress and draw tendencies, underpromotion, and minor-piece mating patterns. Concept records carry a per-bucket `active_buckets` mask, so an endgame-only concept can have its own hidden width and feature block while active only in endgame buckets. The engine builds an inactive block lazily when its bucket becomes active and skips it otherwise. Bounds stay per output bucket.
+- Tablebase truth. Tablebase positions up to seven men supply exact win, draw, and loss labels instead of teacher centipawn labels. They train the endgame buckets directly. The truth profile uses the metrics defined above: ablated tablebase WDL log-loss, conversion rate on won positions, and sign agreement, per concept and phase. Local endgame tablebases are the preferred data source; using the online Lichess API for volume needs a rate-limit and caching decision. The WDL-to-target mapping and any DTZ tie-break are specified before training starts.
+- Endgame residual analysis. The residual analyzer reports low-material clusters separately, ranks endgame feature candidates, and gates them with an endgame match suite built from tablebase positions and low-material openings. A concept added for the endgame must cut endgame truth metrics and win its endgame match before it enters the network.
 
-Training and data changes: outcome-calibrated scale stored in the manifest, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, and active acquisition in datagen. The teacher loop gates candidates on the truth profile before the teacher match. In endgames the truth profile uses tablebase results, so a teacher's endgame blind spot cannot pass to the student.
+Training and data changes: outcome-calibrated scale stored in the file header, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, active acquisition in datagen, and invariant regularizers. The teacher loop gates candidates on the truth profile before the teacher match. In endgames the truth profile uses tablebase results, so a teacher's endgame blind spot cannot pass to the student.
 
-Tooling: `scent residual` analyzer, `scent ledger` and concept experiment records, `eval diff`, `scent audit`, and per-concept errors in `validate.py`. Per-concept reports split by phase and include tablebase truth slices. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
+Tooling: `scent residual` analyzer, `scent ledger` and concept experiment records, `eval diff`, `scent audit`, `validate.py` concept metrics split by phase and truth slice, and Trioxide Test validation, submission, and promotion support for SCENT files. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
 
-v2 acceptance is a data-efficiency curve against v4 at matched labels, a lower signed error on the truth sets than the teacher that labeled the data, lower per-concept endgame error and higher tablebase conversion than the v4 control, a calibration report, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
+v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
 
 ## File format sketch
 
-A SCENT file is little-endian and self-contained. Suggested magic is `SCENTNN1`, followed by a header, an ordered concept table, an interaction table, the weight blocks, and a trailing FNV-1a checksum over everything before it like TROXNNUE.
+A SCENT file is little-endian and self-contained. The suggested magic is `SCENTNN` followed by a NUL byte, then `format_version`, header fields, feature group table, concept table, interaction table, anchor snapshot, optional calibration map, weight blocks, and a trailing FNV-1a checksum over everything before it like TROXNNUE.
 
-Header fields: `format_version`, `eval_scale_q8`, `output_buckets`, `concept_count`, `interaction_count`, `flags` (anchors on or off, mirror augmentation), and a serialized anchor parameter snapshot.
+Header fields: `format_version`, residual output `eval_scale_q8`, `output_buckets`, `input_count`, `feature_group_count`, `concept_count`, `interaction_count`, anchor snapshot offset and schema version, optional calibration map offset and count, and flags (`anchors_enabled`, `kpk_override`). Training settings such as mirror augmentation do not belong in the file.
 
-Concept record: `name[16]`, `feature_group` or feature row range, `hidden`, `residual_bound_cp` per output bucket (one entry, or a flat table for every bucket), `anchor_mask`, `invariant_mask`, and the block's output weights in `[output_buckets][2 * hidden]` order plus per-bucket biases. Feature weights follow the existing `int16` scale layout, `[feature_rows][hidden]`.
+Feature group record: `extractor_id`, `extractor_version`, `row_offset`, `row_count`. The loader checks that group ranges form a complete disjoint cover of `[0, input_count)` and that every extractor ID is known to the binary.
 
-Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection weights, scalar weights. The loader validates that concept indices are in range, bounds are positive, hidden sizes stay within the existing cap, and every interaction names distinct concepts.
+Concept record: `name[16]`, `hidden`, `feature_row_offset`, `feature_row_count`, `active_buckets` bitmask, `anchor_mask`, `invariant_mask`, per-bucket `residual_bound_cp`, output weights in `[output_buckets][2 * hidden]` order, and per-bucket biases. Feature weights follow the existing `int16` scale layout, `[feature_rows][hidden]`, and each block starts on the existing weight alignment.
+
+Residual arithmetic reuses the v4 dual-perspective integer path per block: SCReLU activations at 0 through 255, `int16` output weights at scale 64, biases pre-scaled like TROXNNUE, dot product truncated toward zero, converted to centipawns with `eval_scale_q8`, then clamped to `[-R_c, +R_c]` for the selected bucket. Clamping happens in pre-scale centipawns, and the anchor snapshot's `eval_scale_permille` applies once to the final sum. The integer path is authoritative; `validate.py` must reproduce it bit for bit, and trace output prints pre-scale terms plus the final scaled score.
+
+Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection weights, scalar weights. The loader validates concept indices in range and distinct, rank within the cap, positive bounds, and matching weight counts.
+
+Loader validation also checks: nonzero per-bucket bounds, nonzero `active_buckets`, hidden widths within the existing cap (zero allowed only for anchor-only concepts), total hidden within the configured sum cap, anchor snapshot schema and size, calibration map schema and size when present, `eval_scale_q8` nonzero, and KPK override consistency with the anchor snapshot.
+
+The anchor snapshot stores the assigned parameter subset, the term assignment mask, `eval_scale_permille`, and `enable_kpk_bitbase`, with its own schema version.
 
 ## Implementation order
 
-1. Breakdown function, anchor assignment test, and the concept table constants in libtrioxide.
-2. SCENT format read and write, inspect, and anchor-only eval that reproduces the handcrafted score. Trace output works before any weights exist.
-3. Block-diagonal accumulator path reusing the existing kernels, int16 guard, and Finny cache per block.
-4. Trainer support for block masks, bounded residual heads, zero init, and per-concept validation.
-5. v1 gates, then the interaction decision.
-6. v2 motif feature extraction, residual analyzer, and the teacher-bias and calibration tools.
+1. Breakdown function with the KPK rule, anchor assignment test (sum equals `evaluate` on mixed, KPK, castling, en passant, promotion positions), and concept table constants in libtrioxide.
+2. Leaf cost prototype: measure HCE breakdown plus a zero-residual block against the current NNUE leaf speed, and record the numbers that set the NPS gate.
+3. SCENT format read and write, inspect, and anchor-only eval that reproduces the handcrafted score. Trace output works before any weights exist.
+4. Block-diagonal accumulator path reusing the existing kernels, int16 guard, and per-block lazy build for inactive buckets.
+5. Trainer support for block masks, bounded residual heads, zero output initialization, concept metrics, and invariant regularizers.
+6. `EvalFile` magic detection, `EvalConceptMask`, `eval trace`, and `scent` CLI tooling, followed by Trioxide Test validation, submission, and promotion changes.
+7. v1 gates, then the interaction decision.
+8. v2 motif feature extraction, residual analyzer, endgame tablebase pipeline, and the teacher-bias and calibration tools.
 
 ## Risks
 
 Block separation limits expressiveness. A sum of per-concept heads with material buckets and a few pair terms is smaller than a dense 512-unit layer. The v1 gate measures the gap, and interaction terms are the designed escape hatch. If interactions have to carry much of the score, attribution stays exact but the ledger gets longer.
 
-Anchors keep Arsenic tied to handcrafted parameters in v1. The exact handcrafted baseline is also what makes zero-residual init and bounded teacher influence work. A standalone mode with anchors off is possible once the blocks have learned enough, and it should be evaluated as a separate candidate rather than assumed.
+Anchors keep Arsenic tied to handcrafted parameters and put the handcrafted evaluation on the leaf hot path. The exact handcrafted baseline is also what makes zero-residual init and bounded teacher influence work. A standalone mode with anchors off is possible once the blocks have learned enough, and incremental anchor updates or caching are the obvious speed work. Either should be evaluated as a separate candidate rather than assumed.
 
-Interpretability has a speed and effort cost. Trace, masks, and invariants add code and tests that dense NNUE does not need. The design keeps them off the hot path by default, and the NPS gate bounds the evaluation cost.
+King buckets are not part of v1. The embedded v5 network uses four king buckets, and matching it is a later benchmark or v2 format extension.
+
+Interpretability has a speed and effort cost. Trace, masks, invariants, and concept metrics add code and tests that dense NNUE does not need. The design keeps trace and masks off the hot path by default, and the measured demo cost of anchors bounds the rest.

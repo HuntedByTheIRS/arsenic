@@ -21,7 +21,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 ### Measured
 
 - A bounded 100-game 30+0.3 LTC check-extension A/B scored 54.5% for the no-check-extension build (+31.4 Elo, 95% CI -17.4 to +81.4, LOS 91.4%), below the clear-win bar, so check extensions stay unchanged and singular extensions remain in place after the prior +79.5 Elo result.
-- An outcome-blended deeper-label candidate (2600 HCE self-play games, depth 8 labels, 74,901 curated positions, v4 512 hidden, WDL 0.1) failed the tactics gate at 21/28 including 12...c5 and lost 200 fixed-depth-6 games to the embedded v5 network by -541.1 Elo (95% CI -658.2 to -424.0). It was rejected on those gates; artifacts stay under `build/nnue/rudim-candidate/`.
+- An outcome-blended deeper-label candidate (2600 HCE self-play games, depth 8 labels, 74,901 curated positions, v4 512 hidden, WDL 0.1) passed 21 of 28 tactics positions and failed 7, including 12...c5, and lost 200 fixed-depth-6 games to the embedded v5 network by -541.1 Elo (95% CI -658.2 to -424.0). No label RMSE was computed or used for the decision; it was rejected on the tactics and match gates and artifacts stay under `build/nnue/rudim-candidate/`.
 
 ## 0.5.6
 
