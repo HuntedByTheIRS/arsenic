@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.12
+
+### Measured
+
+- SCENT beats the equal-label TROXNNUE v4 control at low data. On 108k handcrafted self-play labels, SCENT W25 with 4x residual bounds (`scent_w25_b4_small.scent`) scored nonmate cp MAE 106.38 against 124.16 for `v4_control_108k.nnue`, passed 23 of 28 tactics against 22 of 28, won 200 depth-6 games by +161.9 Elo (95% CI +108.7 to +215.1), and won 100 games at 2+0.02 by +88.7 Elo (95% CI +18.9 to +158.6). On 250k handcrafted labels the same recipe reached 79.09 cp MAE against 89.41 and +74.1 Elo over 400 depth-6 games (95% CI +39.3 to +108.8), while the 100-game 2+0.02 result was -31.4 Elo (95% CI -99.3 to +36.6). At 500k labels the equal-label v4 control overtook SCENT: -143.1 Elo at depth 6 and -209.9 Elo at 2+0.02, with cp MAE 75.74 against 78.95. The official v5 network trained on 32M teacher labels remains far ahead: on 500k v5-selfplay labels SCENT scored 229.83 cp MAE against 145.14 for v5 and lost 100 depth-6 games by -354.5 Elo. All four results are recorded in `scent/ledger.tsv`; engine defaults are unchanged.
+
 ## 0.5.11
 
 ### Added
