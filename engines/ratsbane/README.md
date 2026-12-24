@@ -20,7 +20,7 @@ Ratsbane searches with the same libtrioxide search as Arsenic: principal variati
 
 The default evaluation starts from Arsenic's material, placement, mobility, pawn, king, and threat values. Experimental scales are then applied and exposed as UCI spin options, so matches and SPSA runs can sweep them without rebuilding. The defaults are a bold candidate, not a settled profile. Setting the six original scales to 100, `Tempo Bonus` to 12, and `King Count Scale` to 50 recovers the Arsenic baseline.
 
-Ratsbane can also load SCENT networks through `EvalFile`, defaulting to `<empty>` so the handcrafted profile runs unless a file is named. A SCENT file replaces the active experiment profile during evaluation. `EvalConceptMask` disables named SCENT concepts, and `eval trace` prints the SCENT ledger or the handcrafted concept anchors.
+Ratsbane can also load SCENT networks through `EvalFile`, defaulting to `<empty>` so the handcrafted profile runs unless a file is named. A SCENT file replaces the active experiment profile during evaluation. `EvalConceptMask` disables named SCENT concepts and rejects unknown concept names, and `eval trace` prints the SCENT ledger or the handcrafted concept anchors.
 
 | Option                     | Default | Range   | Effect                                        |
 | -------------------------- | ------- | ------- | --------------------------------------------- |

@@ -27,7 +27,8 @@ void clear_nnue() noexcept;
 bool has_nnue() noexcept;
 
 // Sets the EvalConceptMask option. Names disable SCENT concepts, separated by
-// commas or spaces. "<empty>" or an empty value clears the mask.
+// commas or spaces. "<empty>" or an empty value clears the mask. An unknown
+// name keeps the previous mask and prints an error.
 void set_concept_mask(std::string_view names);
 
 // Returns the evaluation ledger for the current position. With a SCENT
