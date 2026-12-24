@@ -36,7 +36,7 @@ a_{c,p} = SCReLU(W_c x_{c,p} + b_c)              p in {stm, ntm}
 residual_c(P) = clamp(head_c[bucket(P)] . [a_{c,stm}; a_{c,ntm}] / scale + bias_c[bucket(P)], -R_c, +R_c)
 ```
 
-Weights are `int16` in the same scales as TROXNNUE, activations are SCReLU, material buckets select each concept's output head, and the int16 guarded path carries over per block. Each block keeps its own accumulator per perspective, and a move updates only the blocks whose features changed.
+Weights are `int16` in the same scales as TROXNNUE, activations are SCReLU, material buckets select each concept's output head. Each block keeps an int32 accumulator per perspective, and a move updates only the blocks whose features changed. The prototype does not have an int16 accumulator guard.
 
 Cost has two parts. At equal total hidden, the residual blocks cost about the same as v4 plus per-block head and bias overhead, and incremental updates are cheaper when a move touches few blocks. The anchors are on the hot path: computing `anchor_c` for every concept is essentially the handcrafted evaluation, including pawn structure, mobility, king safety, and the cached pawn terms. A v1 leaf therefore costs roughly HCE plus the residual blocks unless anchors are cached or maintained incrementally. Measure that cost before setting an NPS gate. v5's Finny cache belongs to king buckets, which v1 does not use.
 
@@ -58,7 +58,7 @@ The breakdown follows the handcrafted evaluator's control flow:
 - Otherwise the anchors are side-to-move relative and exclude the global `eval_scale_permille`. The final score applies `eval_scale_permille` once to the sum of anchors, residuals, and interactions, matching the handcrafted evaluator's final multiply.
 - With zero output weights, zero output biases, zero interaction weights, and the KPK rule above, `E(P)` equals `trioxide::evaluation::evaluate(P, parameters)` exactly.
 
-The anchor terms, their assignment, and the anchor parameter snapshot (including `eval_scale_permille` and `enable_kpk_bitbase`) are serialized in the SCENT file, so a network evaluates the same way after Arsenic's engine-side handcrafted parameters change. An anchor identity test covers mixed positions, KPK positions, castling, en passant, promotions, and the curated suites.
+The anchor terms, their assignment, and the anchor parameter snapshot (including `eval_scale_permille` and `enable_kpk_bitbase`) are serialized in the SCENT file, so a network evaluates the same way after Arsenic's engine-side handcrafted parameters change. An anchor identity test covers mixed positions, KPK positions, castling, en passant, and promoted material.
 
 Residual bounds are policy. `R_c` is stored per output bucket in the file manifest and shown in traces. A bound sets how far the learned residual can move a concept term away from its anchor. With a material bound of 100 cp, a teacher can change the material term by at most 100 cp in either direction. The sum of downward bounds still limits how much the whole score can move, so keeping large material edges safe is a policy check on the bound table, not a free guarantee.
 
@@ -76,21 +76,21 @@ It exists in the file only if named in the manifest. v1 ships with no interactio
 The trace is not an explanation computed after the fact. It is the evaluation. Running `eval trace` prints the same terms the engine summed:
 
 ```
-SCENT trace: stm=white bucket=5/8
-concept      anchor  residual  bound  term
-material        +35        +4   ±100   +39
-pawns           -12        +6    ±60    -6
-minors          +18        -3    ±80   +15
-heavies          +9        +2    ±80   +11
-king             -4        -9   ±120   -13
-activity        +22       -11   ±120   +11
-tempo           +12         0    ±20   +12
-endgame           0         0      0     0
-interactions      0         0
-total                                        +69
+SCENT trace: bucket=5/8
+concept      anchor  residual  bound   term
+material         35         4    100     39
+pawns           -12         6     60     -6
+minors           18        -3     80     15
+heavies           9         2     80     11
+king             -4        -9    120    -13
+activity         22       -11    120     11
+tempo            12         0     20     12
+endgame           0         0      0      0
+pre_scale_total 69
+score 69
 ```
 
-The numbers above are an illustration of the output shape, not a measured position. The invariant is that the printed pre-scale terms sum to the pre-scale total and the printed score equals that total after `eval_scale_permille` and the KPK override, on every position. A test enforces it.
+The numbers above are an illustration of the output shape, not a measured position. The implementation prints the bucket, the concept rows, `pre_scale_total`, and `score`, with optional `kpk_override` and `disabled_mask` markers on the header. The invariant is that the printed pre-scale terms sum to the pre-scale total and the printed score equals that total after `eval_scale_permille` and the KPK override, on every position. A test enforces it.
 
 Feature ownership is declared in the file manifest. A reader can see which piece-square rows, count features, or motif features feed each block. A concept can be switched off at runtime with `EvalConceptMask` to measure what it contributes on a position or in a match, and no other concept changes its output when a concept is masked.
 
@@ -104,18 +104,18 @@ A scalar label has no concept decomposition, so per-concept error needs defined 
 
 ## Debugging
 
-Concept invariants are tests that live next to the architecture. The hard set is checked at export and promotion time by `scent audit`; differentiable ones also appear as training regularizers. Concept terms are compared in a fixed white-relative convention with the side to move accounted for.
+Concept invariants are specified as tests for the architecture. The invariant suite and `scent audit` are not implemented yet; the hard set is planned for export and promotion, and differentiable members are planned as training regularizers. Concept terms are compared in a fixed white-relative convention with the side to move accounted for.
 
 - material: capturing a free queen raises the material concept term by at least the anchor material gain minus `2 R_material`. Other concepts can change the total score and are out of this check.
-- symmetry: each learned residual term mirrors horizontally within a tolerance of zero at integer precision. The anchors are exempt in v1 because the handcrafted tables are not mirror symmetric: `kQueenView` differs by 5 cp across some mirror pairs.
+- symmetry: each learned residual term is intended to mirror horizontally at integer precision. The current trainer enforces neither mirror augmentation nor weight tying, and there is no export symmetrization; this is a target for v2 and for the planned invariant suite. The anchors are exempt in v1 because the handcrafted tables are not mirror symmetric: `kQueenView` differs by 5 cp across some mirror pairs.
 - kings: removing the pawn shield around a castled king does not raise the king concept term by more than `2 R_king`.
 - passed pawns: each passed-pawn anchor bonus table is nondecreasing across ranks 1 through 6 at fixed phase. The whole pawns concept term is not claimed monotone, because pawn piece-square values move in the opposite direction on some ranks.
 - tempo: the tempo residual stays inside `[-R_tempo, +R_tempo]`. The tempo anchor is a stored parameter that is printed, not bounded.
 - endgame: on a resolved KPK position the trace shows only the endgame anchor, the score equals that anchor, and all residual terms are zero.
 
-Basic quantization checks get a concept attribution in v1: output weight clamps, int16 accumulator fit, and the per-block float-to-integer error report list the offending block by name. Reducing quantization error with per-concept scales, quantization-aware training, compensation, and an export drift gate is a v2 goal. `validate.py` reports the concept metrics above for each concept.
+The prototype trainer reports per-concept float-to-quantized residual drift on a validation sample. Output weight clamp reporting, int32 accumulator fit checks, and a named per-block error report are still to build. Reducing quantization error with per-concept scales, quantization-aware training, compensation, and an export drift gate is a v2 goal. `validate.py` concept metrics are planned and not implemented.
 
-The diff tools work at concept level. `eval diff <net-a> <net-b> --data val.txt` prints per-concept residual and term deltas and the positions with the largest change. `scent audit <net>` runs the invariant suite and prints pass or fail per concept. If a candidate regresses, the concept diff and ablation report say which term moved before a match is spent. Commit-level bisection compares the concept diff reports at its endpoints; concept masking is a separate diagnostic tool, not an existing bisection feature.
+The diff tools are planned at concept level. `eval diff <net-a> <net-b> --data val.txt` will print per-concept residual and term deltas and the positions with the largest change. `scent audit <net>` will run the invariant suite and print pass or fail per concept. Concept masking through `EvalConceptMask` is implemented today. If a candidate regresses, the planned concept diff and ablation report should say which term moved before a match is spent.
 
 ## Training data dependency
 
@@ -177,7 +177,7 @@ Every handcrafted term is assigned to exactly one concept. The feature groups ar
 
 The implemented v1 feature row layout groups piece-square rows by concept rather than by TROXNNUE's piece index order: rows 0 to 127 are own and enemy pawns, 128 to 383 are own and enemy knights and bishops, 384 to 639 are own and enemy rooks and queens, 640 to 767 are own and enemy kings, 768 to 899 are the twelve relative piece-count one-hots times 11 count buckets, and 900 is the side-to-move constant. Rows are indexed from each perspective with ranks mirrored for Black, matching the color-relative convention in TROXNNUE.
 
-v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in libtrioxide, the breakdown function with the KPK rule, export and trace tooling, `EvalConceptMask`, `validate.py` concept metrics, the invariant suite and its differentiable training regularizers, and the trainer changes for block masks, bounded residual heads, zero output initialization, and concept logging. `EvalFile` detection must accept the new magic. The first cost measurement runs before the engine path is built out.
+v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in `scent/`, the breakdown function with the KPK rule, export and trace tooling, `EvalConceptMask`, runtime SIMD kernels, the `scent anchors` dataset helper, and a prototype PyTorch trainer for block masks, bounded residual heads, zero output initialization, zero output biases, and per-concept drift reporting. Still to build: `validate.py` concept metrics, the invariant suite and its differentiable regularizers, phase and endgame slices, and the leaf-cost gate measurement. `EvalFile` magic detection accepts the SCENT magic in both engines; centralizing the detection in libtrioxide is still open. The first cost measurement was run before the engine path and is recorded in `scent/README.md`.
 
 v1 gates:
 
@@ -188,7 +188,7 @@ v1 gates:
 - holdout cp MAE within 1.5 cp of the v4 512 control at equal labels;
 - match result against the v4 512 control at matched nodes and short time control; the embedded v5 network is a separate benchmark, not a v1 gate;
 - tactics gate passes;
-- endgame slice metrics reported per concept by phase and not worse than the v4 control.
+- endgame slice metrics reported per concept by phase and not worse than the v4 control (slice tooling still to build).
 
 If a matched match at 1600 games or an SPRT against the v4 control shows a loss with a 95 percent confidence interval excluding zero, add named interaction pairs before starting v2. The loss of expressiveness is the price of exact attribution, and it must be measured and paid for explicitly.
 
@@ -212,33 +212,31 @@ Tooling: `scent residual` analyzer, `scent ledger` and concept experiment record
 
 v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, a per-concept quantization drift report within threshold, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
 
-## File format sketch
+## File format
 
-A SCENT file is little-endian and self-contained. The suggested magic is `SCENTNN` followed by a NUL byte, then `format_version`, header fields, feature group table, concept table, interaction table, anchor snapshot, optional calibration map, weight blocks, and a trailing FNV-1a checksum over everything before it like TROXNNUE.
+A SCENT file is little-endian and self-contained. `scent/src/format.cpp` is the authoritative layout; this section describes the current v1 bytes. The magic is the eight bytes `SCENTNN` followed by a NUL byte. The header is ten `u32` fields in this order: `format_version`, `flags`, `eval_scale_q8`, `output_buckets`, `input_count`, `anchor_schema_version`, `calibration_count`, `feature_group_count`, `concept_count`, and `interaction_count`.
 
-Header fields: `format_version`, residual output `eval_scale_q8`, `output_buckets`, `input_count`, `feature_group_count`, `concept_count`, `interaction_count`, anchor snapshot offset and schema version, optional calibration map offset and count, and flags (`anchors_enabled`, `kpk_override`). Training settings such as mirror augmentation do not belong in the file.
+Next come `feature_group_count` records of four `u32` fields: `extractor_id`, `extractor_version`, `row_offset`, `row_count`. The loader checks that group ranges form a complete disjoint cover of `[0, input_count)` and that every extractor is a known ID and version.
 
-Feature group record: `extractor_id`, `extractor_version`, `row_offset`, `row_count`. The loader checks that group ranges form a complete disjoint cover of `[0, input_count)` and that every extractor ID is known to the binary.
+Next come `concept_count` records, each in this exact order: `name[16]`; six `u32` fields `hidden`, `feature_row_offset`, `feature_row_count`, `active_buckets`, `anchor_mask`, and `invariant_mask`; `residual_bound_cp[output_buckets]` as `i32`; `output_bias[output_buckets]` as `i32`; `feature_bias[hidden]` as `i16`; `feature_weights[feature_row_count][hidden]` as `i16` row-major; and `output_weights[output_buckets][2][hidden]` as `i16`. The anchor parameter snapshot follows inline using the `write_parameters` field order in `scent/src/format.cpp`. v1 writes no interaction or calibration records, requires `interaction_count` and `calibration_count` to be zero, and ends with a `u32` FNV-1a checksum over every byte before it.
 
-Concept record: `name[16]`, `hidden`, `feature_row_offset`, `feature_row_count`, `active_buckets` bitmask, `anchor_mask`, `invariant_mask`, per-bucket `residual_bound_cp`, output weights in `[output_buckets][2 * hidden]` order, and per-bucket biases. Feature weights follow the existing `int16` scale layout, `[feature_rows][hidden]`, and each block starts on the existing weight alignment.
+The v1 concept feature ranges are fixed: a nonzero block must own one of `[0,128)`, `[128,384)`, `[384,640)`, `[640,768)`, `[768,900)`, or `[900,901)`, and a zero-width block has range `[0,0)`. `validate()` rejects any other range so the hardcoded v1 row extraction and material recompute cannot silently disagree with the manifest.
 
-Residual arithmetic reuses the v4 dual-perspective integer path per block: SCReLU activations at 0 through 255, `int16` output weights at scale 64, biases pre-scaled like TROXNNUE, dot product truncated toward zero, converted to centipawns with `eval_scale_q8`, then clamped to `[-R_c, +R_c]` for the selected bucket. Clamping happens in pre-scale centipawns, and the anchor snapshot's `eval_scale_permille` applies once to the final sum. The integer path is authoritative; `validate.py` must reproduce it bit for bit, and trace output prints pre-scale terms plus the final scaled score.
+Residual arithmetic reuses the v4 dual-perspective integer path per block: SCReLU activations at 0 through 255, `int16` output weights at scale 64, biases pre-scaled like TROXNNUE, dot product truncated toward zero, converted to centipawns with `eval_scale_q8`, then clamped to `[-R_c, +R_c]` for the selected bucket. Clamping happens in pre-scale centipawns, and the anchor snapshot's `eval_scale_permille` applies once to the final sum. The integer path is authoritative; validation tooling must reproduce it bit for bit, and trace output prints pre-scale terms plus the final scaled score.
 
-Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection weights, scalar weights. The loader validates concept indices in range and distinct, rank within the cap, positive bounds, and matching weight counts.
+The prototype writes `interaction_count = 0` and `calibration_count = 0`; interaction records and calibration maps stay reserved until their fixed layouts are specified.
 
-Loader validation also checks: nonnegative per-bucket bounds (positive when the concept has nonzero hidden width), nonzero `active_buckets`, hidden widths within the existing cap (zero allowed only for anchor-only concepts), total hidden within the configured sum cap, anchor snapshot schema and size, calibration map schema and size when present, `eval_scale_q8` nonzero, and KPK override consistency with the anchor snapshot.
+The anchor snapshot stores the assigned parameter subset, the term assignment mask, `eval_scale_permille`, and `enable_kpk_bitbase`, with its own schema version. Each concept's `anchor_mask` is zero for an anchorless concept or a single bit selecting one of the eight `evaluation::Concept` slots. `validate()` requires those slots to be unique and, when anchors are enabled, to cover all eight anchors.
 
-The prototype currently writes `interaction_count = 0` and `calibration_count = 0`; interaction records and calibration maps stay reserved until their fixed layouts are specified.
-
-The anchor snapshot stores the assigned parameter subset, the term assignment mask, `eval_scale_permille`, and `enable_kpk_bitbase`, with its own schema version. In the prototype each concept's `anchor_mask` is either zero for an anchorless concept or a single bit selecting one of the eight `evaluation::Concept` slots.
+Loader validation also checks: nonnegative per-bucket bounds (positive when the concept has nonzero hidden width), nonzero `active_buckets`, hidden widths within the cap (zero allowed only for anchor-only concepts), total hidden within the cap, `eval_scale_q8` between 1 and 1,000,000, fixed v1 concept feature ranges, anchor snapshot schema and size, and KPK override consistency with the anchor snapshot.
 
 ## Implementation order
 
 1. Breakdown function with the KPK rule, anchor assignment test (sum equals `evaluate` on mixed, KPK, castling, en passant, promotion positions), and concept table constants in libtrioxide.
 2. Leaf cost prototype: measure HCE breakdown plus a zero-residual block against the current NNUE leaf speed, and record the numbers that set the NPS gate.
 3. SCENT format read and write, inspect, and anchor-only eval that reproduces the handcrafted score. Trace output works before any weights exist.
-4. Block-diagonal accumulator path with runtime-dispatched scalar, SSE4.1, AVX2, and NEON kernels for dual output and row updates, the int16 guard, and a per-block lazy build for inactive buckets.
-5. Trainer support for block masks, bounded residual heads, zero output initialization, concept metrics, and invariant regularizers. The prototype in `scent/scent_train.py` covers the first three and reports per-concept quantization drift; `scent anchors` supplies the anchor column. Concept validation metrics and invariant regularizers remain.
+4. Block-diagonal accumulator path with runtime-dispatched scalar, SSE4.1, AVX2, and NEON kernels for dual output and row updates. The int8 output-weight fast paths are capped at hidden widths that keep 32-bit lane sums safe; larger blocks use the int64 path.
+5. Trainer support for block masks, bounded residual heads, zero output initialization, concept metrics, and invariant regularizers. The prototype in `scent/scent_train.py` covers the first three, fixes per-concept output biases at zero, and reports per-concept quantization drift; `scent anchors` supplies the anchor column. Concept validation metrics and invariant regularizers remain.
 6. `EvalFile` magic detection, `EvalConceptMask`, `eval trace`, and `scent` CLI tooling, followed by Trioxide Test validation, submission, and promotion changes.
 7. v1 gates, then the interaction decision.
 8. v2 motif feature extraction, residual analyzer, endgame tablebase pipeline, and the teacher-bias and calibration tools.
