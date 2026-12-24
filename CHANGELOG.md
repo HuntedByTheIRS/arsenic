@@ -2,6 +2,22 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.7
+
+### Added
+
+- `tools/tactics.py` is a loss-derived NNUE regression gate. It adds the three Rudim head-to-head loss positions and six Stockfish-vs-Arsenic evaluation-disagreement positions with allowed and forbidden move sets, supports `--option NAME=VALUE` and `--eval-file PATH`, prints a `Gate: PASS/FAIL` summary with exit codes 0, 1, and 2, and documents and tests the gate for network promotion (`f42462a`).
+- NNUE network promotion requires the tactics gate alongside match evidence. `tools/nnue/teacher_loop.py` runs `tools/tactics.py --eval-file` before the match gate and records the command, log, verdict, and failed positions in `iteration.json`; Trioxide Test's admin promotion form and service require separate match and tactics confirmations and record both in the manifest and audit log (`ec59777`).
+
+### Changed
+
+- Rebuilt `tools/arsenic_book.bin` from the curated opening tree at Stockfish depth 18 with a 10 cp margin: 1687 entries in 26992 bytes, top-weight mean loss 1.34 cp and worst offered move 23 cp over the 59-line sample, against 14657 entries and 110 moves at or above 50 cp loss in the old Komodo book. `tools/gen_book.py` adds `--openings-limit`, uses the stronger defaults, and makes `--verify` reject banned trap entries (`e808862`).
+
+### Measured
+
+- A bounded 100-game 30+0.3 LTC check-extension A/B scored 54.5% for the no-check-extension build (+31.4 Elo, 95% CI -17.4 to +81.4, LOS 91.4%), below the clear-win bar, so check extensions stay unchanged and singular extensions remain in place after the prior +79.5 Elo result.
+- An outcome-blended deeper-label candidate (2600 HCE self-play games, depth 8 labels, 74,901 curated positions, v4 512 hidden, WDL 0.1) failed the tactics gate at 21/28 including 12...c5 and lost 200 fixed-depth-6 games to the embedded v5 network by -541.1 Elo (95% CI -658.2 to -424.0). It was rejected on those gates; artifacts stay under `build/nnue/rudim-candidate/`.
+
 ## 0.5.6
 
 ### Added
