@@ -128,6 +128,8 @@ const std::array<std::string_view, 6> kSymmetryFens = {
 
 std::vector<AuditResult> audit(const Network& network) {
   std::vector<AuditResult> results;
+  const bool anchors_enabled =
+      (network.flags & kFlagAnchorsEnabled) != 0;
   const int material = concept_by_anchor(
       network, static_cast<int>(trioxide::evaluation::Concept::Material));
   const int king = concept_by_anchor(
@@ -314,6 +316,19 @@ std::vector<AuditResult> audit(const Network& network) {
                       " kpk_override=" + (trace.kpk_override ? "1" : "0");
     }
     results.push_back(result);
+  }
+  for (AuditResult& result : results) {
+    if (!anchors_enabled &&
+        (result.name == "material" || result.name == "kings" ||
+         result.name == "passed_pawns")) {
+      result.skipped = true;
+      result.detail = "anchors disabled";
+    }
+    if (result.name == "endgame" &&
+        (!anchors_enabled || (network.flags & kFlagKpkOverride) == 0)) {
+      result.skipped = true;
+      result.detail = "kpk override disabled";
+    }
   }
   return results;
 }

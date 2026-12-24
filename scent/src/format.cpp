@@ -113,6 +113,7 @@ class Reader {
   }
 
   void fail() { ok_ = false; }
+  std::size_t position() const noexcept { return offset_; }
 
  private:
   bool require(std::size_t size) {
@@ -176,7 +177,8 @@ std::array<trioxide::evaluation::TaperedValue, N> read_tapered_array(
 }
 
 void write_parameters(Writer& writer,
-                      const trioxide::evaluation::Parameters& parameters) {
+                      const trioxide::evaluation::Parameters& parameters,
+                      std::size_t* eval_scale_offset = nullptr) {
   for (const auto value : parameters.piece_values) {
     writer.i32(value);
   }
@@ -227,6 +229,9 @@ void write_parameters(Writer& writer,
   write_tapered(writer, parameters.pawn_island_penalty);
   write_tapered(writer, parameters.king_front_pawn_bonus);
   write_tapered(writer, parameters.tapered_tempo_bonus);
+  if (eval_scale_offset != nullptr) {
+    *eval_scale_offset = writer.bytes.size();
+  }
   writer.i32(parameters.eval_scale_permille);
   writer.u8(parameters.enable_kpk_bitbase ? 1 : 0);
   writer.u64(parameters.pawn_cache_tag);
@@ -352,8 +357,8 @@ ValidationReport validate(const Network& network) {
       network.output_buckets > kMaxOutputBuckets) {
     return fail("output_buckets out of range");
   }
-  if (network.input_count == 0) {
-    return fail("input_count is zero");
+  if (network.input_count == 0 || network.input_count > kMaxInputRows) {
+    return fail("input_count out of range");
   }
   if (network.anchor_schema_version != kAnchorSchemaVersion) {
     return fail("unsupported anchor schema version");
@@ -396,18 +401,19 @@ ValidationReport validate(const Network& network) {
   std::set<std::string_view> names;
   std::uint32_t anchor_slots_seen = 0;
   const std::uint32_t bucket_limit = 1u << network.output_buckets;
+  const std::uint32_t invariant_mask_limit =
+      network.concepts.size() >= 32
+          ? 0xFFFFFFFFu
+          : ((1u << static_cast<unsigned>(network.concepts.size())) - 1u);
   std::uint64_t total_hidden = 0;
   const auto known_v1_concept_range = [](std::uint32_t offset,
                                          std::uint32_t count) {
-    if (count == 0) {
-      return offset == 0;
+    for (const schema::ConceptLayout& layout : schema::kDefaultConcepts) {
+      if (layout.row_offset == offset && layout.row_count == count) {
+        return true;
+      }
     }
-    return (offset == 0 && count == 128) ||
-           (offset == 128 && count == 256) ||
-           (offset == 384 && count == 256) ||
-           (offset == 640 && count == 128) ||
-           (offset == 768 && count == 132) ||
-           (offset == 900 && count == 1);
+    return count == 0 && offset == 0;
   };
   for (const Concept& block : network.concepts) {
     const std::string_view name = block.name_view();
@@ -445,6 +451,12 @@ ValidationReport validate(const Network& network) {
         return fail("anchor_mask slot is used more than once");
       }
       anchor_slots_seen |= block.anchor_mask;
+    }
+    if (block.hidden > 0 && block.feature_row_count == 0) {
+      return fail("nonzero-hidden concept has no feature rows");
+    }
+    if ((block.invariant_mask & ~invariant_mask_limit) != 0) {
+      return fail("invariant_mask names an unknown concept");
     }
     if (!known_v1_concept_range(block.feature_row_offset,
                                 block.feature_row_count)) {
@@ -548,7 +560,12 @@ std::vector<std::uint8_t> serialize(const Network& network) {
       writer.i16(weight);
     }
   }
-  write_parameters(writer, network.anchor_parameters);
+  const std::size_t parameters_start = writer.bytes.size();
+  std::size_t eval_scale_offset = 0;
+  write_parameters(writer, network.anchor_parameters, &eval_scale_offset);
+  const std::size_t parameters_end = writer.bytes.size();
+  writer.u32(static_cast<std::uint32_t>(eval_scale_offset - parameters_start));
+  writer.u32(static_cast<std::uint32_t>(parameters_end - parameters_start));
   const std::uint32_t checksum = fnv1a(writer.bytes);
   writer.u32(checksum);
   return writer.bytes;
@@ -601,8 +618,8 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
       network.output_buckets > kMaxOutputBuckets) {
     return fail("output_buckets out of range");
   }
-  if (network.input_count == 0) {
-    return fail("input_count is zero");
+  if (network.input_count == 0 || network.input_count > kMaxInputRows) {
+    return fail("input_count out of range");
   }
   network.feature_groups.resize(feature_group_count);
   for (FeatureGroup& group : network.feature_groups) {
@@ -640,8 +657,11 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
         static_cast<std::uint64_t>(block.feature_row_count) * block.hidden;
     const std::uint64_t output_count =
         static_cast<std::uint64_t>(network.output_buckets) * 2 * block.hidden;
+    const std::uint64_t remaining_i16 = reader.remaining() / sizeof(std::int16_t);
     if (!reader.ok() || feature_count > 1'000'000'000ULL ||
-        output_count > 1'000'000'000ULL) {
+        output_count > 1'000'000'000ULL ||
+        feature_count > remaining_i16 ||
+        output_count > remaining_i16 - feature_count) {
       return fail("truncated or oversized concept");
     }
     block.feature_weights.resize(static_cast<std::size_t>(feature_count));
@@ -656,9 +676,30 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
       return fail("truncated concept arrays");
     }
   }
+  const std::size_t parameters_start = reader.position();
   network.anchor_parameters = read_parameters(reader);
+  const std::size_t parameters_end = reader.position();
+  const std::uint32_t eval_scale_offset = reader.u32();
+  const std::uint32_t snapshot_size = reader.u32();
   if (!reader.ok()) {
     return fail("truncated anchor parameters");
+  }
+  if (snapshot_size != parameters_end - parameters_start) {
+    return fail("anchor snapshot size mismatch");
+  }
+  if (eval_scale_offset > snapshot_size ||
+      snapshot_size - eval_scale_offset < 4) {
+    return fail("anchor scale offset out of range");
+  }
+  const std::size_t scale_position = parameters_start + eval_scale_offset;
+  const std::uint32_t raw_scale =
+      static_cast<std::uint32_t>(body[scale_position]) |
+      (static_cast<std::uint32_t>(body[scale_position + 1]) << 8) |
+      (static_cast<std::uint32_t>(body[scale_position + 2]) << 16) |
+      (static_cast<std::uint32_t>(body[scale_position + 3]) << 24);
+  if (static_cast<std::int32_t>(raw_scale) !=
+      network.anchor_parameters.eval_scale_permille) {
+    return fail("anchor snapshot metadata does not match parameters");
   }
   if (!reader.at_end()) {
     return fail("trailing bytes");
@@ -720,40 +761,26 @@ Network make_default_network(int hidden_percent) {
   network.flags = kFlagAnchorsEnabled | kFlagKpkOverride;
   network.eval_scale_q8 = kDefaultEvalScaleQ8;
   network.output_buckets = kMaxOutputBuckets;
-  network.input_count = 768 + 132 + 1;
+  network.input_count = static_cast<std::uint32_t>(schema::kInputCount);
   network.anchor_schema_version = kAnchorSchemaVersion;
   network.anchor_parameters = trioxide::evaluation::default_parameters();
 
-  network.feature_groups = {
-      {kExtractorPieceSquare, 1, 0, 768},
-      {kExtractorPieceCount, 1, 768, 132},
-      {kExtractorSideToMove, 1, 900, 1},
-  };
-
-  struct ConceptLayout {
-    const char* name;
-    std::uint32_t hidden;
-    std::uint32_t row_offset;
-    std::uint32_t row_count;
-    std::int32_t bound;
-  };
-  const std::array<ConceptLayout, 8> layouts = {{
-      {"material", 48, 768, 132, 100},
-      {"pawns", 96, 0, 128, 60},
-      {"minors", 128, 128, 256, 80},
-      {"heavies", 128, 384, 256, 80},
-      {"king", 96, 640, 128, 120},
-      {"activity", 0, 0, 0, 0},
-      {"tempo", 16, 900, 1, 20},
-      {"endgame", 0, 0, 0, 0},
-  }};
+  for (const schema::FeatureGroupLayout& group : schema::kFeatureGroups) {
+    network.feature_groups.push_back(
+        {group.extractor_id, group.extractor_version, group.row_offset,
+         group.row_count});
+  }
   const std::uint32_t active_buckets =
       (1u << network.output_buckets) - 1;
-  for (std::size_t index = 0; index < layouts.size(); ++index) {
-    const ConceptLayout& layout = layouts[index];
+  for (std::size_t index = 0; index < schema::kDefaultConcepts.size();
+       ++index) {
+    const schema::ConceptLayout& layout = schema::kDefaultConcepts[index];
     Concept block;
-    std::memcpy(block.name.data(), layout.name,
-                std::strlen(layout.name));
+    const std::size_t name_length = std::strlen(layout.name);
+    if (name_length >= block.name.size()) {
+      return Network{};
+    }
+    std::memcpy(block.name.data(), layout.name, name_length);
     if (layout.hidden > 0 && hidden_percent > 0) {
       block.hidden =
           static_cast<std::uint32_t>((layout.hidden * hidden_percent + 50) /

@@ -315,6 +315,41 @@ int main() {
   run_incremental_sequence("8/P7/8/8/8/8/7k/4K2R w - - 0 1",
                            {"a7a8q"}, baseline);
 
+  {
+    const auto root = trioxide::fen::parse_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    check(root.has_value(), "parse mismatch probe start");
+    if (root.has_value()) {
+      IncrementalEvaluator evaluator;
+      evaluator.push_root(baseline, *root);
+      Position moved = *root;
+      const auto move = trioxide::uci::parse_uci_move(moved, "e2e4");
+      check(move.has_value(), "parse mismatch probe move");
+      if (move.has_value()) {
+        moved.apply_move(*move);
+        check(evaluator.evaluate(baseline, moved) ==
+                  evaluate(baseline, moved),
+              "stack mismatch falls back to stateless score");
+        check(traces_match(evaluator.trace(baseline, moved),
+                           evaluate_trace(baseline, moved)),
+              "stack mismatch falls back to stateless trace");
+      }
+      Position modified = *root;
+      for (int square = 8; square <= 12; ++square) {
+        modified.clear_square(static_cast<trioxide::types::Square>(square));
+        modified.clear_square(
+            static_cast<trioxide::types::Square>(square + 40));
+      }
+      evaluator.push_child(baseline, modified);
+      check(evaluator.evaluate(baseline, modified) ==
+                evaluate(baseline, modified),
+            "more than eight changes falls back to stateless score");
+      check(traces_match(evaluator.trace(baseline, modified),
+                         evaluate_trace(baseline, modified)),
+            "more than eight changes falls back to stateless trace");
+    }
+  }
+
   Network residual_scaled = residual_net;
   residual_scaled.anchor_parameters.eval_scale_permille = 500;
   run_incremental_sequence("4k3/8/8/8/4P3/8/8/4K1N1 w - - 0 1",
@@ -347,7 +382,28 @@ int main() {
                 evaluate(residual_net, *residual_position),
             "loaded network evaluates identically");
     }
+    std::vector<std::uint8_t> bad_metadata = residual_bytes;
+    bad_metadata[bad_metadata.size() - 8] ^= 0x01;
+    const std::uint32_t repaired_checksum =
+        fnv1a(std::span<const std::uint8_t>(
+            bad_metadata.data(), bad_metadata.size() - 4));
+    bad_metadata[bad_metadata.size() - 4] = static_cast<std::uint8_t>(repaired_checksum & 0xFF);
+    bad_metadata[bad_metadata.size() - 3] = static_cast<std::uint8_t>((repaired_checksum >> 8) & 0xFF);
+    bad_metadata[bad_metadata.size() - 2] = static_cast<std::uint8_t>((repaired_checksum >> 16) & 0xFF);
+    bad_metadata[bad_metadata.size() - 1] = static_cast<std::uint8_t>((repaired_checksum >> 24) & 0xFF);
+    check(!deserialize(bad_metadata, &error).has_value(),
+          "snapshot metadata mismatch is rejected");
   }
+
+  Network bad_invariant = residual_net;
+  bad_invariant.concepts[0].invariant_mask |= 1u << 31;
+  check(!validate(bad_invariant).valid,
+        "invariant mask outside concept count is rejected");
+  Network zero_rows = residual_net;
+  zero_rows.concepts[0].feature_row_count = 0;
+  zero_rows.concepts[0].feature_weights.clear();
+  check(!validate(zero_rows).valid,
+        "nonzero-hidden concept with zero feature rows is rejected");
 
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";

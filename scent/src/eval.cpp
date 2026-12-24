@@ -12,6 +12,7 @@
 #include "trioxide/bitboard.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/types.hpp"
+#include "scent/schema.hpp"
 
 namespace scent {
 
@@ -21,11 +22,11 @@ using trioxide::types::Color;
 using trioxide::types::Piece;
 using trioxide::types::PieceType;
 
-constexpr int kMaterialOffset = 768;
-constexpr int kTempoRow = 900;
+constexpr int kMaterialOffset = schema::kMaterialOffset;
+constexpr int kTempoRow = schema::kTempoRow;
 // The v1 manifest is fixed by validate(); the maximum is 32 piece rows plus
 // 12 count rows plus the tempo row. A v2 manifest needs a dynamic buffer.
-constexpr int kMaxActiveRows = 64;
+constexpr int kMaxActiveRows = schema::kMaxActiveRows;
 
 struct ActiveRows {
   std::array<int, kMaxActiveRows> rows{};
@@ -144,18 +145,22 @@ struct IncrementalEvaluator::Impl {
     std::array<Change, 8> changes{};
     std::uint8_t change_count = 0;
     bool pending = false;
+    bool valid = true;
   };
   std::vector<Node16> stack16;
   std::vector<std::int16_t> stack16_acc;
   int capacity16 = 0;
 
-  static constexpr std::size_t kAnchorCacheSize = 4096;
+  static constexpr std::size_t kAnchorCacheSize = 1024;
   struct AnchorCacheEntry {
-    std::uint64_t key = 0;
+    std::uint64_t signature_a = 0;
+    std::uint64_t signature_b = 0;
     std::array<std::int32_t, trioxide::evaluation::kConceptCount> values{};
     bool endgame_override = false;
+    bool valid = false;
   };
-  mutable std::array<AnchorCacheEntry, kAnchorCacheSize> anchor_cache{};
+  using AnchorCache = std::array<AnchorCacheEntry, kAnchorCacheSize>;
+  mutable std::unique_ptr<AnchorCache> anchor_cache;
 
   static std::array<std::uint64_t, 8> board_words(
       const trioxide::position::Position& position) noexcept {
@@ -185,8 +190,11 @@ struct IncrementalEvaluator::Impl {
             (old_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
         const auto new_piece = static_cast<Piece>(
             (new_words[static_cast<std::size_t>(word)] >> shift) & 0xFFU);
-        if (old_piece == new_piece || count >= 8) {
+        if (old_piece == new_piece) {
           continue;
+        }
+        if (count >= 8) {
+          return -1;
         }
         changes[static_cast<std::size_t>(count++)] = Change{
             static_cast<std::uint8_t>(square),
@@ -197,8 +205,55 @@ struct IncrementalEvaluator::Impl {
     return count;
   }
 
+  struct StateSignature {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+  };
+
+  static StateSignature state_signature(
+      const trioxide::position::Position& position) noexcept {
+    const auto words = board_words(position);
+    std::uint64_t a = 1469598103934665603ULL;
+    std::uint64_t b = 0x9E3779B97F4A7C15ULL;
+    for (const std::uint64_t word : words) {
+      a = (a ^ word) * 1099511628211ULL;
+      b ^= word + 0x9E3779B97F4A7C15ULL + (b << 6) + (b >> 2);
+    }
+    const std::uint64_t extra =
+        static_cast<std::uint64_t>(
+            static_cast<unsigned>(position.side_to_move())) |
+        (static_cast<std::uint64_t>(
+             static_cast<unsigned>(position.castling_rights()))
+         << 8) |
+        (static_cast<std::uint64_t>(
+             static_cast<unsigned>(position.ep_square()))
+         << 20);
+    a = (a ^ extra) * 1099511628211ULL;
+    b ^= extra + 0x9E3779B97F4A7C15ULL + (b << 6) + (b >> 2);
+    return {a, b};
+  }
+
+  bool stack_top_matches(
+      const trioxide::position::Position& position) const noexcept {
+    if (depth <= 0) {
+      return false;
+    }
+    const auto words = board_words(position);
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(words.data());
+    if (fits_int16) {
+      const Node16& node = stack16[static_cast<std::size_t>(depth - 1)];
+      return node.valid &&
+             std::memcmp(bytes, node.board.data(), sizeof(node.board)) == 0;
+    }
+    return std::memcmp(
+               bytes,
+               stack_board[static_cast<std::size_t>(depth - 1)].data(),
+               sizeof(std::array<std::uint8_t, 64>)) == 0;
+  }
+
   void bind(const Network& net) {
     network = &net;
+    anchor_cache.reset();
     row_owner.assign(net.input_count, -1);
     row_local.assign(net.input_count, 0);
     concept_offset.clear();
@@ -274,10 +329,6 @@ struct IncrementalEvaluator::Impl {
     capacity16 = 0;
     stack16.clear();
     stack16_acc.clear();
-    for (auto& entry : anchor_cache) {
-      entry.key = 0;
-      entry.endgame_override = false;
-    }
   }
 
   const std::int32_t* slice(const std::int32_t* base, int index) const {
@@ -461,19 +512,28 @@ struct IncrementalEvaluator::Impl {
     }
   }
 
-  void materialize16(const Network& net, int index) {
+  bool materialize16(const Network& net, int index) {
     Node16& node = stack16[static_cast<std::size_t>(index)];
     if (!node.pending) {
-      return;
+      return node.valid;
     }
     if (index <= 0) {
       node.pending = false;
-      return;
+      return node.valid;
     }
-    materialize16(net, index - 1);
+    if (!materialize16(net, index - 1)) {
+      node.pending = false;
+      node.valid = false;
+      return false;
+    }
     const Node16& parent = stack16[static_cast<std::size_t>(index - 1)];
-    node.change_count = static_cast<std::uint8_t>(
-        diff_words(parent.board, node.board, node.changes));
+    const int change_count = diff_words(parent.board, node.board, node.changes);
+    if (change_count < 0) {
+      node.pending = false;
+      node.valid = false;
+      return false;
+    }
+    node.change_count = static_cast<std::uint8_t>(change_count);
     node.counts = parent.counts;
     for (int change_index = 0; change_index < node.change_count;
          ++change_index) {
@@ -560,7 +620,9 @@ struct IncrementalEvaluator::Impl {
         }
       }
     }
+    node.valid = true;
     node.pending = false;
+    return true;
   }
 
   std::int32_t residual_from_acc16(const Network& net,
@@ -650,23 +712,29 @@ struct IncrementalEvaluator::Impl {
     if (!anchors_enabled) {
       return {};
     }
-    const std::uint64_t key = static_cast<std::uint64_t>(position.key());
+    if (!anchor_cache) {
+      anchor_cache = std::make_unique<AnchorCache>();
+    }
+    const StateSignature signature = state_signature(position);
     const std::size_t slot =
-        static_cast<std::size_t>(key) & (kAnchorCacheSize - 1);
-    if (key != 0 && anchor_cache[slot].key == key) {
+        static_cast<std::size_t>(signature.a ^ signature.b) &
+        (kAnchorCacheSize - 1);
+    AnchorCacheEntry& entry = (*anchor_cache)[slot];
+    if (entry.valid && entry.signature_a == signature.a &&
+        entry.signature_b == signature.b) {
       trioxide::evaluation::ConceptBreakdown cached;
-      cached.values = anchor_cache[slot].values;
-      cached.endgame_override = anchor_cache[slot].endgame_override;
+      cached.values = entry.values;
+      cached.endgame_override = entry.endgame_override;
       return cached;
     }
     const trioxide::evaluation::ConceptBreakdown breakdown =
         trioxide::evaluation::evaluate_breakdown(position,
                                                  net.anchor_parameters);
-    if (key != 0) {
-      anchor_cache[slot].key = key;
-      anchor_cache[slot].values = breakdown.values;
-      anchor_cache[slot].endgame_override = breakdown.endgame_override;
-    }
+    entry.signature_a = signature.a;
+    entry.signature_b = signature.b;
+    entry.values = breakdown.values;
+    entry.endgame_override = breakdown.endgame_override;
+    entry.valid = true;
     return breakdown;
   }
 
@@ -846,6 +914,7 @@ void IncrementalEvaluator::push_child(
     child.board = Impl::board_words(position);
     child.change_count = 0;
     child.pending = true;
+    child.valid = true;
     ++impl_->depth;
     return;
   }
@@ -929,22 +998,23 @@ std::int32_t IncrementalEvaluator::evaluate(
   }
   if (impl_->depth > 0 && impl_->network == &network) {
     if (impl_->fits_int16) {
-      impl_->materialize16(network, impl_->depth - 1);
-      const std::int16_t* acc =
-          impl_->stack16_acc.data() +
-          static_cast<std::size_t>(impl_->depth - 1) * 2 * impl_->total_hidden;
-      return impl_->score_from_acc16(network, position, acc, disabled_mask,
-                                     breakdown, anchors_enabled,
-                                     kpk_override_enabled, bucket);
+      if (impl_->materialize16(network, impl_->depth - 1) &&
+          impl_->stack_top_matches(position)) {
+        const std::int16_t* acc =
+            impl_->stack16_acc.data() +
+            static_cast<std::size_t>(impl_->depth - 1) * 2 *
+                impl_->total_hidden;
+        return impl_->score_from_acc16(network, position, acc, disabled_mask,
+                                       breakdown, anchors_enabled,
+                                       kpk_override_enabled, bucket);
+      }
+    } else if (impl_->stack_top_matches(position)) {
+      const std::int32_t* acc = impl_->slice(
+          impl_->stack_acc.data(), impl_->depth - 1);
+      return impl_->score_from_acc(network, position, acc, disabled_mask,
+                                   breakdown, anchors_enabled,
+                                   kpk_override_enabled, bucket);
     }
-    const std::int32_t* acc = impl_->slice(
-        impl_->stack_acc.data(), impl_->depth - 1);
-    return impl_->score_from_acc(network, position, acc, disabled_mask,
-                                 breakdown, anchors_enabled,
-                                 kpk_override_enabled, bucket);
-  }
-  if (impl_->network != &network) {
-    impl_->bind(network);
   }
   impl_->init_from_position(network, position, impl_->scratch_acc.data());
   return impl_->score_from_acc(network, position, impl_->scratch_acc.data(),
@@ -958,21 +1028,26 @@ EvaluationTrace IncrementalEvaluator::trace(
     impl_->bind(network);
   }
   const std::int32_t* acc = nullptr;
-  if (impl_->depth > 0) {
+  if (impl_->depth > 0 && impl_->network == &network) {
     if (impl_->fits_int16) {
-      impl_->materialize16(network, impl_->depth - 1);
-      const std::int16_t* source =
-          impl_->stack16_acc.data() +
-          static_cast<std::size_t>(impl_->depth - 1) * 2 * impl_->total_hidden;
-      for (std::size_t index = 0;
-           index < static_cast<std::size_t>(2) * impl_->total_hidden; ++index) {
-        impl_->scratch_acc[index] = source[index];
+      if (impl_->materialize16(network, impl_->depth - 1) &&
+          impl_->stack_top_matches(position)) {
+        const std::int16_t* source =
+            impl_->stack16_acc.data() +
+            static_cast<std::size_t>(impl_->depth - 1) * 2 *
+                impl_->total_hidden;
+        for (std::size_t index = 0;
+             index < static_cast<std::size_t>(2) * impl_->total_hidden;
+             ++index) {
+          impl_->scratch_acc[index] = source[index];
+        }
+        acc = impl_->scratch_acc.data();
       }
-      acc = impl_->scratch_acc.data();
-    } else {
+    } else if (impl_->stack_top_matches(position)) {
       acc = impl_->slice(impl_->stack_acc.data(), impl_->depth - 1);
     }
-  } else {
+  }
+  if (acc == nullptr) {
     impl_->init_from_position(network, position, impl_->scratch_acc.data());
     acc = impl_->scratch_acc.data();
   }

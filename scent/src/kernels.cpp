@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "trioxide/simd.hpp"
+#include "scent/schema.hpp"
 
 #if (defined(__x86_64__) || defined(__i386__)) && \
     (defined(__GNUC__) || defined(__clang__))
@@ -25,8 +26,8 @@ namespace scent::kernels {
 
 namespace {
 
-constexpr std::int32_t kActivationLimit = 255;
-constexpr std::int64_t kOutputDenominator = 255 * 64 * 256;
+constexpr std::int32_t kActivationLimit = schema::kQuantActivation;
+constexpr std::int64_t kOutputDenominator = schema::kOutputDenominator;
 
 std::int32_t activate(std::int32_t value) noexcept {
   const std::int32_t clamped = std::clamp(value, 0, kActivationLimit);

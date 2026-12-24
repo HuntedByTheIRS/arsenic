@@ -10,6 +10,7 @@ namespace scent {
 struct AuditResult {
   std::string name;
   bool passed = false;
+  bool skipped = false;
   std::string detail;
 };
 

@@ -16,6 +16,7 @@
 #include "scent/audit.hpp"
 #include "scent/eval.hpp"
 #include "scent/format.hpp"
+#include "scent/schema.hpp"
 #include "trioxide/fen.hpp"
 
 namespace {
@@ -30,6 +31,7 @@ void print_usage(std::ostream& out) {
       << "  anchors  append white-relative concept anchors to a FEN dataset\n"
       << "  audit    run the concept invariant suite\n"
       << "  diff     compare two networks per concept over a FEN dataset\n"
+      << "  schema   print the v1 layout and quantization schema as JSON\n"
       << "\n"
       << "Options:\n"
       << "  --net FILE        network file\n"
@@ -253,10 +255,10 @@ int command_audit(const std::vector<std::string>& args) {
   }
   bool all_passed = true;
   for (const scent::AuditResult& result : scent::audit(*network)) {
-    std::cout << result.name << ' '
-              << (result.passed ? "PASS" : "FAIL") << ' ' << result.detail
-              << '\n';
-    if (!result.passed) {
+    const char* status =
+        result.skipped ? "SKIP" : (result.passed ? "PASS" : "FAIL");
+    std::cout << result.name << ' ' << status << ' ' << result.detail << '\n';
+    if (!result.passed && !result.skipped) {
       all_passed = false;
     }
   }
@@ -447,6 +449,28 @@ int command_anchors(const std::vector<std::string>& args) {
       (network->flags & scent::kFlagAnchorsEnabled) != 0;
   const bool kpk_override =
       (network->flags & scent::kFlagKpkOverride) != 0;
+  std::vector<std::uint8_t> template_bytes;
+  bool have_template_bytes = false;
+  if (!net_path.empty()) {
+    std::ifstream raw{net_path, std::ios::binary | std::ios::ate};
+    if (raw) {
+      const std::streampos end = raw.tellg();
+      if (end > 0) {
+        template_bytes.resize(static_cast<std::size_t>(end));
+        raw.seekg(0);
+        raw.read(reinterpret_cast<char*>(template_bytes.data()),
+                 static_cast<std::streamsize>(template_bytes.size()));
+        have_template_bytes = static_cast<bool>(raw);
+      }
+    }
+  }
+  std::uint32_t template_hash = 0;
+  if (have_template_bytes) {
+    template_hash = scent::fnv1a(template_bytes);
+  } else {
+    const std::vector<std::uint8_t> serialized = scent::serialize(*network);
+    template_hash = scent::fnv1a(serialized);
+  }
   std::ifstream input{input_path};
   if (!input) {
     std::cerr << "cannot open " << input_path << '\n';
@@ -457,11 +481,17 @@ int command_anchors(const std::vector<std::string>& args) {
     std::cerr << "cannot write " << output_path << '\n';
     return 1;
   }
+  output << "# SCENT_ANCHORS 1 template=" << template_hash
+         << " flags=" << network->flags
+         << " anchor_schema=" << network->anchor_schema_version << '\n';
   std::string line;
   std::size_t line_number = 0;
   while (std::getline(input, line)) {
     ++line_number;
     const std::string trimmed = trim_text(line);
+    if (trimmed.rfind("# SCENT_ANCHORS", 0) == 0) {
+      continue;
+    }
     if (trimmed.empty() || trimmed[0] == '#') {
       output << line << '\n';
       continue;
@@ -507,6 +537,49 @@ int command_anchors(const std::vector<std::string>& args) {
   return 0;
 }
 
+int command_schema(const std::vector<std::string>& args) {
+  if (!args.empty()) {
+    std::cerr << "unknown schema argument: " << args[0] << '\n';
+    return 2;
+  }
+  std::cout << "{\n";
+  std::cout << "  \"format_version\": " << scent::kFormatVersion << ",\n";
+  std::cout << "  \"anchor_schema_version\": "
+            << scent::kAnchorSchemaVersion << ",\n";
+  std::cout << "  \"input_count\": " << scent::schema::kInputCount << ",\n";
+  std::cout << "  \"quantization\": {\"activation\": "
+            << scent::schema::kQuantActivation << ", \"output\": "
+            << scent::schema::kQuantOutput << ", \"denominator\": "
+            << scent::schema::kOutputDenominator << "},\n";
+  std::cout << "  \"feature_groups\": [\n";
+  for (std::size_t index = 0;
+       index < scent::schema::kFeatureGroups.size(); ++index) {
+    const auto& group = scent::schema::kFeatureGroups[index];
+    std::cout << "    {\"extractor_id\": " << group.extractor_id
+              << ", \"extractor_version\": " << group.extractor_version
+              << ", \"row_offset\": " << group.row_offset
+              << ", \"row_count\": " << group.row_count << "}"
+              << (index + 1 < scent::schema::kFeatureGroups.size() ? ","
+                                                                   : "")
+              << "\n";
+  }
+  std::cout << "  ],\n  \"concepts\": [\n";
+  for (std::size_t index = 0;
+       index < scent::schema::kDefaultConcepts.size(); ++index) {
+    const auto& layout = scent::schema::kDefaultConcepts[index];
+    std::cout << "    {\"name\": \"" << layout.name
+              << "\", \"hidden\": " << layout.hidden
+              << ", \"row_offset\": " << layout.row_offset
+              << ", \"row_count\": " << layout.row_count
+              << ", \"bound\": " << layout.bound << "}"
+              << (index + 1 < scent::schema::kDefaultConcepts.size() ? ","
+                                                                     : "")
+              << "\n";
+  }
+  std::cout << "  ]\n}\n";
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -536,6 +609,9 @@ int main(int argc, char** argv) {
   }
   if (command == "diff") {
     return command_diff(args);
+  }
+  if (command == "schema") {
+    return command_schema(args);
   }
   if (command == "--help" || command == "help" || command == "-h") {
     print_usage(std::cout);

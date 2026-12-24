@@ -9,18 +9,20 @@
 #include <vector>
 
 #include "trioxide/evaluation.hpp"
+#include "scent/schema.hpp"
 
 namespace scent {
 
 inline constexpr std::size_t kMagicSize = 8;
 inline constexpr std::array<std::uint8_t, kMagicSize> kMagic = {
     'S', 'C', 'E', 'N', 'T', 'N', 'N', '\0'};
-inline constexpr std::uint32_t kFormatVersion = 1;
+inline constexpr std::uint32_t kFormatVersion = 2;
 inline constexpr std::uint32_t kAnchorSchemaVersion = 1;
 inline constexpr std::uint32_t kMaxHidden = 1024;
 inline constexpr std::uint32_t kMaxOutputBuckets = 8;
 inline constexpr std::uint32_t kMaxConcepts = 32;
 inline constexpr std::uint32_t kMaxFeatureGroups = 64;
+inline constexpr std::uint32_t kMaxInputRows = 4096;
 inline constexpr std::uint32_t kMaxTotalHidden = 4096;
 inline constexpr std::uint32_t kMaxEvalScaleQ8 = 1'000'000;
 inline constexpr std::uint32_t kDefaultEvalScaleQ8 = 400u * 256u;
@@ -28,9 +30,12 @@ inline constexpr std::uint32_t kDefaultEvalScaleQ8 = 400u * 256u;
 inline constexpr std::uint32_t kFlagAnchorsEnabled = 1u << 0;
 inline constexpr std::uint32_t kFlagKpkOverride = 1u << 1;
 
-inline constexpr std::uint32_t kExtractorPieceSquare = 1;
-inline constexpr std::uint32_t kExtractorPieceCount = 2;
-inline constexpr std::uint32_t kExtractorSideToMove = 3;
+inline constexpr std::uint32_t kExtractorPieceSquare =
+    schema::kExtractorPieceSquare;
+inline constexpr std::uint32_t kExtractorPieceCount =
+    schema::kExtractorPieceCount;
+inline constexpr std::uint32_t kExtractorSideToMove =
+    schema::kExtractorSideToMove;
 
 struct FeatureGroup {
   std::uint32_t extractor_id = 0;
