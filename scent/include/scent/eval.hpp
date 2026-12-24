@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,8 +31,39 @@ struct EvaluationTrace {
 int output_bucket(const Network& network,
                   const trioxide::position::Position& position) noexcept;
 
-// Evaluates the ledger. A bit set in disabled_mask switches that concept's
-// term to zero for this evaluation.
+// Block-diagonal incremental evaluator. Bind once, then either evaluate
+// statelessly or maintain a search-aligned accumulator stack with push_root,
+// push_child, and pop.
+class IncrementalEvaluator {
+ public:
+  IncrementalEvaluator();
+  ~IncrementalEvaluator();
+  IncrementalEvaluator(const IncrementalEvaluator&) = delete;
+  IncrementalEvaluator& operator=(const IncrementalEvaluator&) = delete;
+
+  void bind(const Network& network);
+  void reset();
+
+  void push_root(const Network& network,
+                 const trioxide::position::Position& position);
+  void push_child(const Network& network,
+                  const trioxide::position::Position& position);
+  void pop();
+  bool stack_active() const noexcept;
+  int depth() const noexcept;
+
+  std::int32_t evaluate(const Network& network,
+                        const trioxide::position::Position& position);
+  EvaluationTrace trace(const Network& network,
+                        const trioxide::position::Position& position,
+                        std::uint32_t disabled_mask = 0);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+// Stateless convenience wrappers backed by a thread-local evaluator.
 EvaluationTrace evaluate_trace(const Network& network,
                                const trioxide::position::Position& position,
                                std::uint32_t disabled_mask = 0);

@@ -10,6 +10,7 @@
 #include "scent/format.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/fen.hpp"
+#include "trioxide/uci.hpp"
 
 namespace {
 
@@ -208,6 +209,87 @@ int main() {
     check(scaled_trace.score == scaled_trace.pre_scale_total * 500 / 1000,
           "scaled trace includes residual in its total");
   }
+
+  // Incremental search stack matches stateless evaluation through moves that
+  // include captures, castling, and promotion.
+  const auto traces_match = [](const EvaluationTrace& left,
+                               const EvaluationTrace& right) {
+    if (left.score != right.score ||
+        left.pre_scale_total != right.pre_scale_total ||
+        left.bucket != right.bucket ||
+        left.kpk_override != right.kpk_override ||
+        left.concepts.size() != right.concepts.size()) {
+      return false;
+    }
+    for (std::size_t index = 0; index < left.concepts.size(); ++index) {
+      const ConceptTrace& a = left.concepts[index];
+      const ConceptTrace& b = right.concepts[index];
+      if (a.name != b.name || a.anchor != b.anchor ||
+          a.residual != b.residual || a.term != b.term ||
+          a.bound != b.bound || a.disabled != b.disabled) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto run_incremental_sequence = [&](const std::string& start_fen,
+                                             const std::vector<std::string>& moves,
+                                             const Network& network) {
+    auto root = trioxide::fen::parse_fen(start_fen);
+    check(root.has_value(), "parse incremental start");
+    if (!root.has_value()) {
+      return;
+    }
+    IncrementalEvaluator evaluator;
+    evaluator.push_root(network, *root);
+    check(evaluator.stack_active() && evaluator.depth() == 1,
+          "push_root activates one stack level");
+    check(evaluator.evaluate(network, *root) == evaluate(network, *root),
+          "stack root matches stateless evaluation");
+    check(traces_match(evaluator.trace(network, *root),
+                       evaluate_trace(network, *root)),
+          "stack root trace matches stateless trace");
+    const std::int32_t root_score = evaluator.evaluate(network, *root);
+    Position position = *root;
+    for (const std::string& uci : moves) {
+      const auto move = trioxide::uci::parse_uci_move(position, uci);
+      check(move.has_value(), uci);
+      if (!move.has_value()) {
+        break;
+      }
+      position.apply_move(*move);
+      evaluator.push_child(network, position);
+      check(evaluator.depth() >= 2, "push_child advances the stack");
+      const std::int32_t stack_score = evaluator.evaluate(network, position);
+      const std::int32_t stateless_score = evaluate(network, position);
+      check(stack_score == stateless_score,
+            "incremental score matches stateless after " + uci);
+      check(traces_match(evaluator.trace(network, position),
+                         evaluate_trace(network, position)),
+            "incremental trace matches stateless after " + uci);
+    }
+    while (evaluator.depth() > 1) {
+      evaluator.pop();
+    }
+    check(evaluator.depth() == 1, "pop returns to the root depth");
+    check(evaluator.evaluate(network, *root) == root_score,
+          "popped root score is unchanged");
+    evaluator.pop();
+    check(!evaluator.stack_active(), "pop clears the stack");
+  };
+
+  run_incremental_sequence(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      {"e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5c6", "d7c6",
+       "e1g1", "g8f6", "d2d4", "e5d4"},
+      baseline);
+  run_incremental_sequence("8/P7/8/8/8/8/7k/4K2R w - - 0 1",
+                           {"a7a8q"}, baseline);
+
+  Network residual_scaled = residual_net;
+  residual_scaled.anchor_parameters.eval_scale_permille = 500;
+  run_incremental_sequence("4k3/8/8/8/4P3/8/8/4K1N1 w - - 0 1",
+                           {"e4e5"}, residual_scaled);
 
   // Round trip a network with weights and non-zero residual arrays.
   const std::vector<std::uint8_t> residual_bytes = serialize(residual_net);
