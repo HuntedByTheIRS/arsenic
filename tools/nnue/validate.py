@@ -491,7 +491,10 @@ def scent_concept_table(
     base_loss = float(
         np.mean((sigmoid(score / scale) - sigmoid(scores[indices] / scale)) ** 2)
     )
-    print(f"SCENT concepts [{label}, n={len(indices)}]:")
+    print(
+        f"SCENT concepts [{label}, n={len(indices)}, "
+        f"cp_mae={base_mae:.2f}, loss={base_loss:.6f}]:"
+    )
     print(
         f"{'concept':<14}{'mean_res':>10}{'std_res':>10}{'max_abs':>10}"
         f"{'sat%':>8}{'dMAE_res':>11}{'dLoss_res':>11}{'dMAE_term':>11}{'dLoss_term':>11}"
