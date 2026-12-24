@@ -63,9 +63,12 @@ int piece_square_row(Piece piece, int square, bool white_perspective) {
 }
 
 void extract_active_rows(const trioxide::position::Position& position,
-                         bool white_perspective, ActiveRows& active) {
+                         bool white_perspective, bool with_activity,
+                         ActiveRows& active) {
   active.count = 0;
   std::array<int, 12> counts{};
+  std::array<std::array<bool, 8>, 2> pawn_files{};
+  std::array<std::array<bool, 8>, 2> rook_files{};
   for (int index = 0; index < 64; ++index) {
     const auto square = static_cast<trioxide::types::Square>(index);
     const Piece piece = position.piece_on(square);
@@ -78,12 +81,49 @@ void extract_active_rows(const trioxide::position::Position& position,
     const int relative_type =
         static_cast<int>(trioxide::types::type_of(piece)) + (own ? 0 : 6);
     ++counts[static_cast<std::size_t>(relative_type)];
+    const int color_index =
+        trioxide::types::color_of(piece) == Color::White ? 0 : 1;
+    const int file = index & 7;
+    if (trioxide::types::type_of(piece) == trioxide::types::PieceType::Pawn) {
+      pawn_files[static_cast<std::size_t>(color_index)]
+                [static_cast<std::size_t>(file)] = true;
+    } else if (trioxide::types::type_of(piece) ==
+               trioxide::types::PieceType::Rook) {
+      rook_files[static_cast<std::size_t>(color_index)]
+                [static_cast<std::size_t>(file)] = true;
+    }
   }
   for (int type = 0; type < 12; ++type) {
     const int count = std::min(counts[static_cast<std::size_t>(type)], 10);
     active.push(kMaterialOffset + type * 11 + count);
   }
   active.push(kTempoRow);
+  if (with_activity) {
+    const int own_color = white_perspective ? 0 : 1;
+    const int enemy_color = 1 - own_color;
+    for (int side = 0; side < 2; ++side) {
+      const int color_index = side == 0 ? own_color : enemy_color;
+      int semi_open = 0;
+      bool rook_semi_open = false;
+      for (int file = 0; file < 8; ++file) {
+        const bool blocked =
+            pawn_files[static_cast<std::size_t>(color_index)]
+                      [static_cast<std::size_t>(file)];
+        if (!blocked) {
+          ++semi_open;
+          if (rook_files[static_cast<std::size_t>(color_index)]
+                        [static_cast<std::size_t>(file)]) {
+            rook_semi_open = true;
+          }
+        }
+      }
+      const int bucket = std::min(semi_open, 2);
+      active.push(schema::kActivityRowOffset + side * 3 + bucket);
+      if (rook_semi_open) {
+        active.push(schema::kActivityRowOffset + 6 + side);
+      }
+    }
+  }
 }
 
 }  // namespace
@@ -124,6 +164,8 @@ struct IncrementalEvaluator::Impl {
   int total_hidden = 0;
   int material_owner = -1;
   bool fits_int16 = false;
+  bool has_activity_features = false;
+  bool has_motif_features = false;
   kernels::DualOutput16Fn dual_output16_fn = nullptr;
   kernels::Row16Fn add_row16_fn = nullptr;
   kernels::Row16Fn subtract_row16_fn = nullptr;
@@ -263,6 +305,16 @@ struct IncrementalEvaluator::Impl {
     total_hidden = 0;
     material_owner = -1;
     fits_int16 = true;
+    has_activity_features = false;
+    has_motif_features = false;
+    for (const FeatureGroup& group : net.feature_groups) {
+      if (group.extractor_id == kExtractorActivityMotifs) {
+        has_activity_features = true;
+      }
+      if (group.extractor_id >= kExtractorActivityMotifs) {
+        has_motif_features = true;
+      }
+    }
     const kernels::KernelSet& kernel_set = kernels::current_kernels();
     dual_output16_fn = kernel_set.dual_output16;
     add_row16_fn = kernel_set.add_row16;
@@ -388,7 +440,8 @@ struct IncrementalEvaluator::Impl {
     }
     for (int perspective = 0; perspective < 2; ++perspective) {
       ActiveRows active;
-      extract_active_rows(position, perspective == 0, active);
+      extract_active_rows(position, perspective == 0, has_activity_features,
+                          active);
       for (int index = 0; index < active.count; ++index) {
         add_row(net, acc, perspective,
                 active.rows[static_cast<std::size_t>(index)], 1);
@@ -996,7 +1049,8 @@ std::int32_t IncrementalEvaluator::evaluate(
   if (breakdown.endgame_override && kpk_override_enabled) {
     return impl_->kpk_endgame_score(network, breakdown, disabled_mask);
   }
-  if (impl_->depth > 0 && impl_->network == &network) {
+  if (impl_->depth > 0 && impl_->network == &network &&
+      !impl_->has_motif_features) {
     if (impl_->fits_int16) {
       if (impl_->materialize16(network, impl_->depth - 1) &&
           impl_->stack_top_matches(position)) {
@@ -1028,7 +1082,8 @@ EvaluationTrace IncrementalEvaluator::trace(
     impl_->bind(network);
   }
   const std::int32_t* acc = nullptr;
-  if (impl_->depth > 0 && impl_->network == &network) {
+  if (impl_->depth > 0 && impl_->network == &network &&
+      !impl_->has_motif_features) {
     if (impl_->fits_int16) {
       if (impl_->materialize16(network, impl_->depth - 1) &&
           impl_->stack_top_matches(position)) {

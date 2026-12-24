@@ -49,6 +49,35 @@ int main() {
               actual.residual_bound_cp[0] == expected.bound,
           "concept bound matches schema");
   }
+  const Network v2 = make_v2_network();
+  check(v2.input_count == schema::kInputCountV2,
+        "v2 input_count matches schema");
+  check(v2.feature_groups.size() == schema::kFeatureGroupsV2.size(),
+        "v2 feature group count matches schema");
+  for (std::size_t index = 0; index < schema::kFeatureGroupsV2.size(); ++index) {
+    const auto& expected = schema::kFeatureGroupsV2[index];
+    const FeatureGroup& actual = v2.feature_groups[index];
+    check(actual.extractor_id == expected.extractor_id &&
+              actual.extractor_version == expected.extractor_version &&
+              actual.row_offset == expected.row_offset &&
+              actual.row_count == expected.row_count,
+          "v2 feature group matches schema");
+  }
+  check(v2.concepts.size() == schema::kDefaultConceptsV2.size(),
+        "v2 concept count matches schema");
+  for (std::size_t index = 0; index < schema::kDefaultConceptsV2.size();
+       ++index) {
+    const auto& expected = schema::kDefaultConceptsV2[index];
+    const Concept& actual = v2.concepts[index];
+    check(actual.name_view() == expected.name, "v2 concept name matches schema");
+    check(actual.hidden == expected.hidden, "v2 concept hidden matches schema");
+    check(actual.feature_row_offset == expected.row_offset &&
+              actual.feature_row_count == expected.row_count,
+          "v2 concept feature range matches schema");
+    check(!actual.residual_bound_cp.empty() &&
+              actual.residual_bound_cp[0] == expected.bound,
+          "v2 concept bound matches schema");
+  }
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

@@ -36,6 +36,8 @@ inline constexpr std::uint32_t kExtractorPieceCount =
     schema::kExtractorPieceCount;
 inline constexpr std::uint32_t kExtractorSideToMove =
     schema::kExtractorSideToMove;
+inline constexpr std::uint32_t kExtractorActivityMotifs =
+    schema::kExtractorActivityMotifs;
 
 struct FeatureGroup {
   std::uint32_t extractor_id = 0;
@@ -106,6 +108,7 @@ std::optional<Network> load(std::string_view path, std::string* error = nullptr)
 // residual weights and biases. With anchors enabled this evaluates exactly as
 // the handcrafted evaluator.
 Network make_default_network(int hidden_percent = 100);
+Network make_v2_network(int hidden_percent = 100);
 
 std::uint32_t fnv1a(std::span<const std::uint8_t> bytes) noexcept;
 

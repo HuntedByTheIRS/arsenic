@@ -39,6 +39,7 @@ _SCENT_DIR = str(_ROOT / "scent")
 if _SCENT_DIR not in sys.path:
     sys.path.insert(0, _SCENT_DIR)
 from scent_schema import (  # noqa: E402
+    EXTRACTOR_ACTIVITY_MOTIFS,
     MAX_ACTIVE_ROWS,
     OUTPUT_DENOMINATOR,
     PIECE_TYPE as SCENT_PIECE_TYPE,
@@ -214,9 +215,11 @@ def scent_parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
 
 
 def scent_active_rows(
-    pieces: list[tuple[int, str]], perspective_white: bool
+    pieces: list[tuple[int, str]],
+    perspective_white: bool,
+    with_activity: bool = False,
 ) -> list[int]:
-    return schema_active_rows(pieces, perspective_white)
+    return schema_active_rows(pieces, perspective_white, with_activity)
 
 
 def scent_output_bucket(pieces_count: int, buckets: int) -> int:
@@ -267,6 +270,13 @@ class ScentNetwork:
         self.eval_scale = self.eval_scale_q8 / 256.0
         self.hidden = 0
         self.buckets = self.output_buckets
+        self.feature_groups = [
+            struct.unpack_from("<4I", raw, 8 + 40 + 16 * index)
+            for index in range(group_count)
+        ]
+        self.with_activity = any(
+            group[0] == EXTRACTOR_ACTIVITY_MOTIFS for group in self.feature_groups
+        )
         offset = 8 + 40 + 16 * group_count
         self.anchor_slots = []
         self.concepts = []
@@ -356,8 +366,8 @@ class ScentNetwork:
         idx_stm = np.full((count, max_rows), self.input_count, dtype=np.int64)
         idx_ntm = np.full((count, max_rows), self.input_count, dtype=np.int64)
         for index, (pieces, white) in enumerate(zip(pieces_list, white_to_move)):
-            rows_stm = scent_active_rows(pieces, bool(white))
-            rows_ntm = scent_active_rows(pieces, not bool(white))
+            rows_stm = scent_active_rows(pieces, bool(white), self.with_activity)
+            rows_ntm = scent_active_rows(pieces, not bool(white), self.with_activity)
             idx_stm[index, : len(rows_stm)] = rows_stm
             idx_ntm[index, : len(rows_ntm)] = rows_ntm
         residual_terms: dict[str, np.ndarray] = {}

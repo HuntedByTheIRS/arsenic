@@ -377,15 +377,27 @@ ValidationReport validate(const Network& network) {
   }
 
   std::vector<std::pair<std::uint32_t, std::uint32_t>> group_ranges;
+  const auto known_group = [](const FeatureGroup& group) {
+    for (const schema::FeatureGroupLayout& layout : schema::kFeatureGroups) {
+      if (group.extractor_id == layout.extractor_id &&
+          group.extractor_version == layout.extractor_version &&
+          group.row_offset == layout.row_offset &&
+          group.row_count == layout.row_count) {
+        return true;
+      }
+    }
+    for (const schema::FeatureGroupLayout& layout : schema::kFeatureGroupsV2) {
+      if (group.extractor_id == layout.extractor_id &&
+          group.extractor_version == layout.extractor_version &&
+          group.row_offset == layout.row_offset &&
+          group.row_count == layout.row_count) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (const FeatureGroup& group : network.feature_groups) {
-    const bool known =
-        (group.extractor_id == kExtractorPieceSquare &&
-         group.extractor_version == 1 && group.row_count == 768) ||
-        (group.extractor_id == kExtractorPieceCount &&
-         group.extractor_version == 1 && group.row_count == 132) ||
-        (group.extractor_id == kExtractorSideToMove &&
-         group.extractor_version == 1 && group.row_count == 1);
-    if (!known) {
+    if (!known_group(group)) {
       return fail("unknown feature group extractor or version");
     }
     group_ranges.emplace_back(group.row_offset, group.row_count);
@@ -406,9 +418,14 @@ ValidationReport validate(const Network& network) {
           ? 0xFFFFFFFFu
           : ((1u << static_cast<unsigned>(network.concepts.size())) - 1u);
   std::uint64_t total_hidden = 0;
-  const auto known_v1_concept_range = [](std::uint32_t offset,
-                                         std::uint32_t count) {
+  const auto known_concept_range = [](std::uint32_t offset,
+                                      std::uint32_t count) {
     for (const schema::ConceptLayout& layout : schema::kDefaultConcepts) {
+      if (layout.row_offset == offset && layout.row_count == count) {
+        return true;
+      }
+    }
+    for (const schema::ConceptLayout& layout : schema::kDefaultConceptsV2) {
       if (layout.row_offset == offset && layout.row_count == count) {
         return true;
       }
@@ -458,9 +475,9 @@ ValidationReport validate(const Network& network) {
     if ((block.invariant_mask & ~invariant_mask_limit) != 0) {
       return fail("invariant_mask names an unknown concept");
     }
-    if (!known_v1_concept_range(block.feature_row_offset,
-                                block.feature_row_count)) {
-      return fail("v1 concept feature range is not part of the fixed layout");
+    if (!known_concept_range(block.feature_row_offset,
+                             block.feature_row_count)) {
+      return fail("concept feature range is not part of a known layout");
     }
     if (block.residual_bound_cp.size() != network.output_buckets ||
         block.output_bias.size() != network.output_buckets) {
@@ -755,26 +772,31 @@ std::optional<Network> load(std::string_view path, std::string* error) {
   return deserialize(bytes, error);
 }
 
-Network make_default_network(int hidden_percent) {
+namespace {
+
+template <std::size_t GroupCount, std::size_t ConceptCount>
+Network make_network_from_layout(
+    const std::array<schema::FeatureGroupLayout, GroupCount>& groups,
+    const std::array<schema::ConceptLayout, ConceptCount>& concepts,
+    std::uint32_t input_count, int hidden_percent) {
   Network network;
   network.format_version = kFormatVersion;
   network.flags = kFlagAnchorsEnabled | kFlagKpkOverride;
   network.eval_scale_q8 = kDefaultEvalScaleQ8;
   network.output_buckets = kMaxOutputBuckets;
-  network.input_count = static_cast<std::uint32_t>(schema::kInputCount);
+  network.input_count = input_count;
   network.anchor_schema_version = kAnchorSchemaVersion;
   network.anchor_parameters = trioxide::evaluation::default_parameters();
 
-  for (const schema::FeatureGroupLayout& group : schema::kFeatureGroups) {
+  for (const schema::FeatureGroupLayout& group : groups) {
     network.feature_groups.push_back(
         {group.extractor_id, group.extractor_version, group.row_offset,
          group.row_count});
   }
   const std::uint32_t active_buckets =
       (1u << network.output_buckets) - 1;
-  for (std::size_t index = 0; index < schema::kDefaultConcepts.size();
-       ++index) {
-    const schema::ConceptLayout& layout = schema::kDefaultConcepts[index];
+  for (std::size_t index = 0; index < concepts.size(); ++index) {
+    const schema::ConceptLayout& layout = concepts[index];
     Concept block;
     const std::size_t name_length = std::strlen(layout.name);
     if (name_length >= block.name.size()) {
@@ -806,6 +828,20 @@ Network make_default_network(int hidden_percent) {
     network.concepts.push_back(std::move(block));
   }
   return network;
+}
+
+}  // namespace
+
+Network make_default_network(int hidden_percent) {
+  return make_network_from_layout(
+      schema::kFeatureGroups, schema::kDefaultConcepts,
+      static_cast<std::uint32_t>(schema::kInputCount), hidden_percent);
+}
+
+Network make_v2_network(int hidden_percent) {
+  return make_network_from_layout(
+      schema::kFeatureGroupsV2, schema::kDefaultConceptsV2,
+      static_cast<std::uint32_t>(schema::kInputCountV2), hidden_percent);
 }
 
 }  // namespace scent

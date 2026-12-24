@@ -29,7 +29,7 @@ void print_usage(std::ostream& out) {
   out << "usage: scent <command> [options]\n"
       << "\n"
       << "Commands:\n"
-      << "  init     write the default or scaled-width zero-residual v1 network\n"
+      << "  init     write the default or scaled-width zero-residual network\n"
       << "  inspect  print network metadata and concept table\n"
       << "  trace    print the concept ledger for a FEN\n"
       << "  anchors  append white-relative concept anchors to a FEN dataset\n"
@@ -45,6 +45,7 @@ void print_usage(std::ostream& out) {
       << "  --net-b FILE      second network for diff\n"
       << "  --out FILE        output path for init\n"
       << "  --hidden-percent N  percent of template hidden width for init (1..200)\n"
+      << "  --layout v1|v2    template layout for init (default v1)\n"
       << "  --input FILE      dataset input for anchors\n"
       << "  --data FILE       FEN dataset for diff\n"
       << "  --top N           number of largest-change positions to print\n"
@@ -65,10 +66,17 @@ std::string fen_from_args(const std::vector<std::string>& args,
 
 int command_init(const std::vector<std::string>& args) {
   std::string out_path;
+  std::string layout = "v1";
   int hidden_percent = 100;
   for (std::size_t index = 0; index < args.size(); ++index) {
     if (args[index] == "--out" && index + 1 < args.size()) {
       out_path = args[++index];
+    } else if (args[index] == "--layout" && index + 1 < args.size()) {
+      layout = args[++index];
+      if (layout != "v1" && layout != "v2") {
+        std::cerr << "init --layout expects v1 or v2\n";
+        return 2;
+      }
     } else if (args[index] == "--hidden-percent" && index + 1 < args.size()) {
       try {
         hidden_percent = std::stoi(args[++index]);
@@ -91,7 +99,9 @@ int command_init(const std::vector<std::string>& args) {
     std::cerr << "init requires --out FILE\n";
     return 2;
   }
-  const scent::Network network = scent::make_default_network(hidden_percent);
+  const scent::Network network = layout == "v2"
+                                     ? scent::make_v2_network(hidden_percent)
+                                     : scent::make_default_network(hidden_percent);
   const scent::ValidationReport report = scent::validate(network);
   if (!report.valid) {
     std::cerr << "default network invalid: " << report.error << '\n';
@@ -553,6 +563,7 @@ int command_schema(const std::vector<std::string>& args) {
   std::cout << "  \"anchor_schema_version\": "
             << scent::kAnchorSchemaVersion << ",\n";
   std::cout << "  \"input_count\": " << scent::schema::kInputCount << ",\n";
+  std::cout << "  \"v2_input_count\": " << scent::schema::kInputCountV2 << ",\n";
   std::cout << "  \"quantization\": {\"activation\": "
             << scent::schema::kQuantActivation << ", \"output\": "
             << scent::schema::kQuantOutput << ", \"denominator\": "
@@ -580,6 +591,31 @@ int command_schema(const std::vector<std::string>& args) {
               << ", \"bound\": " << layout.bound << "}"
               << (index + 1 < scent::schema::kDefaultConcepts.size() ? ","
                                                                      : "")
+              << "\n";
+  }
+  std::cout << "  ],\n  \"v2_feature_groups\": [\n";
+  for (std::size_t index = 0;
+       index < scent::schema::kFeatureGroupsV2.size(); ++index) {
+    const auto& group = scent::schema::kFeatureGroupsV2[index];
+    std::cout << "    {\"extractor_id\": " << group.extractor_id
+              << ", \"extractor_version\": " << group.extractor_version
+              << ", \"row_offset\": " << group.row_offset
+              << ", \"row_count\": " << group.row_count << "}"
+              << (index + 1 < scent::schema::kFeatureGroupsV2.size() ? ","
+                                                                      : "")
+              << "\n";
+  }
+  std::cout << "  ],\n  \"v2_concepts\": [\n";
+  for (std::size_t index = 0;
+       index < scent::schema::kDefaultConceptsV2.size(); ++index) {
+    const auto& layout = scent::schema::kDefaultConceptsV2[index];
+    std::cout << "    {\"name\": \"" << layout.name
+              << "\", \"hidden\": " << layout.hidden
+              << ", \"row_offset\": " << layout.row_offset
+              << ", \"row_count\": " << layout.row_count
+              << ", \"bound\": " << layout.bound << "}"
+              << (index + 1 < scent::schema::kDefaultConceptsV2.size() ? ","
+                                                                        : "")
               << "\n";
   }
   std::cout << "  ]\n}\n";

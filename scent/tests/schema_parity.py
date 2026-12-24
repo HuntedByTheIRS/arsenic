@@ -17,6 +17,7 @@ if not binary.is_file():
     raise SystemExit(f"missing scent binary: {binary}")
 data = json.loads(subprocess.check_output([str(binary), "schema"], text=True))
 assert data["input_count"] == scent_schema.INPUT_COUNT
+assert data["v2_input_count"] == scent_schema.INPUT_COUNT_V2
 assert data["quantization"] == {
     "activation": scent_schema.QA,
     "output": scent_schema.QB,
@@ -40,5 +41,24 @@ assert data["concepts"] == [
         "bound": concept["bound"],
     }
     for concept in scent_schema.CONCEPTS
+]
+assert data["v2_feature_groups"] == [
+    {
+        "extractor_id": group[0],
+        "extractor_version": group[1],
+        "row_offset": group[2],
+        "row_count": group[3],
+    }
+    for group in scent_schema.FEATURE_GROUPS_V2
+]
+assert data["v2_concepts"] == [
+    {
+        "name": concept["name"],
+        "hidden": concept["hidden"],
+        "row_offset": concept["row_offset"],
+        "row_count": concept["row_count"],
+        "bound": concept["bound"],
+    }
+    for concept in scent_schema.CONCEPTS_V2
 ]
 print("scent schema parity passed")

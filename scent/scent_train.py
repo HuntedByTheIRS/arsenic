@@ -35,15 +35,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 MAGIC = b"SCENTNN\0"
-from scent_schema import (                                                           
-    INPUT_COUNT,                                                                     
-    MAX_ACTIVE_ROWS,                                                                 
-    OUTPUT_DENOMINATOR,                                                              
-    PIECE_TYPE,                                                                      
-    QA,                                                                              
-    QB,                                                                              
-    active_rows as schema_active_rows,                                               
-    piece_square_row,                                                                
+from scent_schema import (
+    EXTRACTOR_ACTIVITY_MOTIFS,
+    INPUT_COUNT,
+    MAX_ACTIVE_ROWS,
+    OUTPUT_DENOMINATOR,
+    PIECE_TYPE,
+    QA,
+    QB,
+    active_rows as schema_active_rows,
+    piece_square_row,
 )                                                                                    
 from scent_drift import drift_gate_violations                                     
 
@@ -91,6 +92,9 @@ class Template:
             group = struct.unpack_from("<4I", self.raw, offset)
             offset += 16
             self.groups.append(group)
+        self.with_activity = any(
+            group[0] == EXTRACTOR_ACTIVITY_MOTIFS for group in self.groups
+        )
         self.concepts = []
         offset += 0
         for index in range(self.concept_count):
@@ -305,8 +309,10 @@ def parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
     return pieces, white_to_move
 
 
-def active_rows(pieces: list[tuple[int, str]], perspective_white: bool) -> list[int]:
-    return schema_active_rows(pieces, perspective_white)
+def active_rows(
+    pieces: list[tuple[int, str]], perspective_white: bool, with_activity: bool = False
+) -> list[int]:
+    return schema_active_rows(pieces, perspective_white, with_activity)
 
 
 def output_bucket(pieces_count: int, buckets: int) -> int:
@@ -405,8 +411,8 @@ class Dataset:
                     pieces, white_to_move = parse_fen(fen)
                 except ValueError as error:
                     raise SystemExit(f"{path}:{line_number}: {error}") from error
-                rows_stm = active_rows(pieces, white_to_move)
-                rows_ntm = active_rows(pieces, not white_to_move)
+                rows_stm = active_rows(pieces, white_to_move, template.with_activity)
+                rows_ntm = active_rows(pieces, not white_to_move, template.with_activity)
                 if len(rows_stm) > MAX_ACTIVE_ROWS or len(rows_ntm) > MAX_ACTIVE_ROWS:
                     skipped_bad += 1
                     continue
@@ -480,8 +486,8 @@ class TacticalDataset:
             pieces, white_to_move = parse_fen(fen)
             if len(pieces) == 0:
                 return None
-            rows_stm = active_rows(pieces, white_to_move)
-            rows_ntm = active_rows(pieces, not white_to_move)
+            rows_stm = active_rows(pieces, white_to_move, template.with_activity)
+            rows_ntm = active_rows(pieces, not white_to_move, template.with_activity)
             if len(rows_stm) > MAX_ACTIVE_ROWS or len(rows_ntm) > MAX_ACTIVE_ROWS:
                 return None
             return (

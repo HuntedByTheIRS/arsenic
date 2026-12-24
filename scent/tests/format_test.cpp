@@ -52,9 +52,67 @@ int main() {
           "scaled-width network keeps zero-width concepts zero");
   }
 
+  const Network v2 = make_v2_network();
+  std::string error;
+  const ValidationReport v2_report = validate(v2);
+  check(v2_report.valid, "v2 network validates");
+  if (!v2_report.valid) {
+    std::cerr << "detail: " << v2_report.error << '\n';
+    return 1;
+  }
+  check(v2.input_count == 909, "v2 input count is 909");
+  check(v2.feature_groups.size() == 4 &&
+            v2.feature_groups.back().extractor_id == kExtractorActivityMotifs,
+        "v2 network carries the activity motif group");
+  check(v2.concepts.size() == 8 && v2.concepts[5].name_view() == "activity" &&
+            v2.concepts[5].hidden == 64 &&
+            v2.concepts[5].feature_row_offset == 901 &&
+            v2.concepts[5].feature_row_count == 8,
+        "v2 activity concept owns the motif block");
+  int v2_hidden = 0;
+  for (const auto& block : v2.concepts) {
+    v2_hidden += static_cast<int>(block.hidden);
+  }
+  check(v2_hidden == 576, "v2 network adds 64 activity hidden units");
+  const auto v2_bytes = serialize(v2);
+  check(!v2_bytes.empty(), "v2 network serializes");
+  if (!v2_bytes.empty()) {
+    const auto v2_loaded = deserialize(v2_bytes, &error);
+    check(v2_loaded.has_value() && validate(*v2_loaded).valid,
+          "v2 network round trips and validates");
+  }
+  const auto v2_motif_a = trioxide::fen::parse_fen(
+      "4k3/8/8/8/8/8/PPPPPPPP/4K3 w - - 0 1");
+  const auto v2_motif_b = trioxide::fen::parse_fen(
+      "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+  check(v2_motif_a.has_value() && v2_motif_b.has_value(),
+        "parse v2 motif positions");
+  if (v2_motif_a.has_value()) {
+    check(evaluate_trace(v2, *v2_motif_a).score ==
+              trioxide::evaluation::evaluate(*v2_motif_a,
+                                             v2.anchor_parameters),
+          "zero-residual v2 network matches handcrafted eval");
+  }
+  if (v2_motif_a.has_value() && v2_motif_b.has_value()) {
+    Network motif = v2;
+    Concept& activity = motif.concepts[5];
+    const std::size_t bucket_count = motif.output_buckets;
+    for (std::size_t bucket = 0; bucket < bucket_count; ++bucket) {
+      activity.output_weights[bucket * 2 * activity.hidden] = 127;
+      activity.output_weights[bucket * 2 * activity.hidden + activity.hidden] =
+          127;
+    }
+    activity.feature_weights[0] = 30000;
+    check(evaluate_trace(motif, *v2_motif_a).score !=
+              evaluate_trace(v2, *v2_motif_a).score,
+          "active semi-open bucket changes v2 score");
+    check(evaluate_trace(motif, *v2_motif_b).score ==
+              evaluate_trace(v2, *v2_motif_b).score,
+          "inactive semi-open bucket leaves v2 score unchanged");
+  }
+
   const std::vector<std::uint8_t> bytes = serialize(baseline);
   check(!bytes.empty(), "default network serializes");
-  std::string error;
   const auto round_trip = deserialize(bytes, &error);
   check(round_trip.has_value(), "default network deserializes");
   if (!round_trip.has_value()) {
