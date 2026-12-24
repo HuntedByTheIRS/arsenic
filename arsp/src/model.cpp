@@ -17,6 +17,7 @@
 #include "arsp/binary.hpp"
 #include "arsp/format.hpp"
 #include "arsp/record.hpp"
+#include "arsp/sequence.hpp"
 #include "arsp/sha256.hpp"
 
 namespace arsp {
@@ -108,15 +109,23 @@ Model::Model(std::uint16_t schema) : schema_id(schema) {
     schema_id = kCurrentSchemaId;
   }
   n_freq.assign(kNEntries, 0);
-  occ_freq.assign(kOccupancyEntries, 0);
+  occ_freq.assign(schema_id == kSchemaIdV4 ? kSequenceOccEntries
+                                           : kOccupancyEntries,
+                  0);
   piece_freq.assign(kPieceEntries, 0);
   castling_freq.assign(kCastlingEntries, 0);
   ep_freq.assign(kEpEntries, 0);
-  score_freq.assign(score_symbols_for_schema(schema_id), 0);
+  const std::size_t score_contexts =
+      schema_id == kSchemaIdV4 ? kSequenceScoreContexts : 1;
+  score_freq.assign(score_contexts * score_symbols_for_schema(schema_id), 0);
   result_freq.assign(
       static_cast<std::size_t>(result_contexts_for_schema(schema_id)) *
           kResultSymbols,
       0);
+  if (schema_id == kSchemaIdV4) {
+    mode_freq.assign(kSequenceModeEntries, 0);
+    result_flag_freq.assign(kSequenceResultFlagEntries, 0);
+  }
 }
 
 ModelTrainer::ModelTrainer(std::uint16_t schema_id) : schema_id_(schema_id) {
@@ -124,18 +133,152 @@ ModelTrainer::ModelTrainer(std::uint16_t schema_id) : schema_id_(schema_id) {
     schema_id_ = kCurrentSchemaId;
   }
   n_counts_.assign(kNEntries, 0);
-  occ_counts_.assign(kOccupancyEntries, 0);
+  occ_counts_.assign(schema_id_ == kSchemaIdV4 ? kSequenceOccEntries
+                                               : kOccupancyEntries,
+                     0);
   piece_counts_.assign(kPieceEntries, 0);
   castling_counts_.assign(kCastlingEntries, 0);
   ep_counts_.assign(kEpEntries, 0);
-  score_counts_.assign(score_symbols_for_schema(schema_id_), 0);
+  const std::size_t score_contexts =
+      schema_id_ == kSchemaIdV4 ? kSequenceScoreContexts : 1;
+  score_counts_.assign(score_contexts * score_symbols_for_schema(schema_id_),
+                       0);
   result_counts_.assign(
       static_cast<std::size_t>(result_contexts_for_schema(schema_id_)) *
           kResultSymbols,
       0);
+  if (schema_id_ == kSchemaIdV4) {
+    mode_counts_.assign(kSequenceModeEntries, 0);
+    result_flag_counts_.assign(kSequenceResultFlagEntries, 0);
+  }
 }
 
 void ModelTrainer::add(const Record& record) {
+  if (schema_id_ == kSchemaIdV4) {
+    std::uint64_t occupancy = 0;
+    for (std::size_t square = 0; square < record.board.size(); ++square) {
+      if (record.board[square] != 0) {
+        occupancy |= std::uint64_t{1} << square;
+      }
+    }
+    const std::uint32_t piece_count = popcount64(occupancy);
+    ++n_counts_[piece_count];
+    std::uint32_t remaining = piece_count;
+    for (std::uint32_t square = 0; square < 64 && remaining > 0; ++square) {
+      const std::uint32_t squares_left = 64u - square;
+      if (remaining == squares_left) {
+        break;
+      }
+      const bool left =
+          square % 8u != 0 && ((occupancy >> (square - 1u)) & 1u) != 0;
+      const bool down =
+          square >= 8u && ((occupancy >> (square - 8u)) & 1u) != 0;
+      const std::uint32_t bit = static_cast<std::uint32_t>(
+          (occupancy >> square) & 1u);
+      const std::size_t context =
+          (static_cast<std::size_t>(square) * kNModelSymbols + remaining) * 4u +
+          (left ? 2u : 0u) + (down ? 1u : 0u);
+      ++occ_counts_[context * kSequenceOccSymbols + bit];
+      remaining -= bit;
+    }
+    for (std::size_t square = 0; square < record.board.size(); ++square) {
+      const std::uint8_t code = record.board[square];
+      if (code == 0) {
+        continue;
+      }
+      const std::uint8_t symbol = piece_symbol_of(code);
+      const std::size_t context =
+          static_cast<std::size_t>(square) * kNModelSymbols + piece_count;
+      ++piece_counts_[context * kPieceModelSymbols + symbol];
+    }
+    const std::uint8_t feasible = feasible_castling_mask(record.board);
+    if (feasible != 0) {
+      const std::uint8_t symbol =
+          compress_castling_symbol(record.castling, feasible);
+      ++castling_counts_[static_cast<std::size_t>(feasible) * kCastlingSymbols +
+                         symbol];
+    }
+    const std::uint8_t ep_mask = ep_candidate_mask(record.board);
+    if (ep_mask != 0) {
+      const std::uint8_t symbol =
+          record.ep_file < 0 ? 0
+                             : static_cast<std::uint8_t>(record.ep_file + 1);
+      ++ep_counts_[static_cast<std::size_t>(ep_mask) * kEpSymbols + symbol];
+    }
+
+    std::uint8_t mode = 0;
+    if (has_previous_) {
+      mode = find_sequence_mode(previous_record_, record);
+      ++mode_counts_[static_cast<std::size_t>(previous_mode_) *
+                         kSequenceModeSymbols +
+                     mode];
+      if (mode > 0) {
+        const std::uint16_t predicted =
+            (mode & 1u) != 0
+                ? static_cast<std::uint16_t>(10000u -
+                                             previous_record_.result_basis)
+                : previous_record_.result_basis;
+        const std::uint32_t flag =
+            record.result_basis == predicted ? 0u : 1u;
+        ++result_flag_counts_[static_cast<std::size_t>(mode) *
+                                  kSequenceResultFlagSymbols +
+                              flag];
+      }
+      previous_mode_ = mode;
+    } else {
+      previous_mode_ = 0;
+    }
+
+    const std::uint32_t score_symbols = kSequenceScoreSymbols;
+    const bool have_prediction_score =
+        has_previous_ && previous_record_.has_score && mode != 0;
+    std::uint32_t score_row = 0;
+    if (have_prediction_score) {
+      const std::uint64_t magnitude = static_cast<std::uint64_t>(
+          std::int64_t{previous_record_.score} < 0
+              ? -std::int64_t{previous_record_.score}
+              : std::int64_t{previous_record_.score});
+      const std::uint32_t bucket = static_cast<std::uint32_t>(
+          std::min<std::uint64_t>(magnitude / 256u, 7));
+      score_row = 1u + (static_cast<std::uint32_t>(mode) - 1u) * 8u + bucket;
+    }
+    if (record.has_score) {
+      const std::int64_t prediction =
+          have_prediction_score
+              ? ((mode & 1u) != 0 ? -std::int64_t{previous_record_.score}
+                                  : std::int64_t{previous_record_.score})
+              : material_balance(record.board, material_);
+      const std::uint64_t value = zigzag_value(
+          static_cast<std::int64_t>(record.score) - prediction);
+      const std::uint32_t bit_length =
+          value == 0 ? 0u : static_cast<std::uint32_t>(std::bit_width(value));
+      ++score_counts_[static_cast<std::size_t>(score_row) * score_symbols +
+                      bit_length];
+    } else {
+      ++score_counts_[static_cast<std::size_t>(score_row) * score_symbols +
+                      kMissingScoreSymbol];
+    }
+
+    const std::uint32_t buckets = result_buckets_for_schema(schema_id_);
+    const std::uint8_t bucket =
+        record.has_score ? score_bucket(record.score)
+                         : static_cast<std::uint8_t>(kResultBuckets);
+    const std::uint32_t result_context = piece_count * buckets + bucket;
+    std::size_t result_symbol = 3;
+    if (record.result_basis == 0) {
+      result_symbol = 0;
+    } else if (record.result_basis == 5000) {
+      result_symbol = 1;
+    } else if (record.result_basis == 10000) {
+      result_symbol = 2;
+    }
+    ++result_counts_[static_cast<std::size_t>(result_context) * kResultSymbols +
+                     result_symbol];
+    previous_record_ = record;
+    has_previous_ = true;
+    return;
+  }
+
   std::uint64_t occupancy = 0;
   std::array<std::uint32_t, kPieceSymbols> used{};
   for (std::size_t square = 0; square < record.board.size(); ++square) {
@@ -220,6 +363,52 @@ void ModelTrainer::add(const Record& record) {
 Model ModelTrainer::finish() const {
   Model model(schema_id_);
   model.material = material_;
+  if (schema_id_ == kSchemaIdV4) {
+    normalize_row(n_counts_.data(), kNModelSymbols, model.n_freq.data());
+    for (std::size_t context = 0; context < kSequenceOccContexts; ++context) {
+      normalize_row(occ_counts_.data() + context * kSequenceOccSymbols,
+                    kSequenceOccSymbols,
+                    model.occ_freq.data() + context * kSequenceOccSymbols);
+    }
+    for (std::size_t context = 0; context < kPieceRows; ++context) {
+      normalize_row(piece_counts_.data() + context * kPieceModelSymbols,
+                    kPieceModelSymbols,
+                    model.piece_freq.data() + context * kPieceModelSymbols);
+    }
+    for (std::size_t context = 0; context < kCastlingContexts; ++context) {
+      normalize_row(castling_counts_.data() + context * kCastlingSymbols,
+                    kCastlingSymbols,
+                    model.castling_freq.data() + context * kCastlingSymbols);
+    }
+    for (std::size_t context = 0; context < kEpContexts; ++context) {
+      normalize_row(ep_counts_.data() + context * kEpSymbols, kEpSymbols,
+                    model.ep_freq.data() + context * kEpSymbols);
+    }
+    for (std::size_t context = 0; context < kSequenceScoreContexts;
+         ++context) {
+      normalize_row(score_counts_.data() + context * kSequenceScoreSymbols,
+                    kSequenceScoreSymbols,
+                    model.score_freq.data() + context * kSequenceScoreSymbols);
+    }
+    const std::size_t result_contexts = result_contexts_for_schema(schema_id_);
+    for (std::size_t context = 0; context < result_contexts; ++context) {
+      normalize_row(result_counts_.data() + context * kResultSymbols,
+                    kResultSymbols,
+                    model.result_freq.data() + context * kResultSymbols);
+    }
+    for (std::size_t row = 0; row < kSequenceModeRows; ++row) {
+      normalize_row(mode_counts_.data() + row * kSequenceModeSymbols,
+                    kSequenceModeSymbols,
+                    model.mode_freq.data() + row * kSequenceModeSymbols);
+    }
+    for (std::size_t row = 0; row < kSequenceResultFlagRows; ++row) {
+      normalize_row(
+          result_flag_counts_.data() + row * kSequenceResultFlagSymbols,
+          kSequenceResultFlagSymbols,
+          model.result_flag_freq.data() + row * kSequenceResultFlagSymbols);
+    }
+    return model;
+  }
   for (std::size_t context = 0; context < kOccupancyRows; ++context) {
     normalize_row(occ_counts_.data() + context * kOccupancySymbols,
                   kOccupancySymbols,
@@ -288,6 +477,14 @@ std::vector<std::uint8_t> serialize_model(const Model& model) {
   }
   for (const std::uint16_t value : model.result_freq) {
     append_u16(out, value);
+  }
+  if (schema == kSchemaIdV4) {
+    for (const std::uint16_t value : model.mode_freq) {
+      append_u16(out, value);
+    }
+    for (const std::uint16_t value : model.result_flag_freq) {
+      append_u16(out, value);
+    }
   }
   return out;
 }
@@ -387,19 +584,29 @@ bool parse_model(std::span<const std::uint8_t> bytes, Model& model,
     return true;
   };
 
+  const bool sequence_schema = schema == kSchemaIdV4;
   const std::size_t score_symbols = score_symbols_for_schema(schema);
   const std::size_t result_contexts = result_contexts_for_schema(schema);
+  const std::size_t occ_rows =
+      sequence_schema ? kSequenceOccContexts : kOccupancyRows;
+  const std::size_t occ_symbols =
+      sequence_schema ? kSequenceOccSymbols : kOccupancySymbols;
+  const std::size_t score_rows = sequence_schema ? kSequenceScoreContexts : 1;
   if (!read_table(parsed.n_freq, 1, kNModelSymbols, "N") ||
-      !read_table(parsed.occ_freq, kOccupancyRows, kOccupancySymbols,
-                  "occupancy") ||
+      !read_table(parsed.occ_freq, occ_rows, occ_symbols, "occupancy") ||
       !read_table(parsed.piece_freq, kPieceRows, kPieceModelSymbols,
                   "pieces") ||
       !read_table(parsed.castling_freq, kCastlingContexts, kCastlingSymbols,
                   "castling") ||
       !read_table(parsed.ep_freq, kEpContexts, kEpSymbols, "en passant") ||
-      !read_table(parsed.score_freq, 1, score_symbols, "score") ||
+      !read_table(parsed.score_freq, score_rows, score_symbols, "score") ||
       !read_table(parsed.result_freq, result_contexts, kResultSymbols,
-                  "result")) {
+                  "result") ||
+      (sequence_schema &&
+       (!read_table(parsed.mode_freq, kSequenceModeRows,
+                    kSequenceModeSymbols, "mode") ||
+        !read_table(parsed.result_flag_freq, kSequenceResultFlagRows,
+                    kSequenceResultFlagSymbols, "result flag")))) {
     return false;
   }
   if (offset != bytes.size()) {
@@ -469,6 +676,8 @@ std::string default_model_path(const char* argv0, std::uint16_t schema_id) {
     name = "default-v1.arspm";
   } else if (schema_id == kSchemaIdV3) {
     name = "default-v3.arspm";
+  } else if (schema_id == kSchemaIdV4) {
+    name = "default-v4.arspm";
   }
   std::vector<fs::path> candidates;
   candidates.push_back(fs::path("arsp") / "models" / name);

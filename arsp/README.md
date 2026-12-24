@@ -2,7 +2,7 @@
 
 ARSP is an append-only compressed container for labeled chess positions.
 `arsp/SPEC.md` is the authoritative format specification. This directory holds
-the C++ library, the `arsp` command line tool, tests, and the default model.
+the C++ library, the `arsp` command line tool, tests, and the default models.
 
 ## Why
 
@@ -12,30 +12,51 @@ dataset is compressed, and the current download flow expands shards into one
 large text file. At a few billion positions that text file takes hundreds of
 gigabytes.
 
-ARSP stores canonical evaluation keys in columnar frames compressed with static
-arithmetic models. It keeps shards compressed and immutable, so appending
-writes a new shard and updates a small manifest, and reading decodes one frame
-at a time with constant memory.
+Schema 4 is AXCP (Arithmetic eXtended Continuation Pack). It stores each frame
+as one arithmetic stream: the first record is an anchor position, and later
+records are encoded as legal-move links of one to four canonical plies, with
+predicted score residuals and chained results. The encoder picks the shortest
+link that reaches the next record, so a filtered or deduplicated game still
+links across dropped positions, while shuffled or unrelated positions fall back
+to anchors. Mode models adapt inside each frame, so one model file works for
+sequential, filtered, shuffled, and mixed data. Shards stay compressed and
+immutable, and each frame decodes independently with constant memory.
 
-Measured on 200,000 shuffled positions from
-`build/nnue/big/merged.txt` with `arsp/models/default-v2.arspm`, frame size
-16384:
+Schema 4 replaces the schema 2 columnar codec as the default for new datasets.
+Schema 1, 2, and 3 remain readable.
 
-- 2,153,443 bytes total, 10.77 bytes per position.
-- Pack from text: 2.41 s, about 83,000 positions per second, including FEN
-  parsing, canonicalization, and compression.
-- Decode to canonical text: 2.47 s, about 81,000 positions per second.
-- Verification with full SHA-256 and decode: 2.29 s.
+### Measured size and speed
 
-Frame workers parallelize the arithmetic coding while preserving frame order.
-On a 200,000-line sample from the same file (199,987 positions after frame
-deduplication), `--jobs 8` on a 20-thread machine changed pack from 2.45 s to
-0.64 s, decode from 2.47 s to 0.44 s, and verify from 2.30 s to 0.41 s.
-`--jobs 1` uses the single-thread path, and `--dedup shard` stays single-threaded
-so shard boundaries keep the exact sequential deduplication scope.
+The comparisons below use the same positions for both formats. Binpack files
+came from Stockfish's `tools` branch `convert` command on the same data in its
+plain format.
 
-At 10.8 bytes per position, a billion positions is about 10.8 GB and three
-billion is about 32 GB. The model file adds 195,664 bytes once per dataset.
+| Dataset | Positions | AXCP bytes/pos | Binpack bytes/pos | AXCP vs binpack |
+|---|---:|---:|---:|---:|
+| Sequential self-play, all plies | 134,556 | 1.49 | 2.26 | 34% smaller |
+| Sequential self-play, 1.06M positions | 1,063,475 | 1.494 | 2.386 | 37% smaller |
+| Sequential stream repeated 5x, 5.32M positions | 5,317,375 | 1.494 | 2.386 | 37% smaller |
+| Quiet-filtered and deduplicated | 87,002 | 2.31 | 11.46 | 80% smaller |
+| Half sequential, half shuffled | 134,556 | 6.40 | 18.09 | 65% smaller |
+| Shuffled independent positions | 134,556 | 11.32 | 34.00 | 67% smaller |
+
+The old schema 2 columnar codec measured 11.73 bytes per position on the
+shuffled set and 11.57 on the filtered set. AXCP beats it there too because
+anchors use a square-wise occupancy model with left and down neighbor context,
+and because sequential datasets rarely pay for anchors.
+
+On the 1.06M position set, `arsp decode --jobs 8` took 1.34 s (about 793,000
+positions per second, 31 MB peak RSS), and `arsp pack --jobs 8` from canonical
+text took 1.94 s (about 548,000 positions per second, 30 MB peak RSS). On a
+5.32M position stream the same settings stayed flat: pack took 9.25 s (about
+575,000 positions per second, 30 MB), decode took 6.54 s (about 813,000
+positions per second, 38 MB), and the size remained 1.494 bytes per position.
+Frames are 16,384 records and hold no cross-frame state, so workers parallelize
+over frames, shards append without rewriting old shards, and memory stays
+bounded as datasets grow.
+
+At 1.49 bytes per position, a billion positions is about 1.49 GB and three
+billion is about 4.5 GB. The model file adds 96,598 bytes once per dataset.
 
 ## Build and test
 
@@ -53,9 +74,10 @@ ninja -C build arsp-test
 ```
 
 The tests cover the arithmetic coder, text canonicalization, model training and
-roundtrip, frame roundtrip, shard and manifest structure, dataset writer
-streaming and deduplication, corruption rejection, and the CLI flow for pack,
-append, decode, inspect, and verify, including parallel frame workers.
+roundtrip, legacy column frames, AXCP sequence frames in both forward and
+reversed order, shard and manifest structure, dataset writer streaming and
+deduplication, corruption rejection, and the CLI flow for pack, append, decode,
+inspect, and verify, including parallel frame workers.
 
 ## Quick start
 
@@ -113,7 +135,7 @@ build/datagen/datagen --out build/nnue/selfplay.arsp --format arsp \
   --workers 16 --eval handcrafted --openings tools/openings_random.txt
 ```
 
-`--model FILE` overrides the default schema 2 model, `--frame-records N` sets
+`--model FILE` overrides the default schema 4 model, `--frame-records N` sets
 records per frame (default 16384), `--shard-bytes N` sets the shard size target
 (default 64 MiB, 0 for one shard per run), and `--dedup none|frame|shard`
 selects duplicate tracking within the new shard (default shard). Datagen streams
@@ -123,11 +145,17 @@ a merged dataset, and runs `arsp bullet` to produce shuffled BulletFormat data.
 
 ## Models
 
-Three models are committed. `arsp/models/default-v2.arspm` (schema 2, SHA-256
+Four models are committed. `arsp/models/default-v4.arspm` (schema 4, SHA-256
+`983c6411b1563bfc82aaefde945ddf62e368b28fb6643b4088cfb4a2c836fc34`) is the
+default for new datasets. It was trained on 331,002 sampled positions from
+sequential self-play at depths 2 and 4, quiet-filtered play, and the older
+Rudim candidate corpus. Schema 4 models are 96,598 bytes and carry the N,
+occupancy, pieces, castling, en passant, score, result, mode, and result flag
+tables. `arsp/models/default-v2.arspm` (schema 2, SHA-256
 `f16d10ee5dcc1a68a436532a94deeca3331dfb743087893ed312151170683854`) is the
-default for new datasets and handles both three-column and two-column records.
-It was trained on 487,508 sampled positions, with a quarter of them stripped
-to two-column form. `arsp/models/default-v3.arspm` (schema 3, SHA-256
+default for schema 2 datasets and handles both three-column and two-column
+records. It was trained on 487,508 sampled positions, with a quarter of them
+stripped to two-column form. `arsp/models/default-v3.arspm` (schema 3, SHA-256
 `19aa5338200e2e65d889ef84c6f966b5599f708fe5a511b268d6ae67a4fd393c`) uses the
 same frequency tables as schema 2 and adds the codec 2 original-FEN column; it
 is selected automatically by `--preserve-fen`. `arsp/models/default-v1.arspm`
@@ -144,12 +172,13 @@ build/arsp/arsp model inspect --model build/arsp-model.arspm
 build/arsp/arsp pack --input data.txt --dataset build/arsp-data --model build/arsp-model.arspm
 ```
 
-Schema 2 accepts both `FEN | score | result` and `FEN | result` input lines.
-Missing scores are stored as such and decoded back to two-column lines. Use
-`model train --schema 1` when appending to an existing schema 1 dataset, which
-does not encode missing scores. A dataset keeps one schema id; appending a
-shard from a different schema is rejected. Schema 3 also accepts two-column
-lines and carries the optional original-FEN metadata column. Metadata adds one
+Schema 4 and schema 2 accept both `FEN | score | result` and `FEN | result`
+input lines. Missing scores are stored as such and decoded back to two-column
+lines. Use `model train --schema 1` when appending to an existing schema 1
+dataset, which does not encode missing scores. A dataset keeps one schema id;
+appending a shard from a different schema is rejected. Schema 4 does not carry
+original-FEN metadata; `--preserve-fen` selects schema 3. Schema 3 accepts
+two-column lines and carries the optional original-FEN metadata column. Metadata adds one
 presence bit per record, seven fixed bits and two ULEB128 counters when
 present, typically about three bytes per position; records without metadata
 cost one bit. Canonical training fields and duplicate keys are unchanged, and
@@ -181,11 +210,12 @@ arsp/
   include/arsp/       public headers
   src/                library sources and main.cpp
   tests/              core, container, and CLI tests
-  models/             default-v1.arspm and default-v2.arspm
+  models/             default-v1.arspm through default-v4.arspm
 ```
 
 The library API is split by topic: `record` and `text` for canonicalization,
-`model` for frequency tables and training, `frame` for column coding, `shard`
-for the container, `manifest` for dataset indexing, and `arithmetic` for the
-coder. New codecs or columns should change `SPEC.md` first and bump the schema
-or version in the specification and header constants together.
+`model` for frequency tables and training, `sequence` for the schema 4 AXCP
+planner and frame codec, `frame` for legacy column coding and schema dispatch,
+`shard` for the container, `manifest` for dataset indexing, and `arithmetic`
+for the coder. New codecs or columns should change `SPEC.md` first and bump the
+schema or version in the specification and header constants together.

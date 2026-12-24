@@ -330,6 +330,10 @@ bool ShardReader::open(const std::string& path, std::string& error) {
   std::size_t directory_cursor = 0;
   std::uint64_t expected_offset = kShardHeaderBytes;
   std::uint64_t observed_records = 0;
+  const std::uint64_t minimum_frame_bytes =
+      header_.schema_id == kSchemaIdV4
+          ? frame_header_bytes(kFrameColumnCountV4)
+          : kFrameHeaderBytes;
   for (std::uint32_t index = 0; index < frame_count; ++index) {
     FrameDirectoryEntry entry;
     if (!read_u64(directory_data, directory_cursor, entry.frame_offset) ||
@@ -339,7 +343,7 @@ bool ShardReader::open(const std::string& path, std::string& error) {
       return false;
     }
     if (entry.frame_offset != expected_offset ||
-        entry.frame_bytes < kFrameHeaderBytes || entry.record_count == 0 ||
+        entry.frame_bytes < minimum_frame_bytes || entry.record_count == 0 ||
         entry.frame_offset > directory_offset ||
         entry.frame_bytes > directory_offset - entry.frame_offset) {
       error = "frame directory entry is invalid";

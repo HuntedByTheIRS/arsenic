@@ -15,8 +15,13 @@ deleted.
 The format targets datasets of millions to billions of positions. Positions
 are stored as canonical evaluation keys, not as reversible FEN records, so
 fields that do not affect evaluation are removed and the remaining board is
-normalized to white to move. Columns inside a frame are compressed with static
-arithmetic models shared by the whole shard.
+normalized to white to move. Schemas 1 through 3 compress columns inside a
+frame with static arithmetic models shared by the whole shard. Schema 4 adds
+the AXCP representation (Arithmetic eXtended Continuation Pack), which encodes
+each frame as one arithmetic stream. AXCP stores anchor positions with a
+learned chess-grammar model and stores later records as canonical legal-move
+chains of one to four plies, so sequential games, filtered games, deduplicated
+games, and independent positions share one format.
 
 All multi-byte integers are little-endian unless stated otherwise.
 
@@ -152,7 +157,7 @@ A frame is independently decodable in one pass with one model. Its layout is:
 |---:|---:|---|
 | 0 | 4 | frame bytes, including this header and all payloads |
 | 4 | 4 | record count, at least 1 |
-| 8 | 2 | column count, `5` for schemas 1 and 2, `6` for schema 3 |
+| 8 | 2 | column count, `1` for schema 4, `5` for schemas 1 and 2, `6` for schema 3 |
 | 10 | 2 | flags, `0` |
 | 12 | `8 * column_count` | column descriptors, 8 bytes each |
 | `12 + 8 * column_count` | variable | column payloads in descriptor order |
@@ -182,13 +187,21 @@ Schema 3 has those five columns followed by:
 |---:|---|---:|
 | 6 | original FEN | 2 |
 
+Schema 4 has one column:
+
+| Column id | Name | Codec id |
+|---:|---|---:|
+| 1 | AXCP sequence stream | 3 |
+
 The payloads follow the descriptors in the same order. A column with no
 symbols may have a stored length of zero. `frame_bytes` must equal the frame
 header size plus the sum of stored bytes.
 
 Codec `1` is the static arithmetic codec described below. Codec `2` is the raw
-metadata codec used only by schema 3 column 6. Any other codec id is
-unsupported in version 1.
+metadata codec used only by schema 3 column 6. Codec `3` is the AXCP sequence
+codec used only by schema 4 column 1. Any other codec id is unsupported in
+version 1. Every schema 4 frame is independent: record 0 is an anchor, so a
+game split across frames pays one anchor position at the start of each frame.
 
 ### Directory and trailer
 
@@ -238,12 +251,12 @@ of its complete bytes.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | magic `ARSM` |
-| 4 | 2 | model version, `1` for schema 1, `2` for schema 2 |
-| 6 | 2 | schema id, `1` or `2` |
+| 4 | 2 | model version, `1` for schema 1, `2` for schema 2, `3` for schema 3, `4` for schema 4 |
+| 6 | 2 | schema id, `1`, `2`, `3`, or `4` |
 | 8 | 2 | normalization total, `32768` |
 | 10 | 2 | flags, `0` |
 | 12 | 12 | six `uint16` material values for pawn, knight, bishop, rook, queen, king |
-| 24 | 4 | table entry count, `97667` for schema 1, `97800` for schema 2 |
+| 24 | 4 | table entry count, `97667` for schema 1, `97800` for schema 2 or 3, `48267` for schema 4 |
 | 28 | 4 | reserved, `0` |
 | 32 | 32 | reserved, all zero |
 
@@ -282,9 +295,25 @@ order:
 Schema 3 uses model version 3 with the same tables and entry count as schema
 2, because column 6 uses codec 2 and reads no frequency rows.
 
+Schema 4 uses model version 4 and `48267` `uint16` frequencies in this fixed
+order:
+
+| Table | Rows | Symbols per row | Entry count |
+|---|---:|---:|---:|
+| N | 1 | 33 | 33 |
+| occupancy | `64 * 33 * 4 = 8448` | 2 | 16896 |
+| pieces | `64 * 33 = 2112` | 12 | 25344 |
+| castling | 16 | 16 | 256 |
+| en passant | 256 | 9 | 2304 |
+| score | `1 + 4 * 8 = 33` | 35 | 1155 |
+| result | `33 * 17 = 561` | 4 | 2244 |
+| mode | `5 * 5 = 25` | 5 | 25 |
+| result flag | `5 * 2 = 10` | 2 | 10 |
+
 Every row must sum exactly to `32768`, and every frequency must be at least
 `1`. A schema 1 model file is exactly `64 + 97667 * 2 = 195398` bytes. Schema 2
-and schema 3 model files are exactly `64 + 97800 * 2 = 195664` bytes.
+and schema 3 model files are exactly `64 + 97800 * 2 = 195664` bytes. Schema 4
+model files are exactly `64 + 48267 * 2 = 96598` bytes.
 
 ## Static arithmetic codec
 
@@ -457,6 +486,104 @@ side, raw castling field, raw en passant square, halfmove clock, and fullmove
 number. The score is negated and the result basis reflected back when the
 original side was black. Records without metadata format as canonical records.
 
+## Schema 4 AXCP sequence codec
+
+Codec `3` encodes all records of a schema 4 frame in order into one arithmetic
+stream using the 32-bit coder from codec `1`. Each record has a mode symbol,
+a position payload, a score label, and a result label. The first record in a
+frame is always an anchor and writes no mode symbol. Every later record writes
+a mode symbol in `0..4`: `0` is an anchor, and `1..4` means the position is
+reached from the previous record's canonical position by that many legal
+canonical plies.
+
+### Mode coding
+
+Mode symbols use an adaptive five-symbol model per previous mode. There are
+five context rows indexed by the previous record's mode. A row starts with
+counts `max(1, frequency / 256)` using integer division of the model mode row.
+A symbol is arithmetic coded with cumulative intervals over the current counts,
+then its count is incremented. Whenever the row total exceeds `8192`, every
+count is replaced with `max(1, count / 2)`. The row used for a record is the
+mode of the previous record; after record 0 the previous mode is `0`. The mode
+rows are initialized and updated identically by encoder and decoder, so frames
+adapt to sequential, filtered, shuffled, or mixed data without changing the
+model file.
+
+### Anchor positions
+
+An anchor encodes the canonical position exactly like schema 2's occupancy,
+pieces, and meta columns, with a square-wise occupancy model:
+
+1. Encode `N` with the N row, symbol `0..32`.
+2. Set `remaining = N`. For square `s = 0` to `63`, while `remaining > 0`:
+   - if `remaining == 64 - s`, the remaining squares are all occupied, so stop
+     without writing symbols;
+   - let `left` be 1 when `s` has a file above 0 and square `s - 1` is occupied,
+     otherwise 0;
+   - let `down` be 1 when `s >= 8` and square `s - 8` is occupied, otherwise 0;
+   - context row index is `((s * 33 + remaining) * 4) + left * 2 + down`;
+   - encode the occupancy bit with that two-symbol row and subtract it from
+     `remaining`.
+3. For each occupied square in ascending order, encode the piece symbol
+   (`0..11`) with row `square * 33 + N`, masking symbols whose count already
+   reached its cap: `8, 10, 10, 10, 9, 1` for pawn, knight, bishop, rook,
+   queen, king.
+4. Encode castling and en passant exactly as schema 2's meta column.
+
+### Continuation links
+
+A link applies canonical legal moves. For a canonical record `C` and a legal
+move `m` of `C` (white to move, canonical castling and en passant), let
+`O = apply(C, m)`, which has black to move. Define `T` as swap piece colors and
+flip ranks: `next.board[s] = swap_color(O.board[s xor 56])`. Next castling is
+the side-swapped castling rights of `O` intersected with the feasible castling
+mask of `next.board`. Next en passant is `none`, except when `m` is a pawn
+double push and the target file is set in `ep_candidate_mask(next.board)`, in
+which case it is that file. The link transition `F(C, m)` is the record with
+that board, castling, and en passant.
+
+For a link of length `g` in `1..4`, the encoder writes `g` uniform move
+indices. At each step it sorts the legal moves of the current canonical
+position by the move's raw encoding ascending, then arithmetic codes the
+chosen index as a uniform symbol over the legal move count using total `n` and
+interval `[index, index + 1)`. The decoder regenerates the same sorted legal
+moves and applies the indexed move to reach the next canonical state. The
+encoder chooses the smallest `g` with a legal path whose final board, castling,
+and en passant match the target record; if no path in `1..4` matches, it emits
+an anchor. Move sequences are not stored as coordinates, so the decoder never
+searches.
+
+### Score labels
+
+Let `mode` be the record's mode and `prev` the previous decoded record. The
+score row index is `0` when `mode == 0` or `prev` has no score; otherwise it is
+`1 + (mode - 1) * 8 + min(floor(abs(prev.score) / 256), 7)`.
+
+A present score has prediction equal to `material_balance(board, material)`
+when the row is `0`, `-prev.score` when `mode` is odd, and `prev.score` when
+`mode` is even. The score symbol is the bit length `0..33` of the zigzag of
+`score - prediction`, or `34` when the score is absent. When the bit length is
+greater than `1`, the low `bit_length - 1` bits follow most significant bit
+first using raw bits; higher bit lengths use the same leading-one convention
+as codec `1`.
+
+### Result labels
+
+For an anchor, the result is encoded exactly as schema 2's result column: the
+context is `N * 17 + bucket`, where `bucket` is the score bucket of the record
+score or `16` when the score is absent, and symbols `0..3` mean loss, draw,
+win, and probability with a 16-bit basis value in `1..9999`.
+
+For a link of length `g`, the predicted result basis is `10000 - prev.basis`
+when `g` is odd and `prev.basis` when `g` is even. Encode a two-symbol flag
+with the result flag row for `g`: `0` means the predicted result, and `1` means
+a full result follows using the anchor result rules above.
+
+Decoders reject out-of-range modes, piece counts, piece usage, occupancy
+counts, score bit lengths, scores outside signed 32-bit, result bases above
+`10000`, and invalid probability escapes, and validate every decoded record
+before returning it.
+
 ## Dataset manifest
 
 A dataset is a directory containing `manifest.json` and the files it names.
@@ -550,8 +677,9 @@ Rules:
   `shards`. Downloaders that build a local dataset directory write a version 1
   manifest by joining the pages.
 - A manifest has one schema id, and every model and shard it names uses that
-  schema. Model `bytes` is `195398` for schema 1 and `195664` for schema 2.
-  Appending shards with a different schema requires a new dataset.
+  schema. Model `bytes` is `195398` for schema 1, `195664` for schema 2 or 3,
+  and `96598` for schema 4. Appending shards with a different schema requires a
+  new dataset.
 - Every shard names a model sha256 present in `models`. A dataset may hold
   shards produced with more than one model of the same schema; appending with a
   new model adds a model entry and leaves old shards untouched.
@@ -619,15 +747,19 @@ decompressed copy of the dataset.
 ## Versioning
 
 Format version 1 defines schema 1 (model version 1), schema 2 (model version
-2), schema 3 (model version 3), and codec 1. Schema 2 adds optional missing
-scores for two-column input. Schema 3 adds an optional column 6 with codec 2
-that preserves the original FEN side, raw castling rights, raw en passant
-square, halfmove clock, and fullmove number for records that need a lossless
-FEN, while canonical board, castling, and en passant fields stay unchanged for
-evaluation and deduplication. New writers use schema 2 unless `--preserve-fen`
-or a schema 3 model is requested; readers support all three schemas. Readers
-reject any unknown format version, schema, model version, codec id, or nonzero
-reserved field. Adding a codec, column, schema field, or container field
-requires a specification change and a version or schema bump. The frame
-descriptor's reserved fields exist so that a future codec can piggyback on the
-same frame structure after the specification is updated.
+2), schema 3 (model version 3), schema 4 (model version 4), and codecs `1`,
+`2`, and `3`. Schema 2 adds optional missing scores for two-column input.
+Schema 3 adds an optional column 6 with codec 2 that preserves the original FEN
+side, raw castling rights, raw en passant square, halfmove clock, and fullmove
+number for records that need a lossless FEN, while canonical board, castling,
+and en passant fields stay unchanged for evaluation and deduplication. Schema 4
+is the AXCP sequence representation: it stores one arithmetic stream per frame
+with adaptive modes, anchors, legal-move links of up to four canonical plies,
+predicted score residuals, and chained results. New writers use schema 4 unless
+`--preserve-fen` or a schema 3 model is requested; readers support all four
+schemas. Readers reject any unknown format version, schema, model version,
+codec id, or nonzero reserved field. Adding a codec, column, schema field, or
+container field requires a specification change and a version or schema bump.
+Schema 4 frames use column count `1` and codec `3`; the frame descriptor's
+reserved fields remain available for future codecs after the specification is
+updated.

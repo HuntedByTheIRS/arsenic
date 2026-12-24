@@ -9,17 +9,20 @@ inline constexpr std::uint16_t kFormatVersion = 1;
 inline constexpr std::uint16_t kSchemaIdV1 = 1;
 inline constexpr std::uint16_t kSchemaIdV2 = 2;
 inline constexpr std::uint16_t kSchemaIdV3 = 3;
-inline constexpr std::uint16_t kCurrentSchemaId = kSchemaIdV2;
+inline constexpr std::uint16_t kSchemaIdV4 = 4;
+inline constexpr std::uint16_t kCurrentSchemaId = kSchemaIdV4;
 inline constexpr std::uint16_t kModelVersionV1 = 1;
 inline constexpr std::uint16_t kModelVersionV2 = 2;
 inline constexpr std::uint16_t kModelVersionV3 = 3;
-inline constexpr std::uint16_t kCurrentModelVersion = kModelVersionV2;
+inline constexpr std::uint16_t kModelVersionV4 = 4;
+inline constexpr std::uint16_t kCurrentModelVersion = kModelVersionV4;
 inline constexpr std::uint16_t kModelNormalizeTotal = 32768;
 
 inline constexpr std::size_t kShardHeaderBytes = 64;
 inline constexpr std::size_t kFrameHeaderBytes = 52;
 inline constexpr std::size_t kFrameColumnCount = 5;
 inline constexpr std::size_t kFrameColumnCountV3 = 6;
+inline constexpr std::size_t kFrameColumnCountV4 = 1;
 inline constexpr std::size_t kFrameMaxColumns = 6;
 inline constexpr std::size_t kColumnDescriptorBytes = 8;
 inline constexpr std::size_t kDirectoryEntryBytes = 16;
@@ -51,9 +54,24 @@ inline constexpr std::uint32_t kResultContextsV2 =
 inline constexpr std::uint32_t kOccupancyRows = 8 * kNModelSymbols;
 inline constexpr std::uint32_t kPieceRows = 64 * kNModelSymbols;
 
+// Schema 4 sequence codec constants.
+inline constexpr std::uint32_t kSequenceMaxLink = 4;
+inline constexpr std::uint32_t kSequenceModeSymbols = kSequenceMaxLink + 1;
+inline constexpr std::uint32_t kSequenceScoreContexts = 1 + 4 * 8;
+inline constexpr std::uint32_t kSequenceScoreSymbols = kScoreSymbolsV2;
+inline constexpr std::uint32_t kSequenceOccContexts =
+    64 * kNModelSymbols * 4;
+inline constexpr std::uint32_t kSequenceOccRows = kSequenceOccContexts;
+inline constexpr std::uint32_t kSequenceOccSymbols = 2;
+inline constexpr std::uint32_t kSequenceModeRows = kSequenceModeSymbols;
+inline constexpr std::uint32_t kSequenceResultFlagRows = kSequenceModeSymbols;
+inline constexpr std::uint32_t kSequenceResultFlagSymbols = 2;
+
 inline constexpr std::size_t kNEntries = kNModelSymbols;
 inline constexpr std::size_t kOccupancyEntries =
     static_cast<std::size_t>(kOccupancyRows) * kOccupancySymbols;
+inline constexpr std::size_t kSequenceOccEntries =
+    static_cast<std::size_t>(kSequenceOccContexts) * kSequenceOccSymbols;
 inline constexpr std::size_t kPieceEntries =
     static_cast<std::size_t>(kPieceRows) * kPieceModelSymbols;
 inline constexpr std::size_t kCastlingEntries =
@@ -62,10 +80,17 @@ inline constexpr std::size_t kEpEntries =
     static_cast<std::size_t>(kEpContexts) * kEpSymbols;
 inline constexpr std::size_t kScoreEntriesV1 = kScoreSymbolsV1;
 inline constexpr std::size_t kScoreEntriesV2 = kScoreSymbolsV2;
+inline constexpr std::size_t kSequenceScoreEntries =
+    static_cast<std::size_t>(kSequenceScoreContexts) * kSequenceScoreSymbols;
 inline constexpr std::size_t kResultEntriesV1 =
     static_cast<std::size_t>(kResultContextsV1) * kResultSymbols;
 inline constexpr std::size_t kResultEntriesV2 =
     static_cast<std::size_t>(kResultContextsV2) * kResultSymbols;
+inline constexpr std::size_t kSequenceModeEntries =
+    static_cast<std::size_t>(kSequenceModeRows) * kSequenceModeSymbols;
+inline constexpr std::size_t kSequenceResultFlagEntries =
+    static_cast<std::size_t>(kSequenceResultFlagRows) *
+    kSequenceResultFlagSymbols;
 
 inline constexpr std::size_t kModelTableEntriesV1 =
     kNEntries + kOccupancyEntries + kPieceEntries + kCastlingEntries +
@@ -74,12 +99,16 @@ inline constexpr std::size_t kModelTableEntriesV2 =
     kNEntries + kOccupancyEntries + kPieceEntries + kCastlingEntries +
     kEpEntries + kScoreEntriesV2 + kResultEntriesV2;
 inline constexpr std::size_t kModelTableEntriesV3 = kModelTableEntriesV2;
+inline constexpr std::size_t kModelTableEntriesV4 =
+    kNEntries + kSequenceOccEntries + kPieceEntries + kCastlingEntries +
+    kEpEntries + kSequenceScoreEntries + kResultEntriesV2 +
+    kSequenceModeEntries + kSequenceResultFlagEntries;
 
 inline constexpr std::size_t kModelHeaderBytes = 64;
 
 constexpr bool is_supported_schema(std::uint16_t schema_id) {
   return schema_id == kSchemaIdV1 || schema_id == kSchemaIdV2 ||
-         schema_id == kSchemaIdV3;
+         schema_id == kSchemaIdV3 || schema_id == kSchemaIdV4;
 }
 
 constexpr std::size_t model_table_entries(std::uint16_t schema_id) {
@@ -91,6 +120,9 @@ constexpr std::size_t model_table_entries(std::uint16_t schema_id) {
   }
   if (schema_id == kSchemaIdV3) {
     return kModelTableEntriesV3;
+  }
+  if (schema_id == kSchemaIdV4) {
+    return kModelTableEntriesV4;
   }
   return 0;
 }
@@ -106,7 +138,10 @@ constexpr std::uint16_t model_version_for_schema(std::uint16_t schema_id) {
   if (schema_id == kSchemaIdV2) {
     return kModelVersionV2;
   }
-  return schema_id == kSchemaIdV3 ? kModelVersionV3 : 0;
+  if (schema_id == kSchemaIdV3) {
+    return kModelVersionV3;
+  }
+  return schema_id == kSchemaIdV4 ? kModelVersionV4 : 0;
 }
 
 constexpr std::uint32_t score_symbols_for_schema(std::uint16_t schema_id) {
@@ -132,6 +167,7 @@ enum class ColumnId : std::uint8_t {
 
 inline constexpr std::uint8_t kCodecStaticArithmetic = 1;
 inline constexpr std::uint8_t kCodecRawMetadata = 2;
+inline constexpr std::uint8_t kCodecSequenceArithmetic = 3;
 
 inline constexpr std::array<std::uint8_t, 4> kShardMagic = {
     0x41, 0x52, 0x53, 0x50};

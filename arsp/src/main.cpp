@@ -65,7 +65,7 @@ void print_usage(std::ostream& out) {
       << "pack options:\n"
       << "  --input FILE            input text file, or - for standard input\n"
       << "  --dataset DIR           dataset directory (created or appended)\n"
-      << "  --model FILE            model file (default arsp/models/default-v1.arspm)\n"
+      << "  --model FILE            model file (default arsp/models/default-v4.arspm)\n"
       << "  --frame-records N       records per frame (default 16384)\n"
       << "  --shard-bytes N         start a new shard past this size (default 67108864,\n"
       << "                          0 means one shard for the whole run)\n"
@@ -96,7 +96,7 @@ void print_usage(std::ostream& out) {
       << "  --limit N               stop after N records\n"
       << "\n"
       << "model options:\n"
-      << "  train --input FILE --output FILE [--schema 1|2|3] [--limit N]\n"
+      << "  train --input FILE --output FILE [--schema 1|2|3|4] [--limit N]\n"
       << "  inspect --model FILE\n";
 }
 

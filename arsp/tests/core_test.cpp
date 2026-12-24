@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -432,6 +433,53 @@ void test_original_fen_metadata() {
         "schema 2 rejects original FEN frame");
 }
 
+void test_sequence_schema() {
+  const std::array<std::string_view, 8> lines = {
+      "r2qkbnr/pppbpppp/8/2np4/8/NP1P4/P1PKPPPP/R1BQ1BNR w kq - 0 1 | -121 | 1/2-1/2",
+      "r1bq1bnr/p1pkpppp/n2p4/1p6/2NP4/8/PPPBPPPP/R2QKBNR w KQ - 0 1 | 62 | 1/2-1/2",
+      "r2qkbnr/pppbpppp/n7/3p4/1P6/N2P4/P1PKPPPP/R1BQ1BNR w kq - 0 1 | -137 | 1/2-1/2",
+      "r1bq1bnr/p2kpppp/n1pp4/1p6/3P4/N7/PPPBPPPP/R2QKBNR w KQ - 0 1 | 69 | 1/2-1/2",
+      "r2qkb1r/pppbpppp/n4n2/3p4/1P6/N1PP4/P2KPPPP/R1BQ1BNR w kq - 0 1 | -98 | 1/2-1/2",
+      "r1bq1b1r/p2kpppp/n1pp1n2/1p6/3P4/N4N2/PPPBPPPP/R2QKB1R w KQ - 0 1 | 62 | 1/2-1/2",
+      "r2qkb1r/pppb1ppp/n3pn2/3p4/1P6/N1PP1N2/P2KPPPP/R1BQ1B1R w kq - 0 1 | -96 | 1/2-1/2",
+      "r1bq1b1r/p2k1ppp/n1pppn2/1p6/3P4/N3PN2/PPPB1PPP/R2QKB1R w KQ - 0 1 | 77 | 1/2-1/2",
+  };
+  std::vector<arsp::Record> records;
+  for (const std::string_view line : lines) {
+    records.push_back(must_parse(line));
+  }
+  arsp::ModelTrainer trainer(arsp::kSchemaIdV4);
+  for (const arsp::Record& record : records) {
+    trainer.add(record);
+  }
+  const arsp::Model model = trainer.finish();
+  check(model.schema_id == arsp::kSchemaIdV4, "schema 4 model id");
+  std::string error;
+  arsp::EncodedFrame frame;
+  check(arsp::encode_frame(records, model, frame, error),
+        "encode sequence frame: " + error);
+  std::vector<arsp::Record> decoded;
+  check(arsp::decode_frame(frame.bytes, model, decoded, error),
+        "decode sequence frame: " + error);
+  check(decoded.size() == records.size(), "sequence frame count");
+  for (std::size_t index = 0; index < records.size() && index < decoded.size();
+       ++index) {
+    check_same_record(records[index], decoded[index],
+                      "sequence record " + std::to_string(index));
+  }
+  std::reverse(records.begin(), records.end());
+  check(arsp::encode_frame(records, model, frame, error),
+        "encode reversed sequence frame: " + error);
+  check(arsp::decode_frame(frame.bytes, model, decoded, error),
+        "decode reversed sequence frame: " + error);
+  check(decoded.size() == records.size(), "reversed sequence frame count");
+  for (std::size_t index = 0; index < records.size() && index < decoded.size();
+       ++index) {
+    check_same_record(records[index], decoded[index],
+                      "reversed sequence record " + std::to_string(index));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -442,6 +490,7 @@ int main() {
   test_bullet_encoding();
   test_original_fen_metadata();
   test_model_and_frame_roundtrip();
+  test_sequence_schema();
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;

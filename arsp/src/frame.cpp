@@ -15,6 +15,7 @@
 #include "arsp/format.hpp"
 #include "arsp/model.hpp"
 #include "arsp/record.hpp"
+#include "arsp/sequence.hpp"
 #include "arsp/text.hpp"
 
 namespace arsp {
@@ -461,6 +462,9 @@ bool encode_frame(std::span<const Record> records, const Model& model,
   }
 
   const bool metadata_column = model.schema_id == kSchemaIdV3;
+  if (model.schema_id == kSchemaIdV4) {
+    return encode_sequence_frame(records, model, output, error);
+  }
   const std::size_t column_count =
       metadata_column ? kFrameColumnCountV3 : kFrameColumnCount;
   std::array<std::vector<std::uint8_t>, kFrameMaxColumns> payloads;
@@ -509,6 +513,9 @@ bool encode_frame(std::span<const Record> records, const Model& model,
 
 bool decode_frame(std::span<const std::uint8_t> bytes, const Model& model,
                   std::vector<Record>& records, std::string& error) {
+  if (model.schema_id == kSchemaIdV4) {
+    return decode_sequence_frame(bytes, model, records, error);
+  }
   FrameHeader header;
   if (!parse_frame_descriptors(bytes, header, error)) {
     return false;

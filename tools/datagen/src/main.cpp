@@ -107,7 +107,7 @@ void print_usage(std::ostream& out) {
       << "  --out PATH              output file, or dataset directory for arsp (required)\n"
       << "  --format text|bin|arsp  text lines, binary records, or ARSP dataset (default text)\n"
       << "  --append                merge into an existing output file (arsp always appends a shard)\n"
-      << "  --model FILE            ARSP model file (default arsp/models/default-v2.arspm)\n"
+      << "  --model FILE            ARSP model file (default arsp/models/default-v4.arspm)\n"
       << "  --frame-records N       ARSP records per frame (default 16384)\n"
       << "  --shard-bytes N         ARSP shard target bytes (default 67108864, 0 unlimited)\n"
       << "  --dedup none|frame|shard  ARSP duplicate scope (default shard)\n"

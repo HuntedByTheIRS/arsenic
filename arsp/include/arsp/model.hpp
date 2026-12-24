@@ -22,6 +22,8 @@ struct Model {
   std::vector<std::uint16_t> ep_freq;
   std::vector<std::uint16_t> score_freq;
   std::vector<std::uint16_t> result_freq;
+  std::vector<std::uint16_t> mode_freq;
+  std::vector<std::uint16_t> result_flag_freq;
 
   explicit Model(std::uint16_t schema = kCurrentSchemaId);
 
@@ -31,6 +33,14 @@ struct Model {
     return occ_freq.data() +
            (static_cast<std::size_t>(rank) * kNModelSymbols + remaining) *
                kOccupancySymbols;
+  }
+  const std::uint16_t* occ_context_row(std::uint32_t square,
+                                       std::uint32_t remaining, bool left,
+                                       bool down) const {
+    const std::size_t context =
+        (static_cast<std::size_t>(square) * kNModelSymbols + remaining) * 4u +
+        (left ? 2u : 0u) + (down ? 1u : 0u);
+    return occ_freq.data() + context * kSequenceOccSymbols;
   }
   const std::uint16_t* piece_row(std::uint32_t square,
                                  std::uint32_t piece_count) const {
@@ -46,9 +56,22 @@ struct Model {
     return ep_freq.data() + static_cast<std::size_t>(mask) * kEpSymbols;
   }
   const std::uint16_t* score_row() const { return score_freq.data(); }
+  const std::uint16_t* score_row(std::uint32_t context) const {
+    return score_freq.data() +
+           static_cast<std::size_t>(context) *
+               score_symbols_for_schema(schema_id);
+  }
   const std::uint16_t* result_row(std::uint32_t context) const {
     return result_freq.data() +
            static_cast<std::size_t>(context) * kResultSymbols;
+  }
+  const std::uint16_t* mode_row(std::uint32_t previous_mode) const {
+    return mode_freq.data() +
+           static_cast<std::size_t>(previous_mode) * kSequenceModeSymbols;
+  }
+  const std::uint16_t* result_flag_row(std::uint32_t mode) const {
+    return result_flag_freq.data() +
+           static_cast<std::size_t>(mode) * kSequenceResultFlagSymbols;
   }
 };
 
@@ -68,6 +91,11 @@ class ModelTrainer {
   std::vector<std::uint64_t> ep_counts_;
   std::vector<std::uint64_t> score_counts_;
   std::vector<std::uint64_t> result_counts_;
+  std::vector<std::uint64_t> mode_counts_;
+  std::vector<std::uint64_t> result_flag_counts_;
+  bool has_previous_ = false;
+  Record previous_record_{};
+  std::uint8_t previous_mode_ = 0;
 };
 
 std::vector<std::uint8_t> serialize_model(const Model& model);
