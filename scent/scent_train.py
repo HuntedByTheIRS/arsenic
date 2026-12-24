@@ -1,0 +1,837 @@
+#!/usr/bin/env python3
+"""Prototype trainer for SCENT v1 networks.
+
+Reads lines produced by ``scent anchors``:
+
+    FEN | score | result <TAB> a0,a1,a2,a3,a4,a5,a6,a7,kpk_override
+
+The eight anchor values are white-relative centipawns matching the
+template network anchor snapshot.  The trainer keeps the concept block
+layout and bounds from a template SCENT file, trains one block per
+concept with SCReLU inside the fixed anchor frame, and exports a
+quantized SCENT file with the same anchor table.
+
+This is a prototype for measuring the SCENT idea, not a match-strength
+recipe yet.  Default training uses sigmoid L1 loss at the network eval
+scale, matching the current TROXNNUE trainer convention.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import struct
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+MAGIC = b"SCENTNN\0"
+QA = 255
+QB = 64
+OUTPUT_DENOMINATOR = 255 * 64 * 256
+PIECE_TYPE = {"p": 0, "n": 1, "b": 2, "r": 3, "q": 4, "k": 5}
+
+
+def fnv1a(data: bytes | bytearray) -> int:
+    value = 2166136261
+    for byte in data:
+        value ^= byte
+        value = (value * 16777619) & 0xFFFFFFFF
+    return value
+
+
+class Template:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.raw = bytearray(path.read_bytes())
+        if len(self.raw) < 52 or bytes(self.raw[:8]) != MAGIC:
+            raise SystemExit(f"{path}: not a SCENT v1 network")
+        self.header = struct.unpack_from("<10I", self.raw, 8)
+        (
+            self.format_version,
+            self.flags,
+            self.eval_scale_q8,
+            self.output_buckets,
+            self.input_count,
+            self.anchor_schema_version,
+            self.calibration_count,
+            self.group_count,
+            self.concept_count,
+            self.interaction_count,
+        ) = self.header
+        if self.format_version != 1:
+            raise SystemExit(f"{path}: unsupported format version {self.format_version}")
+        if self.interaction_count != 0 or self.calibration_count != 0:
+            raise SystemExit(f"{path}: prototype trainer expects no interactions or calibration")
+        expected = struct.unpack_from("<I", self.raw, len(self.raw) - 4)[0]
+        actual = fnv1a(self.raw[:-4])
+        if actual != expected:
+            raise SystemExit(f"{path}: checksum mismatch")
+        self.eval_scale = self.eval_scale_q8 / 256.0
+        offset = 8 + 40
+        self.groups = []
+        for _ in range(self.group_count):
+            group = struct.unpack_from("<4I", self.raw, offset)
+            offset += 16
+            self.groups.append(group)
+        self.concepts = []
+        offset += 0
+        for index in range(self.concept_count):
+            name_raw = bytes(self.raw[offset : offset + 16])
+            name = name_raw.split(b"\0", 1)[0].decode("ascii", errors="strict")
+            offset += 16
+            hidden, row_offset, row_count, active_buckets, anchor_mask, invariant_mask = (
+                struct.unpack_from("<6I", self.raw, offset)
+            )
+            offset += 24
+            bounds_offset = offset
+            bounds = list(
+                struct.unpack_from(f"<{self.output_buckets}i", self.raw, offset)
+            )
+            offset += 4 * self.output_buckets
+            output_bias_offset = offset
+            output_bias = struct.unpack_from(
+                f"<{self.output_buckets}i", self.raw, offset
+            )
+            offset += 4 * self.output_buckets
+            feature_bias_offset = offset
+            feature_bias = np.frombuffer(
+                self.raw, dtype="<i2", count=hidden, offset=offset
+            ).copy()
+            offset += 2 * hidden
+            feature_weights_offset = offset
+            feature_weights = np.frombuffer(
+                self.raw,
+                dtype="<i2",
+                count=row_count * hidden,
+                offset=offset,
+            ).astype(np.int32).reshape(row_count, hidden)
+            offset += 2 * row_count * hidden
+            output_weights_offset = offset
+            output_weights = np.frombuffer(
+                self.raw,
+                dtype="<i2",
+                count=self.output_buckets * 2 * hidden,
+                offset=offset,
+            ).astype(np.int32).reshape(self.output_buckets, 2 * hidden)
+            offset += 2 * self.output_buckets * 2 * hidden
+            self.concepts.append(
+                {
+                    "index": index,
+                    "name": name,
+                    "hidden": hidden,
+                    "row_offset": row_offset,
+                    "row_count": row_count,
+                    "active_buckets": active_buckets,
+                    "anchor_mask": anchor_mask,
+                    "invariant_mask": invariant_mask,
+                    "bounds": bounds,
+                    "output_bias": np.asarray(output_bias, dtype=np.int32),
+                    "feature_bias": feature_bias,
+                    "feature_weights": feature_weights,
+                    "output_weights": output_weights,
+                    "bounds_offset": bounds_offset,
+                    "output_bias_offset": output_bias_offset,
+                    "feature_bias_offset": feature_bias_offset,
+                    "feature_weights_offset": feature_weights_offset,
+                    "output_weights_offset": output_weights_offset,
+                }
+            )
+        self.data_end = offset
+        self.total_hidden = sum(block["hidden"] for block in self.concepts)
+        self.hidden_offsets = []
+        running = 0
+        for block in self.concepts:
+            self.hidden_offsets.append(running)
+            running += block["hidden"]
+
+    def anchor_slot(self, block: dict) -> int | None:
+        mask = block["anchor_mask"]
+        if mask == 0:
+            return None
+        for slot in range(8):
+            if mask & (1 << slot):
+                return slot
+        raise SystemExit(f"concept {block['name']} has an invalid anchor mask")
+
+    def has_weights(self) -> bool:
+        return any(
+            block["hidden"] > 0
+            and (
+                np.any(block["feature_weights"] != 0)
+                or np.any(block["feature_bias"] != 0)
+                or np.any(block["output_weights"] != 0)
+                or np.any(block["output_bias"] != 0)
+            )
+            for block in self.concepts
+        )
+
+    def export(self, model: "ScentModel", path: Path) -> None:
+        weights = model.weights_cpu()
+        data = bytearray(self.raw)
+        with torch.no_grad():
+            for index, block in enumerate(self.concepts):
+                hidden = block["hidden"]
+                if hidden == 0:
+                    continue
+                off = block["row_offset"]
+                count = block["row_count"]
+                concept_offset = self.hidden_offsets[index]
+                feature_weights = np.rint(
+                    weights["feature_weights"][off : off + count, concept_offset : concept_offset + hidden] * QA
+                )
+                feature_weights = np.clip(feature_weights, -32768, 32767).astype("<i2")
+                feature_bias = np.rint(
+                    weights["feature_bias"][concept_offset : concept_offset + hidden] * QA
+                )
+                feature_bias = np.clip(feature_bias, -32768, 32767).astype("<i2")
+                output_weights = np.rint(
+                    weights["output_weights"][index].reshape(
+                        self.output_buckets, 2 * hidden
+                    )
+                    * QB
+                )
+                output_weights = np.clip(output_weights, -32768, 32767).astype("<i2")
+                output_bias = np.rint(
+                    weights["output_bias"][index] * QA * QB
+                )
+                output_bias = np.clip(output_bias, -2147483648, 2147483647).astype("<i4")
+                data[
+                    block["feature_bias_offset"] : block["feature_bias_offset"] + 2 * hidden
+                ] = feature_bias.tobytes()
+                data[
+                    block["feature_weights_offset"] : block["feature_weights_offset"]
+                    + 2 * count * hidden
+                ] = feature_weights.tobytes()
+                data[
+                    block["output_bias_offset"] : block["output_bias_offset"]
+                    + 4 * self.output_buckets
+                ] = output_bias.tobytes()
+                data[
+                    block["output_weights_offset"] : block["output_weights_offset"]
+                    + 2 * self.output_buckets * 2 * hidden
+                ] = output_weights.tobytes()
+        checksum = fnv1a(data[:-4])
+        struct.pack_into("<I", data, len(data) - 4, checksum)
+        path.write_bytes(data)
+
+
+def parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
+    fields = fen.split()
+    if not fields:
+        raise ValueError("empty FEN")
+    board = fields[0]
+    pieces: list[tuple[int, str]] = []
+    rank = 7
+    file = 0
+    for char in board:
+        if char == "/":
+            rank -= 1
+            file = 0
+        elif char.isdigit():
+            file += int(char)
+        else:
+            if char not in "pnbrqkPNBRQK":
+                raise ValueError(f"bad piece {char}")
+            pieces.append((rank * 8 + file, char))
+            file += 1
+    white_to_move = len(fields) < 2 or fields[1] != "b"
+    return pieces, white_to_move
+
+
+def active_rows(pieces: list[tuple[int, str]], perspective_white: bool) -> list[int]:
+    rows: list[int] = []
+    counts = [0] * 12
+    for square, piece in pieces:
+        white = piece.isupper()
+        kind = PIECE_TYPE[piece.lower()]
+        own = white == perspective_white
+        relative_square = square if perspective_white else square ^ 56
+        if kind == 0:
+            base = 0 + (0 if own else 64)
+        elif kind == 1:
+            base = 128 + (0 if own else 64)
+        elif kind == 2:
+            base = 128 + (128 if own else 192)
+        elif kind == 3:
+            base = 384 + (0 if own else 64)
+        elif kind == 4:
+            base = 384 + (128 if own else 192)
+        else:
+            base = 640 + (0 if own else 64)
+        rows.append(base + relative_square)
+        counts[kind + (0 if own else 6)] += 1
+    for relative_type, count in enumerate(counts):
+        rows.append(768 + relative_type * 11 + min(count, 10))
+    rows.append(900)
+    return rows
+
+
+def output_bucket(pieces_count: int, buckets: int) -> int:
+    if buckets <= 1:
+        return 0
+    if buckets == 2:
+        bucket = (pieces_count - 2) // 16
+    elif buckets == 3:
+        bucket = (pieces_count - 2) // 11
+    elif buckets == 4:
+        bucket = (pieces_count - 2) // 8
+    elif buckets == 5:
+        bucket = (pieces_count - 2) // 7
+    elif buckets in (6, 7):
+        bucket = (pieces_count - 2) // 6
+    elif buckets == 8:
+        bucket = (pieces_count - 2) // 4
+    else:
+        divisor = (32 + buckets - 1) // buckets
+        bucket = (pieces_count - 2) // divisor
+    return max(0, min(buckets - 1, bucket))
+
+
+class Dataset:
+    def __init__(
+        self,
+        path: Path,
+        template: Template,
+        mate_threshold: float,
+        limit: int | None,
+    ) -> None:
+        self.anchor_slots = [template.anchor_slot(block) for block in template.concepts]
+        self.idx_stm: list[list[int]] = []
+        self.idx_ntm: list[list[int]] = []
+        self.anchors: list[list[float]] = []
+        self.scores: list[float] = []
+        self.signs: list[float] = []
+        self.buckets: list[int] = []
+        self.kpk: list[bool] = []
+        self.fens: list[str] = []
+        skipped_mate = 0
+        skipped_bad = 0
+        with path.open("r", encoding="utf-8") as handle:
+            for line_number, raw_line in enumerate(handle, start=1):
+                line = raw_line.rstrip("\n")
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if limit is not None and len(self.fens) >= limit:
+                    break
+                if "\t" not in line:
+                    raise SystemExit(f"{path}:{line_number}: missing anchor column")
+                base, anchor_part = line.rsplit("\t", 1)
+                parts = base.split("|")
+                if len(parts) < 2:
+                    raise SystemExit(f"{path}:{line_number}: expected FEN | score")
+                fen = parts[0].strip()
+                score = float(parts[1].strip())
+                if abs(score) >= mate_threshold:
+                    skipped_mate += 1
+                    continue
+                anchor_values = [float(value) for value in anchor_part.split(",")]
+                if len(anchor_values) != 9:
+                    raise SystemExit(
+                        f"{path}:{line_number}: expected 8 anchors plus kpk flag"
+                    )
+                try:
+                    pieces, white_to_move = parse_fen(fen)
+                except ValueError as error:
+                    raise SystemExit(f"{path}:{line_number}: {error}") from error
+                rows_stm = active_rows(pieces, white_to_move)
+                rows_ntm = active_rows(pieces, not white_to_move)
+                if len(rows_stm) > 64 or len(rows_ntm) > 64:
+                    skipped_bad += 1
+                    continue
+                self.fens.append(fen)
+                self.idx_stm.append(rows_stm)
+                self.idx_ntm.append(rows_ntm)
+                self.anchors.append(anchor_values[:8])
+                self.scores.append(score)
+                self.signs.append(1.0 if white_to_move else -1.0)
+                self.buckets.append(
+                    output_bucket(len(pieces), template.output_buckets)
+                )
+                self.kpk.append(bool(anchor_values[8]))
+        self.skipped_mate = skipped_mate
+        self.skipped_bad = skipped_bad
+        print(
+            f"loaded {len(self.fens)} positions from {path} "
+            f"(skipped {skipped_mate} mates, {skipped_bad} oversized)"
+        )
+
+    def build(self, template: Template) -> None:
+        max_rows = max(max(len(rows) for rows in self.idx_stm), max(len(rows) for rows in self.idx_ntm))
+        pad = template.input_count
+        count = len(self.fens)
+        self.stm = np.full((count, max_rows), pad, dtype=np.int32)
+        self.ntm = np.full((count, max_rows), pad, dtype=np.int32)
+        for index, (rows_stm, rows_ntm) in enumerate(zip(self.idx_stm, self.idx_ntm)):
+            self.stm[index, : len(rows_stm)] = rows_stm
+            self.ntm[index, : len(rows_ntm)] = rows_ntm
+        self.anchor_tensor = np.asarray(self.anchors, dtype=np.float32)
+        self.score_tensor = np.asarray(self.scores, dtype=np.float32)
+        self.sign_tensor = np.asarray(self.signs, dtype=np.float32)
+        self.bucket_tensor = np.asarray(self.buckets, dtype=np.int64)
+        self.kpk_tensor = np.asarray(self.kpk, dtype=bool)
+        self.idx_stm = []
+        self.idx_ntm = []
+        self.anchors = []
+        self.scores = []
+        self.signs = []
+        self.buckets = []
+        self.kpk = []
+
+
+class ScentModel(nn.Module):
+    def __init__(
+        self,
+        template: Template,
+        seed: int,
+        init_scale: float,
+    ) -> None:
+        super().__init__()
+        self.template = template
+        self.total_hidden = template.total_hidden
+        self.eval_scale = template.eval_scale
+        generator = torch.Generator().manual_seed(seed)
+        rows = template.input_count + 1
+        mask = torch.zeros(rows, template.total_hidden)
+        for index, block in enumerate(template.concepts):
+            hidden = block["hidden"]
+            if hidden == 0:
+                continue
+            start = block["row_offset"]
+            stop = start + block["row_count"]
+            offset = template.hidden_offsets[index]
+            mask[start:stop, offset : offset + hidden] = 1.0
+        self.register_buffer("mask", mask)
+        self.embed_raw = nn.Parameter(torch.zeros(rows, template.total_hidden))
+        self.feature_bias = nn.Parameter(torch.zeros(template.total_hidden))
+        self.out_w = nn.ParameterList()
+        self.out_b = nn.ParameterList()
+        for block in template.concepts:
+            hidden = block["hidden"]
+            self.out_w.append(
+                nn.Parameter(
+                    torch.zeros(template.output_buckets, 2, hidden)
+                    if hidden > 0
+                    else torch.zeros(0)
+                )
+            )
+            self.out_b.append(
+                nn.Parameter(torch.zeros(template.output_buckets))
+            )
+        if template.has_weights():
+            self.load_template_weights()
+            print("initialized from template weights")
+        else:
+            with torch.no_grad():
+                noise = torch.randn(rows, template.total_hidden, generator=generator)
+                self.embed_raw.copy_(noise * init_scale * mask)
+            print(
+                f"random feature init scale={init_scale}, zero output weights "
+                "(zero residual at start)"
+            )
+
+    def load_template_weights(self) -> None:
+        template = self.template
+        with torch.no_grad():
+            for index, block in enumerate(template.concepts):
+                hidden = block["hidden"]
+                if hidden == 0:
+                    continue
+                offset = template.hidden_offsets[index]
+                start = block["row_offset"]
+                count = block["row_count"]
+                self.embed_raw[
+                    start : start + count, offset : offset + hidden
+                ].copy_(
+                    torch.from_numpy(
+                        block["feature_weights"].astype(np.float32) / QA
+                    )
+                )
+                self.feature_bias[offset : offset + hidden].copy_(
+                    torch.from_numpy(block["feature_bias"].astype(np.float32) / QA)
+                )
+                self.out_w[index].copy_(
+                    torch.from_numpy(
+                        block["output_weights"]
+                        .astype(np.float32)
+                        .reshape(template.output_buckets, 2, hidden)
+                        / QB
+                    )
+                )
+                self.out_b[index].copy_(
+                    torch.from_numpy(
+                        block["output_bias"].astype(np.float32) / (QA * QB)
+                    )
+                )
+
+    def forward(
+        self,
+        idx_stm: torch.Tensor,
+        idx_ntm: torch.Tensor,
+        anchors: torch.Tensor,
+        sign: torch.Tensor,
+        bucket: torch.Tensor,
+        kpk: torch.Tensor,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        template = self.template
+        weights = self.embed_raw * self.mask
+        batch = idx_stm.shape[0]
+        x_stm = torch.zeros(
+            (batch, template.input_count + 1), device=weights.device, dtype=weights.dtype
+        )
+        x_ntm = torch.zeros_like(x_stm)
+        x_stm.scatter_(1, idx_stm, 1.0)
+        x_ntm.scatter_(1, idx_ntm, 1.0)
+        acc_stm = x_stm @ weights + self.feature_bias
+        acc_ntm = x_ntm @ weights + self.feature_bias
+        anchor_total = torch.zeros(batch, device=weights.device)
+        residual_terms: dict[str, torch.Tensor] = {}
+        residual_total = torch.zeros(batch, device=weights.device)
+        for index, block in enumerate(template.concepts):
+            slot = template.anchor_slot(block)
+            if slot is not None:
+                anchor_total = anchor_total + anchors[:, slot]
+            hidden = block["hidden"]
+            if hidden == 0:
+                continue
+            offset = template.hidden_offsets[index]
+            act_stm = torch.clamp(acc_stm[:, offset : offset + hidden], 0.0, 1.0).square()
+            act_ntm = torch.clamp(acc_ntm[:, offset : offset + hidden], 0.0, 1.0).square()
+            weight = self.out_w[index][bucket]  # batch x 2 x hidden
+            dot = (act_stm * weight[:, 0]).sum(dim=1) + (
+                act_ntm * weight[:, 1]
+            ).sum(dim=1)
+            residual = self.eval_scale * (dot + self.out_b[index][bucket])
+            bounds = torch.as_tensor(
+                block["bounds"], device=weights.device, dtype=weights.dtype
+            )[bucket]
+            residual = torch.clamp(residual, -bounds, bounds)
+            active = torch.as_tensor(
+                [(block["active_buckets"] >> int(value)) & 1 for value in bucket.cpu()],
+                device=weights.device,
+                dtype=weights.dtype,
+            )
+            residual = residual * active
+            residual = residual * (~kpk).to(weights.dtype)
+            residual_terms[block["name"]] = residual
+            residual_total = residual_total + residual
+        white_eval = anchor_total + sign * residual_total
+        return white_eval, residual_terms
+
+    def weights_cpu(self) -> dict:
+        with torch.no_grad():
+            weights = (self.embed_raw * self.mask).detach().cpu().numpy()
+            return {
+                "feature_weights": weights[: self.template.input_count],
+                "feature_bias": self.feature_bias.detach().cpu().numpy(),
+                "output_weights": [
+                    parameter.detach().cpu().numpy()
+                    for parameter in self.out_w
+                ],
+                "output_bias": [
+                    parameter.detach().cpu().numpy()
+                    for parameter in self.out_b
+                ],
+            }
+
+    def apply_mask(self) -> None:
+        with torch.no_grad():
+            self.embed_raw.mul_(self.mask)
+            for index, block in enumerate(self.template.concepts):
+                if block["hidden"] == 0:
+                    continue
+                self.out_w[index].mul_(1.0)
+                self.out_b[index].mul_(1.0)
+
+
+def trunc_div(values: torch.Tensor, divisor: int) -> torch.Tensor:
+    positive = values >= 0
+    return torch.where(positive, values // divisor, -((-values) // divisor))
+
+
+def quantized_drift(
+    template: Template,
+    model: ScentModel,
+    dataset: Dataset,
+    validation_indices: np.ndarray,
+    limit: int,
+) -> dict:
+    """Compare float and integer residual per concept on validation positions."""
+    indices = validation_indices[:limit]
+    if len(indices) == 0:
+        return {}
+    weights = model.weights_cpu()
+    feature_weights_q = np.zeros(
+        (template.input_count + 1, template.total_hidden), dtype=np.int64
+    )
+    feature_bias_q = np.zeros(template.total_hidden, dtype=np.int64)
+    output_weights_q = []
+    output_bias_q = []
+    for index, block in enumerate(template.concepts):
+        hidden = block["hidden"]
+        if hidden == 0:
+            output_weights_q.append(None)
+            output_bias_q.append(None)
+            continue
+        offset = template.hidden_offsets[index]
+        start = block["row_offset"]
+        count = block["row_count"]
+        feature_weights_q[start : start + count, offset : offset + hidden] = np.rint(
+            weights["feature_weights"][start : start + count, offset : offset + hidden]
+            * QA
+        ).astype(np.int64)
+        feature_bias_q[offset : offset + hidden] = np.rint(
+            weights["feature_bias"][offset : offset + hidden] * QA
+        ).astype(np.int64)
+        output_weights_q.append(
+            np.rint(weights["output_weights"][index].reshape(template.output_buckets, 2, hidden) * QB).astype(np.int64)
+        )
+        output_bias_q.append(
+            np.rint(weights["output_bias"][index] * QA * QB).astype(np.int64)
+        )
+    device = next(model.parameters()).device
+    idx_stm = torch.from_numpy(dataset.stm[indices].astype(np.int64))
+    idx_ntm = torch.from_numpy(dataset.ntm[indices].astype(np.int64))
+    anchors = torch.from_numpy(dataset.anchor_tensor[indices])
+    sign = torch.from_numpy(dataset.sign_tensor[indices])
+    bucket = torch.from_numpy(dataset.bucket_tensor[indices])
+    kpk = torch.from_numpy(dataset.kpk_tensor[indices])
+    with torch.no_grad():
+        _, float_terms = model(
+            idx_stm.to(device=device),
+            idx_ntm.to(device=device),
+            anchors.to(device=device),
+            sign.to(device=device),
+            bucket.to(device=device),
+            kpk.to(device=device),
+        )
+    batch = len(indices)
+    x_stm = torch.zeros((batch, template.input_count + 1), dtype=torch.int64)
+    x_ntm = torch.zeros_like(x_stm)
+    x_stm.scatter_(1, idx_stm, 1)
+    x_ntm.scatter_(1, idx_ntm, 1)
+    fw = torch.from_numpy(feature_weights_q)
+    fb = torch.from_numpy(feature_bias_q)
+    acc_stm = x_stm @ fw + fb
+    acc_ntm = x_ntm @ fw + fb
+    report = {}
+    for index, block in enumerate(template.concepts):
+        hidden = block["hidden"]
+        if hidden == 0:
+            continue
+        offset = template.hidden_offsets[index]
+        act_stm = torch.clamp(acc_stm[:, offset : offset + hidden], 0, 255).square()
+        act_ntm = torch.clamp(acc_ntm[:, offset : offset + hidden], 0, 255).square()
+        ow = torch.from_numpy(output_weights_q[index])
+        chosen = ow[bucket]
+        total = (act_stm * chosen[:, 0]).sum(dim=1) + (act_ntm * chosen[:, 1]).sum(dim=1)
+        total = trunc_div(total, 255)
+        total = total + torch.from_numpy(output_bias_q[index])[bucket]
+        total = total * template.eval_scale_q8
+        total = trunc_div(total, OUTPUT_DENOMINATOR)
+        bounds = torch.tensor(block["bounds"], dtype=torch.int64)[bucket]
+        quant = torch.clamp(total, -bounds, bounds).to(torch.float32)
+        quant = quant * (~kpk).to(torch.float32)
+        float_value = float_terms[block["name"]].detach().cpu()
+        drift = quant - float_value
+        report[block["name"]] = {
+            "mean_signed_cp": round(float(drift.mean().item()), 4),
+            "max_abs_cp": round(float(drift.abs().max().item()), 4),
+            "saturated_fraction": round(
+                float((float_value.abs() >= torch.tensor(block["bounds"])[bucket].float() - 1e-3).float().mean().item()),
+                4,
+            ),
+        }
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--template", type=Path, required=True)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--val-fraction", type=float, default=0.1)
+    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--batch-size", type=int, default=1024)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--init-scale", type=float, default=0.1)
+    parser.add_argument("--score-clip", type=float, default=2000.0)
+    parser.add_argument("--mate-threshold", type=float, default=29000.0)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--drift-samples", type=int, default=512)
+    parser.add_argument("--metrics", type=Path, default=None)
+    args = parser.parse_args()
+
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    template = Template(args.template)
+    print(
+        f"template {args.template}: {template.concept_count} concepts, "
+        f"{template.total_hidden} hidden, scale {template.eval_scale:g}, "
+        f"buckets {template.output_buckets}"
+    )
+    dataset = Dataset(args.data, template, args.mate_threshold, args.limit)
+    dataset.build(template)
+    count = len(dataset.fens)
+    if count == 0:
+        raise SystemExit("no training positions")
+    rng = np.random.default_rng(args.seed)
+    order = rng.permutation(count)
+    val_count = max(1, int(round(count * args.val_fraction)))
+    val_indices = order[:val_count]
+    train_indices = order[val_count:]
+    print(
+        f"split: {len(train_indices)} train, {len(val_indices)} validation, "
+        f"device={args.device}"
+    )
+    device = torch.device(args.device)
+    model = ScentModel(template, args.seed, args.init_scale).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=args.lr, weight_decay=args.weight_decay
+    )
+    stm_t = torch.from_numpy(dataset.stm)
+    ntm_t = torch.from_numpy(dataset.ntm)
+    anchors_t = torch.from_numpy(dataset.anchor_tensor)
+    scores_t = torch.from_numpy(dataset.score_tensor)
+    sign_t = torch.from_numpy(dataset.sign_tensor)
+    bucket_t = torch.from_numpy(dataset.bucket_tensor)
+    kpk_t = torch.from_numpy(dataset.kpk_tensor)
+
+    def batch_tensors(indices: np.ndarray):
+        idx = torch.from_numpy(indices.astype(np.int64))
+        return (
+            stm_t[idx].to(device=device, dtype=torch.long),
+            ntm_t[idx].to(device=device, dtype=torch.long),
+            anchors_t[idx].to(device=device, dtype=torch.float32),
+            sign_t[idx].to(device=device, dtype=torch.float32),
+            bucket_t[idx].to(device=device, dtype=torch.long),
+            kpk_t[idx].to(device=device, dtype=torch.bool),
+            torch.clamp(scores_t[idx], -args.score_clip, args.score_clip).to(
+                device=device, dtype=torch.float32
+            ),
+            scores_t[idx].to(device=device, dtype=torch.float32),
+        )
+
+    def evaluate(indices: np.ndarray) -> tuple[float, float]:
+        model.eval()
+        losses = []
+        maes = []
+        with torch.no_grad():
+            for start in range(0, len(indices), args.batch_size):
+                batch_indices = indices[start : start + args.batch_size]
+                (
+                    idx_stm,
+                    idx_ntm,
+                    anchors,
+                    sign,
+                    bucket,
+                    kpk,
+                    clipped_scores,
+                    raw_scores,
+                ) = batch_tensors(batch_indices)
+                prediction, _ = model(idx_stm, idx_ntm, anchors, sign, bucket, kpk)
+                target = torch.sigmoid(clipped_scores / template.eval_scale)
+                predicted = torch.sigmoid(prediction / template.eval_scale)
+                losses.append(torch.abs(predicted - target).sum().item())
+                maes.append(torch.abs(prediction - raw_scores).sum().item())
+        total = len(indices)
+        return sum(losses) / total, sum(maes) / total
+
+    initial_loss, initial_mae = evaluate(val_indices)
+    print(f"initial validation loss={initial_loss:.6f} cp_mae={initial_mae:.2f}")
+    best_mae = initial_mae
+    best_state = {name: parameter.detach().cpu().clone() for name, parameter in model.named_parameters()}
+    metrics = {
+        "template": str(args.template),
+        "data": str(args.data),
+        "positions": count,
+        "train_positions": len(train_indices),
+        "validation_positions": len(val_indices),
+        "initial_validation_loss": initial_loss,
+        "initial_validation_cp_mae": initial_mae,
+        "epochs": [],
+        "quantization_drift": {},
+    }
+    started = time.time()
+    for epoch in range(args.epochs):
+        model.train()
+        epoch_indices = rng.permutation(train_indices)
+        total_loss = 0.0
+        batches = 0
+        for start in range(0, len(epoch_indices), args.batch_size):
+            batch_indices = epoch_indices[start : start + args.batch_size]
+            if len(batch_indices) < 2:
+                continue
+            (
+                idx_stm,
+                idx_ntm,
+                anchors,
+                sign,
+                bucket,
+                kpk,
+                clipped_scores,
+                _,
+            ) = batch_tensors(batch_indices)
+            prediction, _ = model(idx_stm, idx_ntm, anchors, sign, bucket, kpk)
+            target = torch.sigmoid(clipped_scores / template.eval_scale)
+            predicted = torch.sigmoid(prediction / template.eval_scale)
+            loss = torch.abs(predicted - target).mean()
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            model.apply_mask()
+            total_loss += loss.item()
+            batches += 1
+        val_loss, val_mae = evaluate(val_indices)
+        elapsed = time.time() - started
+        print(
+            f"epoch {epoch + 1}/{args.epochs}: train_loss={total_loss / max(batches, 1):.6f} "
+            f"val_loss={val_loss:.6f} val_cp_mae={val_mae:.2f} elapsed={elapsed:.1f}s"
+        )
+        metrics["epochs"].append(
+            {
+                "epoch": epoch + 1,
+                "train_loss": total_loss / max(batches, 1),
+                "validation_loss": val_loss,
+                "validation_cp_mae": val_mae,
+                "elapsed_s": elapsed,
+            }
+        )
+        if val_mae < best_mae:
+            best_mae = val_mae
+            best_state = {
+                name: parameter.detach().cpu().clone()
+                for name, parameter in model.named_parameters()
+            }
+    for name, parameter in model.named_parameters():
+        parameter.data.copy_(best_state[name].to(device))
+    model.eval()
+    drift = quantized_drift(template, model, dataset, val_indices, args.drift_samples)
+    if drift:
+        print("quantization drift on validation sample:")
+        for name, values in drift.items():
+            print(
+                f"  {name}: mean={values['mean_signed_cp']:+.3f} cp "
+                f"max={values['max_abs_cp']:.3f} cp "
+                f"saturated={values['saturated_fraction']:.3f}"
+            )
+        metrics["quantization_drift"] = drift
+    template.export(model, args.out)
+    metrics["output"] = str(args.out)
+    metrics["best_validation_cp_mae"] = best_mae
+    print(f"wrote {args.out}")
+    if args.metrics is not None:
+        args.metrics.write_text(json.dumps(metrics, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
