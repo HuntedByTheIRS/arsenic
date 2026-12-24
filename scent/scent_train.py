@@ -489,6 +489,7 @@ class ScentModel(nn.Module):
                 f"random feature init scale={init_scale}, zero output weights "
                 "(zero residual at start)"
             )
+        self.symmetrize()
 
     def load_template_weights(self) -> None:
         template = self.template
@@ -600,6 +601,16 @@ class ScentModel(nn.Module):
 
     def apply_mask(self) -> None:
         with torch.no_grad():
+            self.embed_raw.mul_(self.mask)
+
+    def symmetrize(self) -> None:
+        # Average horizontal mirror pairs within each 64-square piece block so
+        # the learned residual is file-symmetric at integer precision.
+        with torch.no_grad():
+            if self.total_hidden == 0:
+                return
+            board = self.embed_raw[:768].view(12, 8, 8, self.total_hidden)
+            board.copy_((board + board.flip(2)) * 0.5)
             self.embed_raw.mul_(self.mask)
             for index, block in enumerate(self.template.concepts):
                 if block["hidden"] == 0:
@@ -874,6 +885,7 @@ def main() -> int:
             loss.backward()
             optimizer.step()
             model.apply_mask()
+            model.symmetrize()
             total_loss += loss.item()
             batches += 1
         val_loss, val_mae = evaluate(val_indices)
