@@ -24,7 +24,9 @@ from __future__ import annotations
 import argparse
 import math
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -168,6 +170,459 @@ def _trunc_div(values: np.ndarray, divisor: int) -> np.ndarray:
     return np.where(values >= 0, values // divisor, -((-values) // divisor))
 
 
+SCENT_MAGIC = b"SCENTNN\0"
+SCENT_PIECE_TYPE = {"p": 0, "n": 1, "b": 2, "r": 3, "q": 4, "k": 5}
+
+
+def scent_parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
+    fields = fen.split()
+    pieces: list[tuple[int, str]] = []
+    rank = 7
+    file = 0
+    for char in fields[0]:
+        if char == "/":
+            rank -= 1
+            file = 0
+        elif char.isdigit():
+            file += int(char)
+        else:
+            pieces.append((rank * 8 + file, char))
+            file += 1
+    white_to_move = len(fields) < 2 or fields[1] != "b"
+    return pieces, white_to_move
+
+
+def scent_active_rows(
+    pieces: list[tuple[int, str]], perspective_white: bool
+) -> list[int]:
+    rows: list[int] = []
+    counts = [0] * 12
+    for square, piece in pieces:
+        white = piece.isupper()
+        kind = SCENT_PIECE_TYPE[piece.lower()]
+        own = white == perspective_white
+        relative_square = square if perspective_white else square ^ 56
+        if kind == 0:
+            base = 0 + (0 if own else 64)
+        elif kind == 1:
+            base = 128 + (0 if own else 64)
+        elif kind == 2:
+            base = 128 + (128 if own else 192)
+        elif kind == 3:
+            base = 384 + (0 if own else 64)
+        elif kind == 4:
+            base = 384 + (128 if own else 192)
+        else:
+            base = 640 + (0 if own else 64)
+        rows.append(base + relative_square)
+        counts[kind + (0 if own else 6)] += 1
+    for relative_type, count in enumerate(counts):
+        rows.append(768 + relative_type * 11 + min(count, 10))
+    rows.append(900)
+    return rows
+
+
+def scent_output_bucket(pieces_count: int, buckets: int) -> int:
+    if buckets <= 1:
+        return 0
+    if buckets == 2:
+        bucket = (pieces_count - 2) // 16
+    elif buckets == 3:
+        bucket = (pieces_count - 2) // 11
+    elif buckets == 4:
+        bucket = (pieces_count - 2) // 8
+    elif buckets == 5:
+        bucket = (pieces_count - 2) // 7
+    elif buckets in (6, 7):
+        bucket = (pieces_count - 2) // 6
+    elif buckets == 8:
+        bucket = (pieces_count - 2) // 4
+    else:
+        divisor = (32 + buckets - 1) // buckets
+        bucket = (pieces_count - 2) // divisor
+    return max(0, min(buckets - 1, bucket))
+
+
+class ScentNetwork:
+    def __init__(self, path: Path) -> None:
+        raw = path.read_bytes()
+        if len(raw) < 52 or raw[:8] != SCENT_MAGIC:
+            raise SystemExit(f"{path}: not a SCENT file")
+        (
+            self.format_version,
+            self.flags,
+            self.eval_scale_q8,
+            self.output_buckets,
+            self.input_count,
+            self.anchor_schema_version,
+            calibration_count,
+            group_count,
+            concept_count,
+            interaction_count,
+        ) = struct.unpack_from("<10I", raw, 8)
+        if interaction_count != 0 or calibration_count != 0:
+            raise SystemExit(f"{path}: unsupported SCENT interactions or calibration")
+        self.eval_scale = self.eval_scale_q8 / 256.0
+        self.hidden = 0
+        self.buckets = self.output_buckets
+        offset = 8 + 40 + 16 * group_count
+        self.anchor_slots = []
+        self.concepts = []
+        for _ in range(concept_count):
+            name = raw[offset : offset + 16].split(b"\0", 1)[0].decode("ascii")
+            offset += 16
+            hidden, row_offset, row_count, active, anchor_mask, invariant = (
+                struct.unpack_from("<6I", raw, offset)
+            )
+            offset += 24
+            bounds = np.frombuffer(raw, dtype="<i4", count=self.output_buckets, offset=offset).copy()
+            offset += 4 * self.output_buckets
+            output_bias = np.frombuffer(
+                raw, dtype="<i4", count=self.output_buckets, offset=offset
+            ).astype(np.int64)
+            offset += 4 * self.output_buckets
+            feature_bias = np.frombuffer(
+                raw, dtype="<i2", count=hidden, offset=offset
+            ).astype(np.int64)
+            offset += 2 * hidden
+            feature_weights = np.frombuffer(
+                raw, dtype="<i2", count=row_count * hidden, offset=offset
+            ).astype(np.int64).reshape(row_count, hidden)
+            offset += 2 * row_count * hidden
+            output_weights = np.frombuffer(
+                raw,
+                dtype="<i2",
+                count=self.output_buckets * 2 * hidden,
+                offset=offset,
+            ).astype(np.int64).reshape(self.output_buckets, 2, hidden)
+            offset += 2 * self.output_buckets * 2 * hidden
+            slot = None
+            if anchor_mask:
+                for bit in range(8):
+                    if anchor_mask & (1 << bit):
+                        slot = bit
+                        break
+            self.anchor_slots.append(slot)
+            self.concepts.append(
+                {
+                    "name": name,
+                    "hidden": hidden,
+                    "row_offset": row_offset,
+                    "row_count": row_count,
+                    "active_buckets": active,
+                    "bounds": bounds,
+                    "output_bias": output_bias,
+                    "feature_bias": feature_bias,
+                    "feature_weights": feature_weights,
+                    "output_weights": output_weights,
+                }
+            )
+            self.hidden += hidden
+        self.eval_scale_permille = struct.unpack_from("<i", raw, offset + 4000)[0]
+        self.anchors_enabled = bool(self.flags & 1)
+
+    def evaluate(
+        self, fens: list[str], anchors: np.ndarray, kpk: np.ndarray
+    ) -> dict:
+        count = len(fens)
+        pieces_list = []
+        white_to_move = np.zeros(count, dtype=bool)
+        pieces_count = np.zeros(count, dtype=np.int64)
+        buckets = np.zeros(count, dtype=np.int64)
+        signs = np.zeros(count, dtype=np.int64)
+        for index, fen in enumerate(fens):
+            pieces, white = scent_parse_fen(fen)
+            pieces_list.append(pieces)
+            white_to_move[index] = white
+            pieces_count[index] = len(pieces)
+            buckets[index] = scent_output_bucket(len(pieces), self.output_buckets)
+            signs[index] = 1 if white else -1
+        max_rows = 64
+        idx_stm = np.full((count, max_rows), self.input_count, dtype=np.int64)
+        idx_ntm = np.full((count, max_rows), self.input_count, dtype=np.int64)
+        for index, (pieces, white) in enumerate(zip(pieces_list, white_to_move)):
+            rows_stm = scent_active_rows(pieces, bool(white))
+            rows_ntm = scent_active_rows(pieces, not bool(white))
+            idx_stm[index, : len(rows_stm)] = rows_stm
+            idx_ntm[index, : len(rows_ntm)] = rows_ntm
+        residual_terms: dict[str, np.ndarray] = {}
+        anchor_terms: dict[str, np.ndarray] = {}
+        residual_total = np.zeros(count, dtype=np.float64)
+        anchor_total = np.zeros(count, dtype=np.float64)
+        batch_size = 2048
+        raw_total = np.zeros(count, dtype=np.float64)
+        for start in range(0, count, batch_size):
+            stop = min(start + batch_size, count)
+            batch = stop - start
+            x_stm = np.zeros((batch, self.input_count + 1), dtype=np.float64)
+            x_ntm = np.zeros_like(x_stm)
+            for row in range(batch):
+                x_stm[row, idx_stm[start + row]] = 1.0
+                x_ntm[row, idx_ntm[start + row]] = 1.0
+            bucket_batch = buckets[start:stop]
+            kpk_batch = kpk[start:stop]
+            sign_batch = signs[start:stop]
+            anchor_batch = anchors[start:stop].astype(np.float64)
+            for c_index, concept in enumerate(self.concepts):
+                slot = self.anchor_slots[c_index]
+                if slot is not None and self.anchors_enabled:
+                    anchor_terms.setdefault(concept["name"], np.zeros(count))[start:stop] = anchor_batch[:, slot]
+                    anchor_total[start:stop] += anchor_batch[:, slot]
+                else:
+                    anchor_terms.setdefault(concept["name"], np.zeros(count))[start:stop] = 0.0
+                hidden = concept["hidden"]
+                if hidden == 0:
+                    residual_terms.setdefault(concept["name"], np.zeros(count))
+                    continue
+                off = concept["row_offset"]
+                rc = concept["row_count"]
+                weights = concept["feature_weights"]
+                bias = concept["feature_bias"]
+                acc_stm = x_stm[:, off : off + rc] @ weights + bias
+                acc_ntm = x_ntm[:, off : off + rc] @ weights + bias
+                act_stm = np.clip(acc_stm, 0, 255) ** 2
+                act_ntm = np.clip(acc_ntm, 0, 255) ** 2
+                chosen = concept["output_weights"][bucket_batch]
+                total = (act_stm * chosen[:, 0]).sum(axis=1) + (
+                    act_ntm * chosen[:, 1]
+                ).sum(axis=1)
+                total = _trunc_div(total.astype(np.int64), 255)
+                total = total + concept["output_bias"][bucket_batch]
+                total = total * self.eval_scale_q8
+                total = _trunc_div(total, 255 * 64 * 256)
+                bounds = concept["bounds"][bucket_batch].astype(np.int64)
+                total = np.clip(total, -bounds, bounds)
+                active = ((concept["active_buckets"] >> bucket_batch) & 1).astype(np.int64)
+                total = total * active
+                total = np.where(kpk_batch, 0, total)
+                residual_stm = total.astype(np.float64)
+                residual_white = residual_stm * sign_batch
+                residual_terms.setdefault(concept["name"], np.zeros(count))[start:stop] = residual_white
+                residual_total[start:stop] += residual_white
+        pre_scale_white = anchor_total + residual_total
+        if self.eval_scale_permille not in (0, 1000):
+            scaled = np.trunc(pre_scale_white * self.eval_scale_permille / 1000.0)
+            score = np.where(kpk, pre_scale_white, scaled)
+        else:
+            score = pre_scale_white
+        return {
+            "score": score,
+            "pre_scale": pre_scale_white,
+            "anchors": anchor_terms,
+            "residuals": residual_terms,
+            "buckets": buckets,
+            "kpk": kpk,
+            "signs": signs,
+            "white_to_move": white_to_move,
+        }
+
+    def score_from_pre(self, pre_scale: np.ndarray, kpk: np.ndarray) -> np.ndarray:
+        if self.eval_scale_permille not in (0, 1000):
+            scaled = np.trunc(pre_scale * self.eval_scale_permille / 1000.0)
+            return np.where(kpk, pre_scale, scaled)
+        return pre_scale
+
+
+def scent_anchors_for_data(
+    net_path: Path, fens: list[str], scent_cli: Path
+) -> tuple[np.ndarray, np.ndarray]:
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = Path(temporary)
+        input_path = temp / "fens.txt"
+        output_path = temp / "anchors.txt"
+        input_path.write_text("\n".join(fens) + "\n", encoding="utf-8")
+        command = [
+            str(scent_cli),
+            "anchors",
+            "--net",
+            str(net_path),
+            "--input",
+            str(input_path),
+            "--output",
+            str(output_path),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise SystemExit(
+                f"scent anchors failed: {result.stderr.strip() or result.stdout.strip()}"
+            )
+        anchors = []
+        kpk = []
+        for line in output_path.read_text(encoding="utf-8").splitlines():
+            if "\t" not in line:
+                continue
+            values = [int(value) for value in line.rsplit("\t", 1)[1].split(",")]
+            anchors.append(values[:8])
+            kpk.append(bool(values[8]))
+        if len(anchors) != len(fens):
+            raise SystemExit("scent anchors returned a different position count")
+        return np.asarray(anchors, dtype=np.int64), np.asarray(kpk, dtype=bool)
+
+
+def scent_phase(fen: str) -> str:
+    pieces, _ = scent_parse_fen(fen)
+    counts = [0] * 6
+    for _, piece in pieces:
+        counts[SCENT_PIECE_TYPE[piece.lower()]] += 1
+    phase_score = counts[1] + counts[2] + 2 * counts[3] + 4 * counts[4]
+    if phase_score <= 4:
+        return "endgame"
+    if phase_score <= 10:
+        return "middlegame"
+    return "opening"
+
+
+def scent_concept_table(
+    label: str,
+    indices: np.ndarray,
+    fens: list[str],
+    scores: np.ndarray,
+    network: ScentNetwork,
+    evaluated: dict,
+    scale: float,
+    mate_threshold: float,
+) -> None:
+    if len(indices) == 0:
+        return
+    score = evaluated["score"][indices]
+    pre = evaluated["pre_scale"][indices]
+    kpk = evaluated["kpk"][indices]
+    base_mae = float(np.mean(np.abs(score - scores[indices])))
+    base_loss = float(
+        np.mean((sigmoid(score / scale) - sigmoid(scores[indices] / scale)) ** 2)
+    )
+    print(f"SCENT concepts [{label}, n={len(indices)}]:")
+    print(
+        f"{'concept':<14}{'mean_res':>10}{'std_res':>10}{'max_abs':>10}"
+        f"{'sat%':>8}{'dMAE_res':>11}{'dLoss_res':>11}{'dMAE_term':>11}{'dLoss_term':>11}"
+    )
+    for concept in network.concepts:
+        name = concept["name"]
+        residual = evaluated["residuals"][name][indices]
+        anchors = evaluated["anchors"][name][indices]
+        term = anchors + residual
+        bound = concept["bounds"][evaluated["buckets"][indices]]
+        saturated = (
+            float(np.mean(np.abs(residual) >= bound - 1e-9))
+            if len(residual) and concept["hidden"] > 0
+            else 0.0
+        )
+        def masked_metrics(remove: np.ndarray) -> tuple[float, float]:
+            masked_pre = pre - remove
+            masked_score = network.score_from_pre(masked_pre, kpk)
+            mae = float(np.mean(np.abs(masked_score - scores[indices])))
+            loss = float(
+                np.mean(
+                    (
+                        sigmoid(masked_score / scale)
+                        - sigmoid(scores[indices] / scale)
+                    )
+                    ** 2
+                )
+            )
+            # Positive means masking the concept made the metric worse, so
+            # the concept helped.
+            return mae - base_mae, loss - base_loss
+        dmae_res, dloss_res = masked_metrics(residual)
+        dmae_term, dloss_term = masked_metrics(term)
+        print(
+            f"{name:<14}{np.mean(residual):>10.2f}{np.std(residual):>10.2f}"
+            f"{np.max(np.abs(residual)):>10.2f}{100.0 * saturated:>7.2f}%"
+            f"{dmae_res:>11.2f}{dloss_res:>11.5f}{dmae_term:>11.2f}{dloss_term:>11.5f}"
+        )
+
+
+def run_scent_validation(args, mate_threshold: int) -> None:
+    network = ScentNetwork(args.net)
+    scale = args.eval_scale if args.eval_scale is not None else network.eval_scale
+    fens, scores, results = load_data(args.data, args.limit)
+    if not fens:
+        raise SystemExit("no positions loaded")
+    root = Path(__file__).resolve().parents[2]
+    scent_cli = Path(args.scent_cli) if args.scent_cli else root / "build" / "scent" / ("scent.exe" if sys.platform == "win32" else "scent")
+    if not scent_cli.is_file():
+        raise SystemExit(
+            f"SCENT validation needs the scent CLI at {scent_cli}; build it with python3 build.py scent or pass --scent-cli"
+        )
+    anchors, kpk = scent_anchors_for_data(args.net, fens, scent_cli)
+    evaluated = network.evaluate(fens, anchors, kpk)
+    predictions = evaluated["score"].astype(np.float64)
+    blend = np.full(len(fens), args.wdl)
+    if args.wdl_end is not None:
+        blend = np.linspace(args.wdl, args.wdl_end, len(fens))
+    target = blend * results + (1.0 - blend) * sigmoid(scores / scale)
+    predicted = sigmoid(predictions / scale)
+    mse = float(np.mean((predicted - target) ** 2))
+    nonmate = np.abs(scores) < mate_threshold
+    nonmate_count = int(np.count_nonzero(nonmate))
+    if nonmate_count:
+        nonmate_mse = float(np.mean((predicted[nonmate] - target[nonmate]) ** 2))
+        error = predictions - scores
+        cp_mae_nonmate = float(np.mean(np.abs(error[nonmate])))
+        cp_rmse_nonmate = math.sqrt(float(np.mean(error[nonmate] ** 2)))
+        corr = (
+            float(np.corrcoef(predictions[nonmate], scores[nonmate])[0, 1])
+            if nonmate_count > 1
+            and np.std(predictions[nonmate]) > 0
+            and np.std(scores[nonmate]) > 0
+            else float("nan")
+        )
+    else:
+        nonmate_mse = float("nan")
+        cp_mae_nonmate = float("nan")
+        cp_rmse_nonmate = float("nan")
+        corr = float("nan")
+    print(
+        f"SCENT positions={len(fens)} hidden={network.hidden} buckets={network.buckets} "
+        f"eval_scale={scale:g} wdl={args.wdl:g}"
+        + (f"..{args.wdl_end:g}" if args.wdl_end is not None else "")
+    )
+    print(
+        f"loss={mse:.8f} loss_nonmate={nonmate_mse:.8f} "
+        f"cp_mae={np.mean(np.abs(predictions - scores)):.2f} "
+        f"cp_mae_nonmate={cp_mae_nonmate:.2f} "
+        f"cp_rmse_nonmate={cp_rmse_nonmate:.2f} corr_nonmate={corr:.4f} "
+        f"mate_threshold={mate_threshold} mate_labels={len(fens) - nonmate_count}"
+    )
+    if nonmate_count == 0:
+        return
+    all_indices = np.where(nonmate)[0]
+    scent_concept_table(
+        "all", all_indices, fens, scores, network, evaluated, scale, mate_threshold
+    )
+    phases = np.array([scent_phase(fen) for fen in fens])
+    for phase in ("opening", "middlegame", "endgame"):
+        indices = np.where((phases == phase) & nonmate)[0]
+        if len(indices):
+            scent_concept_table(
+                phase,
+                indices,
+                fens,
+                scores,
+                network,
+                evaluated,
+                scale,
+                mate_threshold,
+            )
+    piece_counts = np.array(
+        [len(scent_parse_fen(fen)[0]) for fen in fens], dtype=np.int64
+    )
+    endgame_indices = np.where(
+        ((phases == "endgame") | (piece_counts <= 8)) & nonmate
+    )[0]
+    if len(endgame_indices) and len(endgame_indices) != np.count_nonzero(phases == "endgame"):
+        scent_concept_table(
+            "endgame+low_material",
+            endgame_indices,
+            fens,
+            scores,
+            network,
+            evaluated,
+            scale,
+            mate_threshold,
+        )
+
+
 def sigmoid(x: np.ndarray | float) -> np.ndarray | float:
     return 1.0 / (1.0 + np.exp(-x))
 
@@ -231,6 +686,12 @@ def main() -> None:
         action="store_true",
         help="labels come from BulletFormat records clipped at +/-10000",
     )
+    parser.add_argument(
+        "--scent-cli",
+        type=Path,
+        default=None,
+        help="path to the scent CLI for SCENT anchor extraction",
+    )
     args = parser.parse_args()
     try:
         mate_threshold = resolve_mate_threshold(
@@ -238,6 +699,12 @@ def main() -> None:
         )
     except ValueError as error:
         parser.error(str(error))
+
+    with args.net.open("rb") as handle:
+        magic = handle.read(8)
+    if magic == SCENT_MAGIC:
+        run_scent_validation(args, mate_threshold)
+        return
 
     network = Network(args.net)
     scale = args.eval_scale if args.eval_scale is not None else network.eval_scale
