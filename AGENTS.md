@@ -6,6 +6,7 @@
 - `engines/arsenic/` is the depth and long-time-control engine.
 - `engines/ratsbane/` is the blitz and bullet engine.
 - `axcp/` is the compressed position storage library, CLI, format specification, model, and tests.
+- `scent/` holds the SCENT evaluator format specification and, as work lands, its code and tests.
 - `build.py` generates `build/build.ninja` from the component `sub-build.py` scripts and runs Ninja. Do not edit `build/` by hand; it is regenerated on every build.
 
 ## Build system

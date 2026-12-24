@@ -8,7 +8,7 @@ Arsenic's NNUE pipeline has these parts:
 - `tools/nnue/recipe.py` computes `--superbatches` and `--batches-per-superbatch` from an AXCP manifest or BulletFormat `.data` position count and a target total training positions. It also provides a measured `--profile low-data` target for small pools. The trainer accepts `--target-positions N` for the same calculation.
 - `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly, and reports nonmate losses alongside the all-position losses.
 
-`SCENT.md` describes the proposed sum-of-concepts evaluator with named concept blocks, bounded residuals over handcrafted anchors, and an exact evaluation trace.
+`scent/SPEC.md` describes the proposed sum-of-concepts evaluator with named concept blocks, bounded residuals over handcrafted anchors, and an exact evaluation trace.
 
 `trioxide::nnue` in libtrioxide loads TROXNNUE v1, v2, v4, and v5 files through `EvalFile`. Version 1 networks use the original absolute-color feature layout. Version 2 uses color-relative features with a single perspective. Version 4 uses Bullet's dual-perspective SCReLU layout with material output buckets. Version 5 adds configurable mirrored king buckets, with one feature-weight copy per king bucket per perspective and a Finny accumulator cache for cheap bucket switches.
 

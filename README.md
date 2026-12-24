@@ -199,6 +199,7 @@ engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
 axcp/                    AXCP position storage spec, library, CLI, model, and tests
+scent/                   SCENT evaluation spec and, as work lands, its code and tests
 tools/                   match harness, native NNUE datagen, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow
