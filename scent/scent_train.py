@@ -16,8 +16,8 @@ recipe yet.  Default training uses sigmoid L1 loss at the network eval
 scale, matching the current TROXNNUE trainer convention.
 
 Requirements: PyTorch (CUDA optional; not in tools/nnue/requirements.txt).
-The template must have eval_scale_permille zero, as the default SCENT file
-does; the prototype does not read the anchor snapshot scale.
+The template anchor snapshot's eval_scale_permille is read from the file and
+applied to the final score the same way the engine applies it.
 """
 
 from __future__ import annotations
@@ -147,6 +147,11 @@ class Template:
                 }
             )
         self.data_end = offset
+        # The anchor snapshot starts at data_end with write_parameters order.
+        # eval_scale_permille sits at a fixed 4000-byte offset into it.
+        self.anchor_eval_scale_permille = struct.unpack_from(
+            "<i", self.raw, self.data_end + 4000
+        )[0]
         self.total_hidden = sum(block["hidden"] for block in self.concepts)
         self.hidden_offsets = []
         running = 0
@@ -442,6 +447,7 @@ class ScentModel(nn.Module):
         self.template = template
         self.total_hidden = template.total_hidden
         self.eval_scale = template.eval_scale
+        self.eval_scale_permille = template.anchor_eval_scale_permille
         generator = torch.Generator().manual_seed(seed)
         rows = template.input_count + 1
         mask = torch.zeros(rows, template.total_hidden)
@@ -568,7 +574,12 @@ class ScentModel(nn.Module):
             residual = residual * (~kpk).to(weights.dtype)
             residual_terms[block["name"]] = residual
             residual_total = residual_total + residual
-        white_eval = anchor_total + sign * residual_total
+        pre_scale = anchor_total + sign * residual_total
+        if self.eval_scale_permille != 0 and self.eval_scale_permille != 1000:
+            scaled = pre_scale * (self.eval_scale_permille / 1000.0)
+            white_eval = torch.where(kpk, pre_scale, scaled)
+        else:
+            white_eval = pre_scale
         return white_eval, residual_terms
 
     def weights_cpu(self) -> dict:
