@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -16,6 +18,7 @@
 #include "scent/audit.hpp"
 #include "scent/eval.hpp"
 #include "scent/format.hpp"
+#include "scent/ledger.hpp"
 #include "scent/residual.hpp"
 #include "scent/schema.hpp"
 #include "trioxide/fen.hpp"
@@ -34,6 +37,7 @@ void print_usage(std::ostream& out) {
       << "  diff     compare two networks per concept over a FEN dataset\n"
       << "  schema   print the v1 layout and quantization schema as JSON\n"
       << "  residual cluster eval error and rank candidate feature groups\n"
+      << "  ledger   append or list concept experiment ledger records\n"
       << "\n"
       << "Options:\n"
       << "  --net FILE        network file\n"
@@ -582,6 +586,130 @@ int command_schema(const std::vector<std::string>& args) {
   return 0;
 }
 
+int command_ledger(const std::vector<std::string>& args) {
+  std::string file_path;
+  std::string date;
+  std::string concept_name;
+  std::string feature_group;
+  std::string parent;
+  std::string notes;
+  std::string verdict;
+  std::optional<double> cp_mae;
+  std::optional<double> elo;
+  std::optional<unsigned> tactics_passed;
+  std::optional<unsigned> tactics_total;
+  bool add = false;
+  auto parse_double = [](const std::string& text, double* value) {
+    char* end = nullptr;
+    const double parsed = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') {
+      return false;
+    }
+    *value = parsed;
+    return true;
+  };
+  auto parse_unsigned = [](const std::string& text, unsigned* value) {
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(text.c_str(), &end, 10);
+    if (end == text.c_str() || *end != '\0') {
+      return false;
+    }
+    *value = static_cast<unsigned>(parsed);
+    return true;
+  };
+  for (std::size_t index = 0; index < args.size(); ++index) {
+    const std::string& arg = args[index];
+    auto next = [&]() -> const std::string& { return args[++index]; };
+    if (arg == "--file" && index + 1 < args.size()) {
+      file_path = next();
+    } else if (arg == "--add") {
+      add = true;
+    } else if (arg == "--list") {
+      add = false;
+    } else if (arg == "--date" && index + 1 < args.size()) {
+      date = next();
+    } else if (arg == "--concept" && index + 1 < args.size()) {
+      concept_name = next();
+    } else if (arg == "--feature-group" && index + 1 < args.size()) {
+      feature_group = next();
+    } else if (arg == "--parent" && index + 1 < args.size()) {
+      parent = next();
+    } else if (arg == "--notes" && index + 1 < args.size()) {
+      notes = next();
+    } else if (arg == "--verdict" && index + 1 < args.size()) {
+      verdict = next();
+    } else if (arg == "--cp-mae" && index + 1 < args.size()) {
+      double value = 0.0;
+      if (!parse_double(next(), &value)) {
+        std::cerr << "invalid --cp-mae\n";
+        return 2;
+      }
+      cp_mae = value;
+    } else if (arg == "--elo" && index + 1 < args.size()) {
+      double value = 0.0;
+      if (!parse_double(next(), &value)) {
+        std::cerr << "invalid --elo\n";
+        return 2;
+      }
+      elo = value;
+    } else if (arg == "--tactics" && index + 1 < args.size()) {
+      const std::string text = next();
+      const std::size_t slash = text.find('/');
+      if (slash == std::string::npos ||
+          !parse_unsigned(text.substr(0, slash), &tactics_passed.emplace()) ||
+          !parse_unsigned(text.substr(slash + 1), &tactics_total.emplace())) {
+        std::cerr << "invalid --tactics (expected PASSED/TOTAL)\n";
+        return 2;
+      }
+    } else {
+      std::cerr << "unknown ledger argument: " << arg << '\n';
+      return 2;
+    }
+  }
+  if (file_path.empty()) {
+    std::cerr << "ledger requires --file FILE\n";
+    return 2;
+  }
+  if (!add) {
+    std::string error;
+    const auto contents = scent::read_ledger(file_path, &error);
+    if (!contents.has_value()) {
+      std::cerr << "failed to read " << file_path << ": " << error << '\n';
+      return 1;
+    }
+    std::cout << *contents;
+    return 0;
+  }
+  if (date.empty()) {
+    const std::time_t now = std::time(nullptr);
+    const std::tm* utc = std::gmtime(&now);
+    if (utc != nullptr) {
+      char buffer[16];
+      if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", utc) != 0) {
+        date = buffer;
+      }
+    }
+  }
+  scent::LedgerRecord record;
+  record.date = date;
+  record.concept_name = concept_name;
+  record.feature_group = feature_group;
+  record.parent = parent;
+  record.cp_mae = cp_mae;
+  record.tactics_passed = tactics_passed;
+  record.tactics_total = tactics_total;
+  record.elo = elo;
+  record.verdict = verdict;
+  record.notes = notes;
+  std::string error;
+  if (!scent::append_ledger_record(file_path, record, &error)) {
+    std::cerr << "failed to append ledger record: " << error << '\n';
+    return 1;
+  }
+  std::cout << "appended ledger record for " << record.concept_name << '\n';
+  return 0;
+}
+
 int command_residual(const std::vector<std::string>& args) {
   std::string net_path;
   std::string data_path;
@@ -707,6 +835,9 @@ int main(int argc, char** argv) {
   }
   if (command == "residual") {
     return command_residual(args);
+  }
+  if (command == "ledger") {
+    return command_ledger(args);
   }
   if (command == "--help" || command == "help" || command == "-h") {
     print_usage(std::cout);
