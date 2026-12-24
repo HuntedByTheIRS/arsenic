@@ -136,6 +136,38 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(metrics["reported_positions_per_second"], 7_000_000)
         self.assertEqual(metrics["checkpoints_saved"], 1)
 
+    def test_tactics_output_pass_and_fail(self) -> None:
+        passed = teacher_loop.parse_tactics_output(
+            "PASS  1. back-rank rook mate: bestmove a1a8 (mate 1)\n"
+            "Summary: 28 passed, 0 failed of 28 in 1.0s\n"
+            "Gate: PASS\n"
+        )
+        self.assertTrue(passed["passed"])
+        self.assertEqual(passed["gate"], "PASS")
+        self.assertEqual(passed["passed_positions"], 28)
+        self.assertEqual(passed["failed"], 0)
+        self.assertEqual(passed["failed_positions"], [])
+
+        failed = teacher_loop.parse_tactics_output(
+            "FAIL 20. Rudim loss 4dk7BLDt: 12...c5 blunder: "
+            "bestmove c6c5 is forbidden, allowed e6e5/h7h6 (cp 26)\n"
+            "Summary: 27 passed, 1 failed of 28 in 1.0s\n"
+            "Gate: FAIL\n"
+        )
+        self.assertFalse(failed["passed"])
+        self.assertEqual(failed["gate"], "FAIL")
+        self.assertEqual(failed["failed"], 1)
+        self.assertEqual(
+            failed["failed_positions"],
+            [
+                {
+                    "index": 20,
+                    "name": "Rudim loss 4dk7BLDt: 12...c5 blunder",
+                    "detail": "bestmove c6c5 is forbidden, allowed e6e5/h7h6 (cp 26)",
+                }
+            ],
+        )
+
     def test_make_validation_output(self) -> None:
         metrics = teacher_loop.parse_make_validation_output(
             "wrote 20 positions to /tmp/val.txt (sha256 deadbeef, matched 3 lines)\n"
@@ -306,6 +338,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(command[command.index("--sprt") + 1], "0.0")
         self.assertEqual(command[command.index("--sprt") + 2], "10.0")
 
+    def test_tactics_command_uses_eval_file_and_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config, _ = self.make_config(
+                temporary, "--tactics-depth", "10", "--tactics-timeout", "12.5"
+            )
+            candidate = Path(temporary) / "candidate.nnue"
+            tool = Path(temporary) / "tools" / "tactics.py"
+            command = teacher_loop.build_tactics_command(config, candidate, tool)
+        self.assertEqual(command[0], str(Path(temporary) / "python"))
+        self.assertEqual(command[1], str(tool))
+        self.assertEqual(command[command.index("--engine") + 1],
+                         str(Path(temporary) / "arsenic"))
+        self.assertEqual(command[command.index("--eval-file") + 1], str(candidate))
+        self.assertEqual(command[command.index("--depth") + 1], "10")
+        self.assertEqual(command[command.index("--timeout") + 1], "12.5")
+
+    def test_resolve_tactics_tool_default_and_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tool = teacher_loop.resolve_tactics_tool(None, root)
+            self.assertEqual(tool, root / "tools" / "tactics.py")
+            explicit = root / "custom_tactics.py"
+            self.assertEqual(
+                teacher_loop.resolve_tactics_tool(explicit, root), explicit
+            )
+
+    def test_validate_config_rejects_bad_tactics_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config, _ = self.make_config(temporary, "--tactics-depth", "0")
+            parser = teacher_loop.build_parser()
+            with self.assertRaises(SystemExit):
+                teacher_loop.validate_config(config, parser)
+            config, _ = self.make_config(temporary, "--tactics-timeout", "0")
+            with self.assertRaises(SystemExit):
+                teacher_loop.validate_config(config, parser)
+
     def test_gate_tool_prefers_tools_gate_py_when_present(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -327,10 +395,16 @@ class CommandTests(unittest.TestCase):
 class FakeRunner:
     """Create the artifacts each script would produce and echo its summary."""
 
-    def __init__(self, decisions: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        decisions: list[str] | None = None,
+        tactics_results: list[bool] | None = None,
+    ) -> None:
         self.commands: list[list[str]] = []
         self.decisions = list(decisions or ["accept_h1"])
         self.match_index = 0
+        self.tactics_results = list(tactics_results or [True])
+        self.tactics_index = 0
 
     def __call__(self, command: list[str], log_path: Path):
         self.commands.append([str(part) for part in command])
@@ -439,6 +513,30 @@ class FakeRunner:
                 "clipped_10000=0\n"
             )
             return 0, text, 0.2
+        if script == "tactics.py":
+            passed = self.tactics_results[
+                min(self.tactics_index, len(self.tactics_results) - 1)
+            ]
+            self.tactics_index += 1
+            if passed:
+                text = (
+                    f"Engine: {option('--engine')}, depth {option('--depth')}, "
+                    f"options: EvalFile={option('--eval-file')}\n"
+                    "PASS  1. back-rank rook mate: bestmove a1a8 (mate 1)\n"
+                    "Summary: 28 passed, 0 failed of 28 in 0.5s\n"
+                    "Gate: PASS\n"
+                )
+                return 0, text, 0.2
+            text = (
+                f"Engine: {option('--engine')}, depth {option('--depth')}, "
+                f"options: EvalFile={option('--eval-file')}\n"
+                "PASS  1. back-rank rook mate: bestmove a1a8 (mate 1)\n"
+                "FAIL 20. Rudim loss 4dk7BLDt: 12...c5 blunder: "
+                "bestmove c6c5 is forbidden, allowed e6e5/h7h6 (cp 26)\n"
+                "Summary: 27 passed, 1 failed of 28 in 0.5s\n"
+                "Gate: FAIL\n"
+            )
+            return 1, text, 0.2
         if script in ("match.py", "gate.py"):
             decision = self.decisions[min(self.match_index, len(self.decisions) - 1)]
             self.match_index += 1
@@ -547,6 +645,24 @@ class PipelineTests(unittest.TestCase):
             )
             self.assertEqual(first["match"]["decision"], "accept_h1")
             self.assertEqual(second["match"]["decision"], "accept_h0")
+            self.assertTrue(first["tactics"]["passed"])
+            self.assertEqual(first["tactics"]["gate"], "PASS")
+            self.assertEqual(first["tactics"]["failed_positions"], [])
+            self.assertEqual(first["tactics"]["depth"], 12)
+            self.assertIn("--eval-file", first["tactics"]["command"])
+            self.assertIn(
+                str(first_candidate),
+                first["tactics"]["command"],
+            )
+            tactics_command = next(
+                command
+                for command in runner.commands
+                if Path(command[1]).name == "tactics.py"
+            )
+            self.assertEqual(
+                tactics_command[tactics_command.index("--eval-file") + 1],
+                str(first_candidate),
+            )
 
             iter_dir = temporary / "work" / "iter_000"
             for name in (
@@ -559,6 +675,7 @@ class PipelineTests(unittest.TestCase):
                 "train.log",
                 "validate_candidate.log",
                 "match.log",
+                "tactics.log",
             ):
                 self.assertTrue((iter_dir / name).is_file(), name)
             summary_path = temporary / "work" / "teacher_loop.json"
@@ -586,6 +703,102 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(
                 Path(summary["final_base_net"]), temporary / "base.nnue"
             )
+
+    def test_tactics_gate_failure_blocks_promotion(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temporary = Path(temp)
+            config = self.make_config(
+                temporary,
+                "--sprt",
+                "0",
+                "10",
+                "--match-games",
+                "100",
+            )
+            runner = FakeRunner(["accept_h1"], tactics_results=[False])
+            summary = teacher_loop.run_loop(config, runner)
+            record = summary["iterations"][0]
+            self.assertFalse(record["promoted"])
+            self.assertTrue(record["match"]["match_passed"])
+            self.assertFalse(record["match"]["tactics_passed"])
+            self.assertEqual(record["match"]["verdict"], "rejected")
+            self.assertEqual(
+                Path(record["next_base_net"]), temporary / "base.nnue"
+            )
+            self.assertEqual(
+                Path(summary["final_base_net"]), temporary / "base.nnue"
+            )
+            tactics = record["tactics"]
+            self.assertFalse(tactics["passed"])
+            self.assertEqual(tactics["verdict"], "failed")
+            self.assertEqual(tactics["gate"], "FAIL")
+            self.assertEqual(tactics["returncode"], 1)
+            self.assertEqual(
+                tactics["failed_positions"],
+                [
+                    {
+                        "index": 20,
+                        "name": "Rudim loss 4dk7BLDt: 12...c5 blunder",
+                        "detail": (
+                            "bestmove c6c5 is forbidden, allowed e6e5/h7h6 (cp 26)"
+                        ),
+                    }
+                ],
+            )
+            iter_dir = temporary / "work" / "iter_000"
+            self.assertTrue((iter_dir / "tactics.log").is_file())
+            saved = json.loads(
+                (iter_dir / "iteration.json").read_text(encoding="utf-8")
+            )
+            self.assertFalse(saved["promoted"])
+            self.assertFalse(saved["tactics"]["passed"])
+            self.assertEqual(
+                saved["tactics"]["failed_positions"],
+                tactics["failed_positions"],
+            )
+            self.assertEqual(saved["tactics"]["command"], tactics["command"])
+            self.assertEqual(saved["tactics"]["log"], str(iter_dir / "tactics.log"))
+            self.assertIn("--eval-file", saved["tactics"]["command"])
+            self.assertNotIn(
+                str(temporary / "work" / "iter_000" / "candidate.nnue"),
+                str(Path(summary["final_base_net"])),
+            )
+
+    def test_tactics_gate_failure_stops_chain_on_gate_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temporary = Path(temp)
+            config = self.make_config(
+                temporary,
+                "--iterations",
+                "2",
+                "--stop-on-gate-fail",
+                "--sprt",
+                "0",
+                "10",
+            )
+            runner = FakeRunner(
+                ["accept_h1", "accept_h1"], tactics_results=[False, True]
+            )
+            summary = teacher_loop.run_loop(config, runner)
+            self.assertEqual(len(summary["iterations"]), 1)
+            self.assertFalse(summary["iterations"][0]["promoted"])
+            self.assertEqual(
+                Path(summary["final_base_net"]), temporary / "base.nnue"
+            )
+
+    def test_tactics_pass_requires_match_gate_too(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            temporary = Path(temp)
+            config = self.make_config(
+                temporary, "--sprt", "0", "10", "--match-games", "100"
+            )
+            runner = FakeRunner(["accept_h0"], tactics_results=[True])
+            summary = teacher_loop.run_loop(config, runner)
+            record = summary["iterations"][0]
+            self.assertFalse(record["promoted"])
+            self.assertTrue(record["tactics"]["passed"])
+            self.assertFalse(record["match"]["match_passed"])
+            self.assertEqual(record["match"]["decision"], "accept_h0")
 
     def test_provided_validation_set_runs_overlap_check(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

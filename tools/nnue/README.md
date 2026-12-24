@@ -326,7 +326,7 @@ Use `--games`, `--workers`, `--hidden`, and `--epochs` to change the run, for ex
 
 ## Network-teacher self-play loop
 
-`tools/nnue/teacher_loop.py` runs a network-as-teacher loop. Each iteration plays shallow self-play games with the current teacher network, labels sampled positions with a deeper search of the same network, decodes and curates the data, trains a fresh TROXNNUE v4 512-hidden network, exports it, validates both the teacher and the candidate on a no-overlap deep-labeled held-out set, and gates the candidate against the teacher with an STC SPRT match. When the gate accepts H1 (ELO above 0 by the SPRT bounds), the candidate becomes the teacher for the next iteration; otherwise the previous teacher stays.
+`tools/nnue/teacher_loop.py` runs a network-as-teacher loop. Each iteration plays shallow self-play games with the current teacher network, labels sampled positions with a deeper search of the same network, decodes and curates the data, trains a fresh TROXNNUE v4 512-hidden network, exports it, validates both the teacher and the candidate on a no-overlap deep-labeled held-out set, runs the loss-derived `tools/tactics.py` gate against the candidate through `EvalFile`, and gates it against the teacher with an STC SPRT match. The candidate is promoted only when the tactics gate reports `Gate: PASS` with exit code 0 and the match gate accepts H1. A tactics failure keeps the previous teacher even when the match accepts; `--stop-on-gate-fail` ends the chain when either gate rejects the candidate.
 
 The driver uses the established recipe: depth 4 play, depth 6 labels, 32 positions per game, `tools/openings_random.txt`, 8 random plies and 20/1000 random moves after the opening, ARSP output, dedup by board key, removal of the +/-10000 mate clip, shuffle with seed 1, and on-the-fly mirroring by the trainer. The trainer settings are v4, 512 hidden, 8 output buckets, batch 16384, cosine decay from 0.001 to 0.00001, eval scale 400, and WDL blend 0.0. The ARSP records store game results and the trainer supports `--wdl`, but the 2026-12-21 tuning study above measured that blending the result into self-play score labels at 0.05 or more raised held-out loss and cp error, so the loop keeps `--wdl 0.0`. Eval scale, learning rate, and WDL are command-line flags if later data calls for a different blend.
 
@@ -355,11 +355,11 @@ The pilot driver command, run from the repository root with the release binaries
 
 The recorded pilot ran in a separate git worktree sharing the main build outputs, so it passed the tool paths explicitly; the defaults resolve to the same locations in a normal checkout.
 
-The driver writes each artifact under `WORK_DIR/iter_NNN/`: `generated.arsp`, `generated.data`, `curated.data`, `curation.json`, `recipe.json`, `bullet/<net-id>-<superbatches>/quantised.bin`, `candidate.nnue`, `val_deep_disjoint.txt`, `val_deep_stats.json`, `val_overlap.json`, `validate_base.log`, `validate_candidate.log`, `match.log`, and `iteration.json`. Every step also stores its exact subprocess command, wall time, and output in `step_<name>.json` and `<name>.log`, and `WORK_DIR/teacher_loop.json` holds the per-iteration record and final teacher path. Rerunning with the same command reuses steps whose command, inputs, and outputs match, and `--force` discards the iteration directory.
+The driver writes each artifact under `WORK_DIR/iter_NNN/`: `generated.arsp`, `generated.data`, `curated.data`, `curation.json`, `recipe.json`, `bullet/<net-id>-<superbatches>/quantised.bin`, `candidate.nnue`, `val_deep_disjoint.txt`, `val_deep_stats.json`, `val_overlap.json`, `validate_base.log`, `validate_candidate.log`, `tactics.log`, `match.log`, and `iteration.json`. Every step also stores its exact subprocess command, wall time, and output in `step_<name>.json` and `<name>.log`, and `WORK_DIR/teacher_loop.json` holds the per-iteration record and final teacher path. `iteration.json` records the tactics gate command, log, pass/fail verdict, counts, and each failed position with its index, name, and detail. Rerunning with the same command reuses steps whose command, inputs, and outputs match, and `--force` discards the iteration directory.
 
 The held-out set is rebuilt from the `tools/nnue/val_deep.json` recipe (600 games, seed 900001, depth 4 play and depth 6 HCE labels, 4096-line openings, 20/1000 random moves), then filtered by board key and horizontal mirror against the iteration's curated training pool with `make_validation_set.py --allow-mismatch --mirror-disjoint`, because the trainer mirrors positions on the fly. `check_overlap.py` verifies zero matched lines and the driver refuses a validation set with overlap unless `--allow-validation-overlap` is passed. A fixed set can be supplied with `--val FILE`; its overlap is still checked and recorded.
 
-The training target comes from `recipe.py`. The default `--profile low-data` selects `min(330M, max(4M, 10 * N + 3.5M))` for pools up to 8M curated positions. For larger pools pass `--profile default --target-positions 330000000`, which matches the public-dataset recipe; `recipe.json` records the computed superbatches and batches per superbatch. Pass `--iterations N` to run a chain of iterations; iteration seeds are `--seed + iteration`. `--stop-on-gate-fail` ends the chain when the gate rejects a candidate.
+The training target comes from `recipe.py`. The default `--profile low-data` selects `min(330M, max(4M, 10 * N + 3.5M))` for pools up to 8M curated positions. For larger pools pass `--profile default --target-positions 330000000`, which matches the public-dataset recipe; `recipe.json` records the computed superbatches and batches per superbatch. The tactics gate uses `tools/tactics.py` with the candidate `--eval-file`; `--tactics-depth` defaults to 12, `--tactics-timeout` is the per-position bestmove timeout in seconds and defaults to 30, and `--tactics-tool PATH` overrides the gate script path. Pass `--iterations N` to run a chain of iterations; iteration seeds are `--seed + iteration`. `--stop-on-gate-fail` ends the chain when any gate rejects a candidate.
 
 For a 100M+ position run, scale the generation workers to the available cores and use the default profile with the 330M training target:
 
@@ -380,7 +380,7 @@ At the measured pilot rate of 380.2 positions per second with 4 workers and 31.4
 
 ### Pilot iteration
 
-A bounded pilot ran on 2026-12-22 on the RTX 5070 Ti host with 4 CPU workers, 4 GPU threads, and release binaries. It used `--wdl 0.0`, the measured choice from the earlier self-play tuning study. The candidate trained from scratch on 178k positions is much weaker than the base network trained on the 32.4M-position public dataset, so the gate rejected it and kept the base network.
+A bounded pilot ran on 2026-12-22 on the RTX 5070 Ti host with 4 CPU workers, 4 GPU threads, and release binaries. It used `--wdl 0.0`, the measured choice from the earlier self-play tuning study. The candidate trained from scratch on 178k positions is much weaker than the base network trained on the 32.4M-position public dataset, so the gate rejected it and kept the base network. The pilot ran before the tactics gate was added; current runs also execute `tools/tactics.py --eval-file` on every candidate and require both gates to pass for promotion.
 
 | Stage | Result |
 | --- | --- |
@@ -438,7 +438,14 @@ python3 tools/match.py --a build/arsenic/arsenic --b build/arsenic/arsenic \
   --b-option "EvalFile=build/nnue/my-net.nnue"
 ```
 
-Pass the result to `submit --match-result "..."` so reviewers see it. Promotion from `/admin/nnue` asks the administrator to confirm the network was tested in a match.
+Pass the result to `submit --match-result "..."` so reviewers see it. Promotion from `/admin/nnue` asks the administrator to confirm both that the network was tested in a match and that the tactics gate passed. Run the gate with the candidate network before promotion:
+
+```bash
+python3 tools/tactics.py --engine build/arsenic/arsenic \
+  --eval-file build/nnue/my-net.nnue --depth 12
+```
+
+Require exit code 0 and `Gate: PASS`; any forbidden-move failure or engine error blocks promotion.
 
 ## Submitting a network
 
@@ -452,7 +459,7 @@ Create an account and a worker key on Trioxide Test. The account must be active;
   --match-result "200 games vs embedded, YOUR SCORE AND ELO"
 ```
 
-`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and metadata. The tool prints the review status URL, and "My NNUE submissions" on the account page shows each submission's status and reviewer note. Pending and rejected networks stay private. Accepted networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue` after confirming a match test; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory and local data directory, removes the potential copy, and records the contributor and promoting administrator. Rejected and pending networks are removed from `potential/`. Trioxide Test has no distributed NNUE trainer; training runs offline in the contributor's checkout. The Trioxide Test validator accepts TROXNNUE v1, v2, v4, and v5 submissions; v5 submissions record their king bucket count and layout in submission and promotion metadata.
+`--key` defaults to the `TTEST_WORKER_KEY` environment variable. The upload goes to `POST /api/nnue/submit` as JSON with base64 encoded network bytes and metadata. The tool prints the review status URL, and "My NNUE submissions" on the account page shows each submission's status and reviewer note. Pending and rejected networks stay private. Accepted networks are published for review at `arsenic-nnue/potential/arsenic-<username>-<timestamp>.nnue`, while the `arsenic-nnue` root holds official releases. Signed-in administrators review submissions at `/admin/nnue`, download the network for testing, open the potential copy, write an accept or reject note, and reopen decisions when needed. Accepted networks can be promoted from `/admin/nnue` after confirming both a match test and a passing `tools/tactics.py` gate; promotion writes a new official `arsenic.nnue`, `arsenic-v<N>.nnue`, `weights-v<N>.npz`, and `manifest.json` to the publish directory and local data directory, removes the potential copy, records the contributor and promoting administrator, and stores the match and tactics confirmation in the manifest `promotion_evidence` and audit log. Rejected and pending networks are removed from `potential/`. Trioxide Test has no distributed NNUE trainer; training runs offline in the contributor's checkout. The Trioxide Test validator accepts TROXNNUE v1, v2, v4, and v5 submissions; v5 submissions record their king bucket count and layout in submission and promotion metadata.
 
 ## File format
 

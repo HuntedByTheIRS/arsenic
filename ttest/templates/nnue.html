@@ -89,7 +89,7 @@
     <dl class="config-list">
       <dt>Requirements</dt><dd>Python 3 for <code>python3 build.py net</code> and the helper, Rust and Cargo with the CUDA toolkit for Bullet training, NumPy for export, inspection, and submission, and a built Arsenic binary for testing</dd>
       <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> with a manifest; rerunning it appends only new shards. ARSP is the only stored and downloaded format. Local <code>datagen</code> remains available for extra positions.</dd>
-      <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases. Track status on your account page.</dd>
+      <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases after confirming both a match test and a passing <code>tools/tactics.py</code> gate. Track status on your account page.</dd>
     </dl>
   </section>
 </div>
@@ -164,7 +164,10 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --openings tools/openings_random.txt \
   --a-option "EvalFile=&lt;embedded&gt;" \
   --b-option "EvalFile=build/nnue/my-net.nnue"</code></div>
-        <p>Compare the candidate against the embedded network at the same time control or depth. Validation loss depends on each training dataset and split, so do not compare it across different submissions. Record the match result and use it when submitting.</p>
+        <p>Compare the candidate against the embedded network at the same time control or depth, then run the tactics gate with the candidate network and require <code>Gate: PASS</code>. Validation loss depends on each training dataset and split, so do not compare it across different submissions. Record the match result and tactics gate result, and use them when submitting.</p>
+        <div class="code-copy"><code>python3 tools/tactics.py \
+  --engine build/arsenic/arsenic \
+  --eval-file build/nnue/my-net.nnue --depth 12</code></div>
       </div>
     </div>
     <div class="step">

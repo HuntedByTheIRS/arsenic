@@ -1137,10 +1137,16 @@ class TTestService:
     def promote_nnue_candidate(
         self, candidate_id: int, actor: dict[str, Any],
         note: str = "", ip: str = "", verified: bool = False,
+        tactics_verified: bool = False,
     ) -> dict[str, Any]:
         if not verified:
             raise ServiceError(
                 400, "confirm that you tested this network in a match before promoting it"
+            )
+        if not tactics_verified:
+            raise ServiceError(
+                400,
+                "confirm that the tactics gate passed for this network before promoting it",
             )
         row = self.db.nnue_candidate_by_id(candidate_id)
         if row is None:
@@ -1225,6 +1231,11 @@ class TTestService:
             parent_sha256=str(metadata.get("parent_sha256") or ""),
             lineage=metadata.get("lineage") or None,
         )
+        manifest["promotion_evidence"] = {
+            "match_verified": True,
+            "tactics_gate_passed": True,
+            "tactics_tool": "tools/tactics.py",
+        }
         manifest_text = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
         publish_error = self._write_nnue_artifacts(
             version, blob, weights_blob, manifest_text
@@ -1262,6 +1273,7 @@ class TTestService:
         self.audit(
             str(actor["username"]), "nnue.promote",
             f"candidate #{candidate_id} {row['filename']} -> official v{version}"
+            " [match verified, tactics gate passed]"
             + (f" ({note})" if note else ""),
             ip, int(actor["id"]), now,
         )

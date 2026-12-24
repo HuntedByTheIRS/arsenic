@@ -299,9 +299,13 @@ def nnue_candidate_promote(candidate_id: int):
     verified = request.form.get("verified", "").strip().lower() in (
         "1", "on", "true", "yes"
     )
+    tactics_verified = request.form.get("tactics_verified", "").strip().lower() in (
+        "1", "on", "true", "yes"
+    )
     try:
         manifest = svc.promote_nnue_candidate(
-            candidate_id, g.user, note, client_ip(), verified=verified
+            candidate_id, g.user, note, client_ip(), verified=verified,
+            tactics_verified=tactics_verified,
         )
     except ServiceError as error:
         flash(error.message, "error")
