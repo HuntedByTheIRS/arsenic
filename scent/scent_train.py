@@ -14,6 +14,10 @@ quantized SCENT file with the same anchor table.
 This is a prototype for measuring the SCENT idea, not a match-strength
 recipe yet.  Default training uses sigmoid L1 loss at the network eval
 scale, matching the current TROXNNUE trainer convention.
+
+Requirements: PyTorch (CUDA optional; not in tools/nnue/requirements.txt).
+The template must have eval_scale_permille zero, as the default SCENT file
+does; the prototype does not read the anchor snapshot scale.
 """
 
 from __future__ import annotations
@@ -171,54 +175,91 @@ class Template:
             for block in self.concepts
         )
 
-    def export(self, model: "ScentModel", path: Path) -> None:
+    def quantized_blocks(self, model: "ScentModel") -> dict[int, dict]:
         weights = model.weights_cpu()
+        blocks: dict[int, dict] = {}
+        for index, block in enumerate(self.concepts):
+            hidden = block["hidden"]
+            if hidden == 0:
+                continue
+            off = block["row_offset"]
+            count = block["row_count"]
+            concept_offset = self.hidden_offsets[index]
+            feature_weights = np.rint(
+                weights["feature_weights"][
+                    off : off + count, concept_offset : concept_offset + hidden
+                ]
+                * QA
+            )
+            feature_weights = np.clip(feature_weights, -32768, 32767).astype("<i2")
+            feature_bias = np.rint(
+                weights["feature_bias"][concept_offset : concept_offset + hidden] * QA
+            )
+            feature_bias = np.clip(feature_bias, -32768, 32767).astype("<i2")
+            output_weights = np.rint(
+                weights["output_weights"][index].reshape(
+                    self.output_buckets, 2 * hidden
+                )
+                * QB
+            )
+            output_weights = np.clip(output_weights, -32768, 32767).astype("<i2")
+            output_bias = np.rint(weights["output_bias"][index] * QA * QB)
+            output_bias = np.clip(
+                output_bias, -2147483648, 2147483647
+            ).astype("<i4")
+            blocks[index] = {
+                "feature_bias": feature_bias,
+                "feature_weights": feature_weights,
+                "output_bias": output_bias,
+                "output_weights": output_weights,
+            }
+        return blocks
+
+    def export(self, model: "ScentModel", path: Path) -> None:
         data = bytearray(self.raw)
-        with torch.no_grad():
-            for index, block in enumerate(self.concepts):
-                hidden = block["hidden"]
-                if hidden == 0:
-                    continue
-                off = block["row_offset"]
-                count = block["row_count"]
-                concept_offset = self.hidden_offsets[index]
-                feature_weights = np.rint(
-                    weights["feature_weights"][off : off + count, concept_offset : concept_offset + hidden] * QA
-                )
-                feature_weights = np.clip(feature_weights, -32768, 32767).astype("<i2")
-                feature_bias = np.rint(
-                    weights["feature_bias"][concept_offset : concept_offset + hidden] * QA
-                )
-                feature_bias = np.clip(feature_bias, -32768, 32767).astype("<i2")
-                output_weights = np.rint(
-                    weights["output_weights"][index].reshape(
-                        self.output_buckets, 2 * hidden
-                    )
-                    * QB
-                )
-                output_weights = np.clip(output_weights, -32768, 32767).astype("<i2")
-                output_bias = np.rint(
-                    weights["output_bias"][index] * QA * QB
-                )
-                output_bias = np.clip(output_bias, -2147483648, 2147483647).astype("<i4")
-                data[
-                    block["feature_bias_offset"] : block["feature_bias_offset"] + 2 * hidden
-                ] = feature_bias.tobytes()
-                data[
-                    block["feature_weights_offset"] : block["feature_weights_offset"]
-                    + 2 * count * hidden
-                ] = feature_weights.tobytes()
-                data[
-                    block["output_bias_offset"] : block["output_bias_offset"]
-                    + 4 * self.output_buckets
-                ] = output_bias.tobytes()
-                data[
-                    block["output_weights_offset"] : block["output_weights_offset"]
-                    + 2 * self.output_buckets * 2 * hidden
-                ] = output_weights.tobytes()
+        for index, arrays in self.quantized_blocks(model).items():
+            block = self.concepts[index]
+            hidden = block["hidden"]
+            count = block["row_count"]
+            data[
+                block["feature_bias_offset"] : block["feature_bias_offset"]
+                + 2 * hidden
+            ] = arrays["feature_bias"].tobytes()
+            data[
+                block["feature_weights_offset"] : block["feature_weights_offset"]
+                + 2 * count * hidden
+            ] = arrays["feature_weights"].tobytes()
+            data[
+                block["output_bias_offset"] : block["output_bias_offset"]
+                + 4 * self.output_buckets
+            ] = arrays["output_bias"].tobytes()
+            data[
+                block["output_weights_offset"] : block["output_weights_offset"]
+                + 2 * self.output_buckets * 2 * hidden
+            ] = arrays["output_weights"].tobytes()
         checksum = fnv1a(data[:-4])
         struct.pack_into("<I", data, len(data) - 4, checksum)
         path.write_bytes(data)
+
+    def verify_export(self, model: "ScentModel", path: Path) -> Template:
+        exported = Template(path)
+        if exported.header != self.header or exported.total_hidden != self.total_hidden:
+            raise SystemExit(f"{path}: exported header does not match template")
+        expected = self.quantized_blocks(model)
+        for index, arrays in expected.items():
+            block = exported.concepts[index]
+            checks = (
+                ("feature_bias", np.int16),
+                ("feature_weights", np.int32),
+                ("output_bias", np.int32),
+                ("output_weights", np.int32),
+            )
+            for name, dtype in checks:
+                if not np.array_equal(arrays[name].astype(dtype), block[name]):
+                    raise SystemExit(
+                        f"{path}: exported {block['name']} {name} does not match"
+                    )
+        return exported
 
 
 def parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
@@ -326,7 +367,13 @@ class Dataset:
                 if len(parts) < 2:
                     raise SystemExit(f"{path}:{line_number}: expected FEN | score")
                 fen = parts[0].strip()
-                score = float(parts[1].strip())
+                try:
+                    score = float(int(parts[1].strip()))
+                except ValueError as error:
+                    raise SystemExit(
+                        f"{path}:{line_number}: expected an integer centipawn score; "
+                        "convert probability or result datasets before training"
+                    ) from error
                 if abs(score) >= mate_threshold:
                     skipped_mate += 1
                     continue
@@ -421,7 +468,9 @@ class ScentModel(nn.Module):
                 )
             )
             self.out_b.append(
-                nn.Parameter(torch.zeros(template.output_buckets))
+                nn.Parameter(
+                    torch.zeros(template.output_buckets), requires_grad=False
+                )
             )
         if template.has_weights():
             self.load_template_weights()
@@ -463,11 +512,10 @@ class ScentModel(nn.Module):
                         / QB
                     )
                 )
-                self.out_b[index].copy_(
-                    torch.from_numpy(
-                        block["output_bias"].astype(np.float32) / (QA * QB)
-                    )
-                )
+                # v1 fixes concept output biases at zero. A shared bias gradient
+                # makes every per-concept bias train identically and breaks
+                # attribution; anchors already carry constant offsets.
+                self.out_b[index].zero_()
 
     def forward(
         self,
@@ -581,18 +629,39 @@ def quantized_drift(
         offset = template.hidden_offsets[index]
         start = block["row_offset"]
         count = block["row_count"]
-        feature_weights_q[start : start + count, offset : offset + hidden] = np.rint(
-            weights["feature_weights"][start : start + count, offset : offset + hidden]
-            * QA
+        feature_weights_q[start : start + count, offset : offset + hidden] = np.clip(
+            np.rint(
+                weights["feature_weights"][
+                    start : start + count, offset : offset + hidden
+                ]
+                * QA
+            ),
+            -32768,
+            32767,
         ).astype(np.int64)
-        feature_bias_q[offset : offset + hidden] = np.rint(
-            weights["feature_bias"][offset : offset + hidden] * QA
+        feature_bias_q[offset : offset + hidden] = np.clip(
+            np.rint(weights["feature_bias"][offset : offset + hidden] * QA),
+            -32768,
+            32767,
         ).astype(np.int64)
         output_weights_q.append(
-            np.rint(weights["output_weights"][index].reshape(template.output_buckets, 2, hidden) * QB).astype(np.int64)
+            np.clip(
+                np.rint(
+                    weights["output_weights"][index].reshape(
+                        template.output_buckets, 2, hidden
+                    )
+                    * QB
+                ),
+                -32768,
+                32767,
+            ).astype(np.int64)
         )
         output_bias_q.append(
-            np.rint(weights["output_bias"][index] * QA * QB).astype(np.int64)
+            np.clip(
+                np.rint(weights["output_bias"][index] * QA * QB),
+                -2147483648,
+                2147483647,
+            ).astype(np.int64)
         )
     device = next(model.parameters()).device
     idx_stm = torch.from_numpy(dataset.stm[indices].astype(np.int64))
@@ -636,7 +705,11 @@ def quantized_drift(
         total = trunc_div(total, OUTPUT_DENOMINATOR)
         bounds = torch.tensor(block["bounds"], dtype=torch.int64)[bucket]
         quant = torch.clamp(total, -bounds, bounds).to(torch.float32)
-        quant = quant * (~kpk).to(torch.float32)
+        active = torch.tensor(
+            [(block["active_buckets"] >> int(value)) & 1 for value in bucket],
+            dtype=torch.float32,
+        )
+        quant = quant * active * (~kpk).to(torch.float32)
         float_value = float_terms[block["name"]].detach().cpu()
         drift = quant - float_value
         report[block["name"]] = {
@@ -695,7 +768,9 @@ def main() -> int:
     device = torch.device(args.device)
     model = ScentModel(template, args.seed, args.init_scale).to(device)
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=args.lr, weight_decay=args.weight_decay
+        [parameter for parameter in model.parameters() if parameter.requires_grad],
+        lr=args.lr,
+        weight_decay=args.weight_decay,
     )
     stm_t = torch.from_numpy(dataset.stm)
     ntm_t = torch.from_numpy(dataset.ntm)
@@ -825,9 +900,10 @@ def main() -> int:
             )
         metrics["quantization_drift"] = drift
     template.export(model, args.out)
+    template.verify_export(model, args.out)
     metrics["output"] = str(args.out)
     metrics["best_validation_cp_mae"] = best_mae
-    print(f"wrote {args.out}")
+    print(f"wrote {args.out} (readback verified)")
     if args.metrics is not None:
         args.metrics.write_text(json.dumps(metrics, indent=2))
     return 0
