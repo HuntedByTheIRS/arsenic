@@ -2,6 +2,18 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.8
+
+### Added
+
+- SCENT file format version 2 writes verified anchor snapshot metadata and rejects truncated or oversized arrays before allocation; the loader checks nonzero feature rows for nonzero hidden concepts and validates `invariant_mask` and `input_count` (`f6ac8cd`). Stack evaluation checks supplied position identity and detects children with more than eight changed squares, falling back to stateless evaluation instead of returning a stale score. The anchor cache allocates lazily, keys on two full-state signatures instead of a single Zobrist key, and documents one evaluator per thread. `scent audit` now reports anchor-dependent invariants as skipped when the kernel overrides and flags are disabled. The layout and quantization constants live in `scent/include/scent/schema.hpp`, `scent schema` prints them as JSON, and `scent/schema_test.cpp` verifies the default network matches.
+- SCENT tooling alignment (`31df1bb`): anchor datasets carry a versioned `# SCENT_ANCHORS` header with template hash, flags, and anchor schema that the trainer and validator enforce; the validator reads snapshot metadata instead of a fixed offset and gates KPK residuals and scaling on template flags; the trainer validates tactical pair sides and supports `--checkpoint-metric` with validation hinge logging; the Python tools share `scent/scent_schema.py`, and the test workflow runs `scent/tests/schema_parity.py`.
+
+### Changed
+
+- SCENT v1 scope now focuses on a solid foundational structure and refining it for the current version and future improvements. Anchored NPS parity and short-time-control performance gates move to v2; v1 keeps leaf timing and the 2+0.02 match as baselines.
+- Renamed the format, CLI, directory, extensions, magic bytes, TTest manifest fields and routes, helper flags, documentation, and tests to AXCP: `axcp/`, `axcp` binary, `.axcp` shards, `.axcpm` models, `AXCP`/`AXCM`/`AXCPEND` magic, `axcp_*` manifest fields, and `/selfplay/axcp/` routes. Schema 4 and schemas 1 to 3 keep their layouts; old pre-AXCP files and paths are no longer read (`b4b9bdb`).
+
 ## 0.5.7
 
 ### Added
@@ -24,7 +36,6 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Changed
 
-- SCENT v1 scope now focuses on a solid foundational structure and refining it for the current version and future improvements. Anchored NPS parity and short-time-control performance gates move to v2; v1 keeps leaf timing and the 2+0.02 match as baselines.
 - Renamed the format, CLI, directory, extensions, magic bytes, TTest manifest fields and routes, helper flags, documentation, and tests to AXCP: `axcp/`, `axcp` binary, `.axcp` shards, `.axcpm` models, `AXCP`/`AXCM`/`AXCPEND` magic, `axcp_*` manifest fields, and `/selfplay/axcp/` routes. Schema 4 and schemas 1 to 3 keep their layouts; old pre-AXCP files and paths are no longer read (`b4b9bdb`).
 - Trioxide Test reuses the model already published in `axcp/manifest.json` when it appends self-play shards, so an existing schema 2 dataset keeps accepting batches while new datasets start on schema 4 (`43e14bd`).
 - Rebuilt `tools/arsenic_book.bin` from the curated opening tree at Stockfish depth 18 with a 10 cp margin: 1687 entries in 26992 bytes, top-weight mean loss 1.34 cp and worst offered move 23 cp over the 59-line sample, against 14657 entries and 110 moves at or above 50 cp loss in the old Komodo book. `tools/gen_book.py` adds `--openings-limit`, uses the stronger defaults, and makes `--verify` reject banned trap entries (`e808862`).
