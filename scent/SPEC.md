@@ -235,7 +235,7 @@ The anchor snapshot stores the assigned parameter subset, the term assignment ma
 1. Breakdown function with the KPK rule, anchor assignment test (sum equals `evaluate` on mixed, KPK, castling, en passant, promotion positions), and concept table constants in libtrioxide.
 2. Leaf cost prototype: measure HCE breakdown plus a zero-residual block against the current NNUE leaf speed, and record the numbers that set the NPS gate.
 3. SCENT format read and write, inspect, and anchor-only eval that reproduces the handcrafted score. Trace output works before any weights exist.
-4. Block-diagonal accumulator path reusing the existing kernels, int16 guard, and per-block lazy build for inactive buckets.
+4. Block-diagonal accumulator path with runtime-dispatched scalar, SSE4.1, AVX2, and NEON kernels for dual output and row updates, the int16 guard, and a per-block lazy build for inactive buckets.
 5. Trainer support for block masks, bounded residual heads, zero output initialization, concept metrics, and invariant regularizers.
 6. `EvalFile` magic detection, `EvalConceptMask`, `eval trace`, and `scent` CLI tooling, followed by Trioxide Test validation, submission, and promotion changes.
 7. v1 gates, then the interaction decision.
