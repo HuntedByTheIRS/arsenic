@@ -844,7 +844,9 @@ def quantized_drift(
             [(block["active_buckets"] >> int(value)) & 1 for value in bucket],
             dtype=torch.float32,
         )
-        quant = quant * active * (~kpk).to(torch.float32)
+        quant = quant * active
+        if model.kpk_override_enabled:
+            quant = quant * (~kpk).to(torch.float32)
         float_value = float_terms[block["name"]].detach().cpu()
         drift = quant - float_value
         report[block["name"]] = {
