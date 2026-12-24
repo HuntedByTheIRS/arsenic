@@ -436,6 +436,116 @@ class Dataset:
         self.kpk = []
 
 
+class TacticalDataset:
+    def __init__(
+        self,
+        path: Path,
+        template: Template,
+        mate_threshold: float,
+    ) -> None:
+        self.template = template
+        best_stm: list[list[int]] = []
+        best_ntm: list[list[int]] = []
+        best_anchors: list[list[float]] = []
+        best_signs: list[float] = []
+        best_buckets: list[int] = []
+        best_kpk: list[bool] = []
+        other_stm: list[list[int]] = []
+        other_ntm: list[list[int]] = []
+        other_anchors: list[list[float]] = []
+        other_signs: list[float] = []
+        other_buckets: list[int] = []
+        other_kpk: list[bool] = []
+        margins: list[float] = []
+        root_signs: list[float] = []
+
+        def encode(fen: str, anchor_text: str):
+            values = [float(value) for value in anchor_text.split(",")]
+            if len(values) != 9:
+                raise SystemExit(f"{path}: expected 9 anchors in a tactical pair")
+            pieces, white_to_move = parse_fen(fen)
+            if len(pieces) == 0:
+                return None
+            rows_stm = active_rows(pieces, white_to_move)
+            rows_ntm = active_rows(pieces, not white_to_move)
+            if len(rows_stm) > 64 or len(rows_ntm) > 64:
+                return None
+            return (
+                rows_stm,
+                rows_ntm,
+                values[:8],
+                1.0 if white_to_move else -1.0,
+                output_bucket(len(pieces), template.output_buckets),
+                bool(values[8]),
+            )
+
+        with path.open("r", encoding="utf-8") as handle:
+            for line_number, raw_line in enumerate(handle, start=1):
+                line = raw_line.rstrip("\n")
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) < 6:
+                    raise SystemExit(
+                        f"{path}:{line_number}: expected 6 tab-separated fields"
+                    )
+                best_fen, other_fen, sign_text, margin_text, best_anchor, other_anchor = parts[:6]
+                try:
+                    root_sign = float(sign_text)
+                    margin = float(margin_text)
+                except ValueError as error:
+                    raise SystemExit(
+                        f"{path}:{line_number}: bad tactical margin or sign"
+                    ) from error
+                best = encode(best_fen.strip(), best_anchor.strip())
+                other = encode(other_fen.strip(), other_anchor.strip())
+                if best is None or other is None or abs(margin) >= mate_threshold:
+                    continue
+                best_stm.append(best[0])
+                best_ntm.append(best[1])
+                best_anchors.append(best[2])
+                best_signs.append(best[3])
+                best_buckets.append(best[4])
+                best_kpk.append(best[5])
+                other_stm.append(other[0])
+                other_ntm.append(other[1])
+                other_anchors.append(other[2])
+                other_signs.append(other[3])
+                other_buckets.append(other[4])
+                other_kpk.append(other[5])
+                margins.append(float(margin))
+                root_signs.append(root_sign)
+
+        self.count = len(margins)
+        if self.count == 0:
+            self.best_stm = self.best_ntm = self.other_stm = self.other_ntm = np.zeros((0, 1), dtype=np.int32)
+        else:
+            max_rows = max(
+                max(len(rows) for rows in best_stm + other_stm),
+                max(len(rows) for rows in best_ntm + other_ntm),
+            )
+            pad = template.input_count
+            def pack(rows_list: list[list[int]]) -> np.ndarray:
+                array = np.full((len(rows_list), max_rows), pad, dtype=np.int32)
+                for index, rows in enumerate(rows_list):
+                    array[index, : len(rows)] = rows
+                return array
+            self.best_stm = pack(best_stm)
+            self.best_ntm = pack(best_ntm)
+            self.other_stm = pack(other_stm)
+            self.other_ntm = pack(other_ntm)
+        self.best_anchors = np.asarray(best_anchors, dtype=np.float32).reshape(-1, 8)
+        self.best_signs = np.asarray(best_signs, dtype=np.float32)
+        self.best_buckets = np.asarray(best_buckets, dtype=np.int64)
+        self.best_kpk = np.asarray(best_kpk, dtype=bool)
+        self.other_anchors = np.asarray(other_anchors, dtype=np.float32).reshape(-1, 8)
+        self.other_signs = np.asarray(other_signs, dtype=np.float32)
+        self.other_buckets = np.asarray(other_buckets, dtype=np.int64)
+        self.other_kpk = np.asarray(other_kpk, dtype=bool)
+        self.margins = np.asarray(margins, dtype=np.float32)
+        self.root_signs = np.asarray(root_signs, dtype=np.float32)
+
+
 class ScentModel(nn.Module):
     def __init__(
         self,
@@ -448,6 +558,8 @@ class ScentModel(nn.Module):
         self.total_hidden = template.total_hidden
         self.eval_scale = template.eval_scale
         self.eval_scale_permille = template.anchor_eval_scale_permille
+        self.anchors_enabled = bool(template.flags & 1)
+        self.kpk_override_enabled = bool(template.flags & 2)
         generator = torch.Generator().manual_seed(seed)
         rows = template.input_count + 1
         mask = torch.zeros(rows, template.total_hidden)
@@ -549,7 +661,7 @@ class ScentModel(nn.Module):
         residual_total = torch.zeros(batch, device=weights.device)
         for index, block in enumerate(template.concepts):
             slot = template.anchor_slot(block)
-            if slot is not None:
+            if slot is not None and self.anchors_enabled:
                 anchor_total = anchor_total + anchors[:, slot]
             hidden = block["hidden"]
             if hidden == 0:
@@ -572,13 +684,14 @@ class ScentModel(nn.Module):
                 dtype=weights.dtype,
             )
             residual = residual * active
-            residual = residual * (~kpk).to(weights.dtype)
+            if self.kpk_override_enabled:
+                residual = residual * (~kpk).to(weights.dtype)
             residual_terms[block["name"]] = residual
             residual_total = residual_total + residual
         pre_scale = anchor_total + sign * residual_total
-        if self.eval_scale_permille != 0 and self.eval_scale_permille != 1000:
+        if self.anchors_enabled and self.eval_scale_permille != 0 and self.eval_scale_permille != 1000:
             scaled = pre_scale * (self.eval_scale_permille / 1000.0)
-            white_eval = torch.where(kpk, pre_scale, scaled)
+            white_eval = torch.where(kpk, pre_scale, scaled) if self.kpk_override_enabled else scaled
         else:
             white_eval = pre_scale
         return white_eval, residual_terms
@@ -763,6 +876,10 @@ def main() -> int:
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--drift-samples", type=int, default=512)
     parser.add_argument("--metrics", type=Path, default=None)
+    parser.add_argument("--tactics", type=Path, default=None,
+                        help="optional tactical pair file for hinge loss")
+    parser.add_argument("--tactics-weight", type=float, default=0.0,
+                        help="weight of tactical hinge loss")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -802,6 +919,28 @@ def main() -> int:
     bucket_t = torch.from_numpy(dataset.bucket_tensor)
     kpk_t = torch.from_numpy(dataset.kpk_tensor)
 
+    tactical = None
+    tactical_tensors = None
+    if args.tactics is not None and args.tactics_weight > 0.0:
+        tactical = TacticalDataset(args.tactics, template, args.mate_threshold)
+        print(f"loaded {tactical.count} tactical pairs from {args.tactics}")
+        tactical_tensors = {
+            "best_stm": torch.from_numpy(tactical.best_stm),
+            "best_ntm": torch.from_numpy(tactical.best_ntm),
+            "best_anchors": torch.from_numpy(tactical.best_anchors),
+            "best_signs": torch.from_numpy(tactical.best_signs),
+            "best_buckets": torch.from_numpy(tactical.best_buckets),
+            "best_kpk": torch.from_numpy(tactical.best_kpk),
+            "other_stm": torch.from_numpy(tactical.other_stm),
+            "other_ntm": torch.from_numpy(tactical.other_ntm),
+            "other_anchors": torch.from_numpy(tactical.other_anchors),
+            "other_signs": torch.from_numpy(tactical.other_signs),
+            "other_buckets": torch.from_numpy(tactical.other_buckets),
+            "other_kpk": torch.from_numpy(tactical.other_kpk),
+            "margins": torch.from_numpy(tactical.margins),
+            "root_signs": torch.from_numpy(tactical.root_signs),
+        }
+
     def batch_tensors(indices: np.ndarray):
         idx = torch.from_numpy(indices.astype(np.int64))
         return (
@@ -815,6 +954,26 @@ def main() -> int:
                 device=device, dtype=torch.float32
             ),
             scores_t[idx].to(device=device, dtype=torch.float32),
+        )
+
+    def tactical_batch(indices: np.ndarray):
+        idx = torch.from_numpy(indices.astype(np.int64))
+        data = tactical_tensors
+        return (
+            data["best_stm"][idx].to(device=device, dtype=torch.long),
+            data["best_ntm"][idx].to(device=device, dtype=torch.long),
+            data["best_anchors"][idx].to(device=device, dtype=torch.float32),
+            data["best_signs"][idx].to(device=device, dtype=torch.float32),
+            data["best_buckets"][idx].to(device=device, dtype=torch.long),
+            data["best_kpk"][idx].to(device=device, dtype=torch.bool),
+            data["other_stm"][idx].to(device=device, dtype=torch.long),
+            data["other_ntm"][idx].to(device=device, dtype=torch.long),
+            data["other_anchors"][idx].to(device=device, dtype=torch.float32),
+            data["other_signs"][idx].to(device=device, dtype=torch.float32),
+            data["other_buckets"][idx].to(device=device, dtype=torch.long),
+            data["other_kpk"][idx].to(device=device, dtype=torch.bool),
+            data["margins"][idx].to(device=device, dtype=torch.float32),
+            data["root_signs"][idx].to(device=device, dtype=torch.float32),
         )
 
     def evaluate(indices: np.ndarray) -> tuple[float, float]:
@@ -862,6 +1021,7 @@ def main() -> int:
         model.train()
         epoch_indices = rng.permutation(train_indices)
         total_loss = 0.0
+        total_hinge = 0.0
         batches = 0
         for start in range(0, len(epoch_indices), args.batch_size):
             batch_indices = epoch_indices[start : start + args.batch_size]
@@ -881,18 +1041,57 @@ def main() -> int:
             target = torch.sigmoid(clipped_scores / template.eval_scale)
             predicted = torch.sigmoid(prediction / template.eval_scale)
             loss = torch.abs(predicted - target).mean()
+            hinge_value = 0.0
+            if tactical_tensors is not None and tactical.count > 0:
+                tactic_indices = rng.integers(
+                    0, tactical.count, size=min(args.batch_size, tactical.count)
+                )
+                (
+                    best_stm,
+                    best_ntm,
+                    best_anchors,
+                    best_signs,
+                    best_buckets,
+                    best_kpk,
+                    other_stm,
+                    other_ntm,
+                    other_anchors,
+                    other_signs,
+                    other_buckets,
+                    other_kpk,
+                    margins,
+                    root_signs,
+                ) = tactical_batch(tactic_indices)
+                pred_best, _ = model(
+                    best_stm, best_ntm, best_anchors, best_signs,
+                    best_buckets, best_kpk,
+                )
+                pred_other, _ = model(
+                    other_stm, other_ntm, other_anchors, other_signs,
+                    other_buckets, other_kpk,
+                )
+                desired = root_signs * (pred_best - pred_other)
+                hinge = torch.clamp(margins - desired, min=0.0).mean()
+                loss = loss + args.tactics_weight * hinge
+                hinge_value = hinge.item()
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
             model.apply_mask()
             model.symmetrize()
             total_loss += loss.item()
+            total_hinge += hinge_value
             batches += 1
         val_loss, val_mae = evaluate(val_indices)
         elapsed = time.time() - started
         print(
             f"epoch {epoch + 1}/{args.epochs}: train_loss={total_loss / max(batches, 1):.6f} "
             f"val_loss={val_loss:.6f} val_cp_mae={val_mae:.2f} elapsed={elapsed:.1f}s"
+            + (
+                f" hinge={total_hinge / max(batches, 1):.2f}"
+                if tactical_tensors is not None
+                else ""
+            )
         )
         metrics["epochs"].append(
             {
