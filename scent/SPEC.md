@@ -136,7 +136,7 @@ Because blocks are sparse and owned, the cost of adding a concept is its own sma
 
 ## v1 scope
 
-v1 carries interpretability, debugging, and the anchored initialization. It uses only the feature kinds the current accumulators already handle.
+v1 carries interpretability, debugging, and the anchored initialization, with endgame health as a minor goal. It uses only the feature kinds the current accumulators already handle.
 
 Concepts and owned features:
 
@@ -154,6 +154,8 @@ Every handcrafted term is assigned to exactly one concept. The default total hid
 
 v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in libtrioxide, the breakdown function in the handcrafted evaluator, export and trace tooling, per-concept validation, and the invariant suite. The trainer gains block masks, bounded residual heads, zero initialization, and per-concept logging. The first comparison is against a v4 512 network at equal labels and against the embedded v5 network.
 
+The v1 endgame minor goal is measurement and visibility, not a new endgame model. Endgame anchors, especially the king endgame table and the exact king-and-pawn lookup, are assigned and traced like every other term. Per-concept validation is split by game phase, so middlegame and endgame errors are reported separately from the first checkpoint. The validation set includes an endgame slice built from tablebase positions and low-material games, and the invariant suite includes endgame positions for material, passed pawns, and king proximity. v1 reports endgame error per concept and keeps it from regressing; the dedicated endgame work is in v2.
+
 v1 gates:
 
 - anchor identity exact over 100k mixed positions and the curated suites;
@@ -161,21 +163,28 @@ v1 gates:
 - invariant suite passes;
 - `bench 8` NPS at least 90 percent of the v4 512 control;
 - holdout cp MAE within 1.5 cp of the v4 control and a match result that keeps the embedded network's strength within its confidence interval;
-- tactics gate passes.
+- tactics gate passes;
+- endgame slice error is reported per concept by phase and does not regress against the v4 control.
 
 If block separation costs more than about 30 Elo over 400 games, add named interaction pairs before starting v2. The loss of expressiveness is the price of exact attribution, and it must be measured and paid for explicitly.
 
 ## v2 scope
 
-v2 adds the motif feature bank, teacher-bias controls, active labeling, and gated concept growth.
+v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, and an endgame weakness target.
 
 New feature groups, extracted by the same bitboard logic the handcrafted evaluator already runs: pawn structure flags per pawn, king zone attacker counts and shield files, safe mobility histograms per piece type, outpost and trapped piece flags, hanging and overloaded defender flags, space counts, and central pawn structure. Each group is assigned to one concept and written in the manifest. New candidate concepts such as `threats` or `space` are added only after the residual analyzer ranks a cluster that needs them. The `activity` concept gets a real block at this point.
 
-Training and data changes: outcome-calibrated scale stored in the manifest, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, and active acquisition in datagen. The teacher loop gates candidates on the truth profile before the teacher match.
+Endgame weakness gets dedicated treatment in v2 because it is where the teacher chain is weakest and where the concept ledger pays off most. Three mechanisms carry it:
 
-Tooling: `scent residual` analyzer, `scent ledger` and concept experiment records, `eval diff`, `scent audit`, and per-concept errors in `validate.py`. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
+- Endgame features and concepts. The feature bank adds passed pawn race features (king distance to the promotion square, control of the promotion path, rook behind the passed pawn, blockade), king proximity and opposition, tempo and zugzwang markers, fortress and draw tendencies, underpromotion, and the minor-piece mating patterns. Residual bounds become per output bucket, so endgame buckets can tighten or loosen a concept independently of middlegame buckets. A wide endgame bucket can carry a larger residual block without widening the middlegame path.
+- Tablebase truth. Tablebase positions up to seven men supply exact win, draw, and loss labels instead of teacher centipawn labels. They train the endgame buckets directly, and the endgame truth-set gate measures signed error per concept and conversion rate on won positions, not cp MAE alone. `tablebase conversion` and `endgame result error` join the promotion record.
+- Endgame residual analysis. The residual analyzer reports low-material clusters separately, ranks endgame feature candidates, and gates them with an endgame match suite built from tablebase positions and low-material openings. A concept added for the endgame must cut endgame truth error and win its endgame match before it enters the network.
 
-v2 acceptance is a data-efficiency curve against v4 at matched labels, a lower signed error on the truth sets than the teacher that labeled the data, a calibration report, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
+Training and data changes: outcome-calibrated scale stored in the manifest, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, and active acquisition in datagen. The teacher loop gates candidates on the truth profile before the teacher match. In endgames the truth profile uses tablebase results, so a teacher's endgame blind spot cannot pass to the student.
+
+Tooling: `scent residual` analyzer, `scent ledger` and concept experiment records, `eval diff`, `scent audit`, and per-concept errors in `validate.py`. Per-concept reports split by phase and include tablebase truth slices. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
+
+v2 acceptance is a data-efficiency curve against v4 at matched labels, a lower signed error on the truth sets than the teacher that labeled the data, lower per-concept endgame error and higher tablebase conversion than the v4 control, a calibration report, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
 
 ## File format sketch
 
@@ -183,7 +192,7 @@ A SCENT file is little-endian and self-contained. Suggested magic is `SCENTNN1`,
 
 Header fields: `format_version`, `eval_scale_q8`, `output_buckets`, `concept_count`, `interaction_count`, `flags` (anchors on or off, mirror augmentation), and a serialized anchor parameter snapshot.
 
-Concept record: `name[16]`, `feature_group` or feature row range, `hidden`, `residual_bound_cp`, `anchor_mask`, `invariant_mask`, and the block's output weights in `[output_buckets][2 * hidden]` order plus per-bucket biases. Feature weights follow the existing `int16` scale layout, `[feature_rows][hidden]`.
+Concept record: `name[16]`, `feature_group` or feature row range, `hidden`, `residual_bound_cp` per output bucket (one entry, or a flat table for every bucket), `anchor_mask`, `invariant_mask`, and the block's output weights in `[output_buckets][2 * hidden]` order plus per-bucket biases. Feature weights follow the existing `int16` scale layout, `[feature_rows][hidden]`.
 
 Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection weights, scalar weights. The loader validates that concept indices are in range, bounds are positive, hidden sizes stay within the existing cap, and every interaction names distinct concepts.
 
