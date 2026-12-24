@@ -99,7 +99,7 @@ Feature ownership is declared in the file manifest. A reader can see which piece
 A scalar label has no concept decomposition, so per-concept error needs defined metrics. SCENT uses three.
 
 - Residual statistics. For each concept on a held-out set, report mean, standard deviation, and maximum of `residual_c`, the mean absolute residual as a fraction of `R_c`, and the same split by phase and material bucket. This shows whether a concept's correction is quiet, saturated at its bound, or biased in sign.
-- Ablation delta. Mask one concept's residual (or its whole term) and measure the change in a report metric. On cp-labeled data this is `dMAE_c = MAE(all) - MAE(concept c masked)` and the same for sigmoid loss. On tactics or tablebase truth sets it is the change in passed tactics count, tablebase WDL log-loss, sign agreement, or conversion rate on won positions. A positive `dMAE_c` means the concept helped; a negative value means it hurt.
+- Ablation delta. Mask one concept's residual (or its whole term) and measure the change in a report metric. On cp-labeled data this is `dMAE_c = MAE(concept c masked) - MAE(all)` and the same for sigmoid loss. On tactics or tablebase truth sets it is the change in passed tactics count, tablebase WDL log-loss, sign agreement, or conversion rate on won positions. A positive `dMAE_c` means masking the concept made the metric worse, so the concept helped; a negative value means keeping it hurt.
 - Truth profile. On truth sets, report those ablation metrics plus the signed residual distribution on won, drawn, and lost positions. Tablebase WDL, tactics moves, and mate distance have no centipawn labels, so they are never scored as per-concept centipawn error.
 
 ## Debugging

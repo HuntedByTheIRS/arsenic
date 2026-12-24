@@ -1,15 +1,19 @@
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
+#include "scent/audit.hpp"
 #include "scent/eval.hpp"
 #include "scent/format.hpp"
 #include "trioxide/fen.hpp"
@@ -24,11 +28,17 @@ void print_usage(std::ostream& out) {
       << "  inspect  print network metadata and concept table\n"
       << "  trace    print the concept ledger for a FEN\n"
       << "  anchors  append white-relative concept anchors to a FEN dataset\n"
+      << "  audit    run the concept invariant suite\n"
+      << "  diff     compare two networks per concept over a FEN dataset\n"
       << "\n"
       << "Options:\n"
       << "  --net FILE        network file\n"
+      << "  --net-a FILE      first network for diff\n"
+      << "  --net-b FILE      second network for diff\n"
       << "  --out FILE        output path for init\n"
       << "  --input FILE      dataset input for anchors\n"
+      << "  --data FILE       FEN dataset for diff\n"
+      << "  --top N           number of largest-change positions to print\n"
       << "  --mask NAME       disable a concept in trace (repeatable)\n";
 }
 
@@ -206,6 +216,187 @@ std::string trim_text(std::string_view text) {
   return std::string(text.substr(begin, end - begin));
 }
 
+int command_audit(const std::vector<std::string>& args) {
+  std::string net_path;
+  for (std::size_t index = 0; index < args.size(); ++index) {
+    if (args[index] == "--net" && index + 1 < args.size()) {
+      net_path = args[++index];
+    } else {
+      std::cerr << "unknown audit argument: " << args[index] << '\n';
+      return 2;
+    }
+  }
+  if (net_path.empty()) {
+    std::cerr << "audit requires --net FILE\n";
+    return 2;
+  }
+  std::string error;
+  const auto network = scent::load(net_path, &error);
+  if (!network.has_value()) {
+    std::cerr << "failed to load " << net_path << ": " << error << '\n';
+    return 1;
+  }
+  bool all_passed = true;
+  for (const scent::AuditResult& result : scent::audit(*network)) {
+    std::cout << result.name << ' '
+              << (result.passed ? "PASS" : "FAIL") << ' ' << result.detail
+              << '\n';
+    if (!result.passed) {
+      all_passed = false;
+    }
+  }
+  std::cout << "audit " << (all_passed ? "PASS" : "FAIL") << '\n';
+  return all_passed ? 0 : 1;
+}
+
+struct DiffAccumulator {
+  std::int64_t residual_sum = 0;
+  std::int64_t term_sum = 0;
+  std::int32_t max_abs_residual = 0;
+  std::int32_t max_abs_term = 0;
+};
+
+struct DiffPosition {
+  std::int32_t score_delta = 0;
+  std::int32_t score_a = 0;
+  std::int32_t score_b = 0;
+  std::string fen;
+};
+
+int command_diff(const std::vector<std::string>& args) {
+  std::string net_a_path;
+  std::string net_b_path;
+  std::string data_path;
+  std::size_t top_count = 10;
+  for (std::size_t index = 0; index < args.size(); ++index) {
+    if (args[index] == "--net-a" && index + 1 < args.size()) {
+      net_a_path = args[++index];
+    } else if (args[index] == "--net-b" && index + 1 < args.size()) {
+      net_b_path = args[++index];
+    } else if (args[index] == "--data" && index + 1 < args.size()) {
+      data_path = args[++index];
+    } else if (args[index] == "--top" && index + 1 < args.size()) {
+      top_count = static_cast<std::size_t>(std::stoul(args[++index]));
+    } else {
+      std::cerr << "unknown diff argument: " << args[index] << '\n';
+      return 2;
+    }
+  }
+  if (net_a_path.empty() || net_b_path.empty() || data_path.empty()) {
+    std::cerr << "diff requires --net-a FILE --net-b FILE --data FILE\n";
+    return 2;
+  }
+  std::string error;
+  const auto net_a = scent::load(net_a_path, &error);
+  if (!net_a.has_value()) {
+    std::cerr << "failed to load " << net_a_path << ": " << error << '\n';
+    return 1;
+  }
+  const auto net_b = scent::load(net_b_path, &error);
+  if (!net_b.has_value()) {
+    std::cerr << "failed to load " << net_b_path << ": " << error << '\n';
+    return 1;
+  }
+  std::unordered_map<std::string, std::size_t> b_index;
+  for (std::size_t index = 0; index < net_b->concepts.size(); ++index) {
+    b_index.emplace(std::string(net_b->concepts[index].name_view()), index);
+  }
+  std::vector<int> match(net_a->concepts.size(), -1);
+  for (std::size_t index = 0; index < net_a->concepts.size(); ++index) {
+    const auto found =
+        b_index.find(std::string(net_a->concepts[index].name_view()));
+    if (found == b_index.end()) {
+      std::cerr << "concept mismatch: " << net_a->concepts[index].name_view()
+                << " is missing from " << net_b_path << '\n';
+      return 1;
+    }
+    match[index] = static_cast<int>(found->second);
+  }
+  std::vector<DiffAccumulator> accum(net_a->concepts.size());
+  std::vector<DiffPosition> positions;
+  std::int64_t score_delta_sum = 0;
+  std::ifstream input{data_path};
+  if (!input) {
+    std::cerr << "cannot open " << data_path << '\n';
+    return 1;
+  }
+  std::string line;
+  std::size_t position_count = 0;
+  while (std::getline(input, line)) {
+    const std::string trimmed = trim_text(line);
+    if (trimmed.empty() || trimmed[0] == '#') {
+      continue;
+    }
+    const std::size_t separator = line.find('|');
+    const std::string fen = trim_text(std::string_view(line).substr(
+        0, separator == std::string::npos ? line.size() : separator));
+    const auto position = trioxide::fen::parse_fen(fen);
+    if (!position.has_value()) {
+      std::cerr << data_path << ": invalid FEN in dataset: " << fen << '\n';
+      return 1;
+    }
+    const scent::EvaluationTrace trace_a = scent::evaluate_trace(*net_a, *position);
+    const scent::EvaluationTrace trace_b = scent::evaluate_trace(*net_b, *position);
+    for (std::size_t index = 0; index < net_a->concepts.size(); ++index) {
+      const auto& entry_a = trace_a.concepts[index];
+      const auto& entry_b =
+          trace_b.concepts[static_cast<std::size_t>(match[index])];
+      const std::int32_t residual_delta = entry_b.residual - entry_a.residual;
+      const std::int32_t term_delta = entry_b.term - entry_a.term;
+      DiffAccumulator& entry = accum[index];
+      entry.residual_sum += residual_delta;
+      entry.term_sum += term_delta;
+      entry.max_abs_residual =
+          std::max(entry.max_abs_residual, std::abs(residual_delta));
+      entry.max_abs_term = std::max(entry.max_abs_term, std::abs(term_delta));
+    }
+    const std::int32_t score_delta = trace_b.score - trace_a.score;
+    score_delta_sum += std::abs(score_delta);
+    positions.push_back(
+        DiffPosition{score_delta, trace_a.score, trace_b.score, fen});
+    ++position_count;
+  }
+  if (position_count == 0) {
+    std::cerr << data_path << ": no positions\n";
+    return 1;
+  }
+  std::cout << "SCENT diff: " << position_count << " positions, mean |score delta| "
+            << std::fixed << std::setprecision(2)
+            << static_cast<double>(score_delta_sum) /
+                   static_cast<double>(position_count)
+            << " cp\n";
+  std::cout << std::left << std::setw(14) << "concept" << std::right
+            << std::setw(14) << "mean_res_delta" << std::setw(16)
+            << "mean_term_delta" << std::setw(16) << "max_abs_res"
+            << std::setw(14) << "max_abs_term" << '\n';
+  for (std::size_t index = 0; index < net_a->concepts.size(); ++index) {
+    const auto& entry = accum[index];
+    std::cout << std::left << std::setw(14)
+              << net_a->concepts[index].name_view() << std::right
+              << std::setw(14)
+              << static_cast<double>(entry.residual_sum) /
+                     static_cast<double>(position_count)
+              << std::setw(16)
+              << static_cast<double>(entry.term_sum) /
+                     static_cast<double>(position_count)
+              << std::setw(16) << entry.max_abs_residual << std::setw(14)
+              << entry.max_abs_term << '\n';
+  }
+  std::sort(positions.begin(), positions.end(),
+            [](const DiffPosition& left, const DiffPosition& right) {
+              return std::abs(left.score_delta) > std::abs(right.score_delta);
+            });
+  const std::size_t count = std::min(top_count, positions.size());
+  std::cout << "top " << count << " positions by |score delta|:\n";
+  for (std::size_t index = 0; index < count; ++index) {
+    const DiffPosition& entry = positions[index];
+    std::cout << "  delta=" << entry.score_delta
+              << " a=" << entry.score_a << " b=" << entry.score_b << " "
+              << entry.fen << '\n';
+  }
+  return 0;
+}
+
 int command_anchors(const std::vector<std::string>& args) {
   std::string net_path;
   std::string input_path;
@@ -324,6 +515,12 @@ int main(int argc, char** argv) {
   }
   if (command == "anchors") {
     return command_anchors(args);
+  }
+  if (command == "audit") {
+    return command_audit(args);
+  }
+  if (command == "diff") {
+    return command_diff(args);
   }
   if (command == "--help" || command == "help" || command == "-h") {
     print_usage(std::cout);
