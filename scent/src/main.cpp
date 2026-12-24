@@ -16,6 +16,7 @@
 #include "scent/audit.hpp"
 #include "scent/eval.hpp"
 #include "scent/format.hpp"
+#include "scent/residual.hpp"
 #include "scent/schema.hpp"
 #include "trioxide/fen.hpp"
 
@@ -32,6 +33,7 @@ void print_usage(std::ostream& out) {
       << "  audit    run the concept invariant suite\n"
       << "  diff     compare two networks per concept over a FEN dataset\n"
       << "  schema   print the v1 layout and quantization schema as JSON\n"
+      << "  residual cluster eval error and rank candidate feature groups\n"
       << "\n"
       << "Options:\n"
       << "  --net FILE        network file\n"
@@ -580,6 +582,96 @@ int command_schema(const std::vector<std::string>& args) {
   return 0;
 }
 
+int command_residual(const std::vector<std::string>& args) {
+  std::string net_path;
+  std::string data_path;
+  std::size_t min_count = 20;
+  std::size_t top_count = 20;
+  for (std::size_t index = 0; index < args.size(); ++index) {
+    if (args[index] == "--net" && index + 1 < args.size()) {
+      net_path = args[++index];
+    } else if (args[index] == "--data" && index + 1 < args.size()) {
+      data_path = args[++index];
+    } else if (args[index] == "--min-count" && index + 1 < args.size()) {
+      try {
+        min_count = static_cast<std::size_t>(std::stoul(args[++index]));
+      } catch (const std::exception&) {
+        std::cerr << "invalid --min-count\n";
+        return 2;
+      }
+    } else if (args[index] == "--top" && index + 1 < args.size()) {
+      try {
+        top_count = static_cast<std::size_t>(std::stoul(args[++index]));
+      } catch (const std::exception&) {
+        std::cerr << "invalid --top\n";
+        return 2;
+      }
+    } else {
+      std::cerr << "unknown residual argument: " << args[index] << '\n';
+      return 2;
+    }
+  }
+  if (net_path.empty() || data_path.empty()) {
+    std::cerr << "residual requires --net FILE and --data FILE\n";
+    return 2;
+  }
+  std::string error;
+  const auto network = scent::load(net_path, &error);
+  if (!network.has_value()) {
+    std::cerr << "failed to load " << net_path << ": " << error << '\n';
+    return 1;
+  }
+  const auto report =
+      scent::analyze_residual(*network, data_path, min_count, &error);
+  if (!report.has_value()) {
+    std::cerr << "residual analysis failed: " << error << '\n';
+    return 1;
+  }
+  std::cout << "SCENT residual: " << report->positions
+            << " positions, mean signed error " << std::showpos << std::fixed
+            << std::setprecision(2) << report->mean_signed_cp
+            << " cp, mean |error| " << std::noshowpos << report->mean_abs_cp
+            << " cp\n";
+  std::cout << std::left << std::setw(18) << "predicate" << std::setw(18)
+            << "value" << std::right << std::setw(8) << "count"
+            << std::setw(14) << "mean_signed" << std::setw(12) << "mean_abs"
+            << std::setw(16) << "potential_mae\n";
+  const std::size_t count =
+      std::min(top_count, report->clusters.size());
+  for (std::size_t index = 0; index < count; ++index) {
+    const scent::ResidualCluster& cluster = report->clusters[index];
+    std::cout << std::left << std::setw(18) << cluster.predicate
+              << std::setw(18) << cluster.value << std::right << std::setw(8)
+              << cluster.count << std::showpos << std::setw(14)
+              << cluster.mean_signed_cp << std::noshowpos << std::setw(12)
+              << cluster.mean_abs_cp << std::setw(16)
+              << cluster.potential_mae_reduction_cp << '\n';
+  }
+  std::cout << "candidate feature groups:\n";
+  std::vector<std::string> printed;
+  for (std::size_t index = 0; index < count; ++index) {
+    const std::string& predicate = report->clusters[index].predicate;
+    std::string candidate;
+    if (predicate == "phase" || predicate == "piece_count" ||
+        predicate == "material_balance") {
+      candidate = "material and phase motifs";
+    } else if (predicate == "doubled_pawns" ||
+               predicate == "isolated_pawns" ||
+               predicate == "passed_pawns") {
+      candidate = "pawn structure motifs";
+    } else {
+      candidate = "king safety and activity motifs";
+    }
+    if (std::find(printed.begin(), printed.end(), candidate) ==
+        printed.end()) {
+      printed.push_back(candidate);
+      std::cout << "  " << candidate << " (from " << predicate << "="
+                << report->clusters[index].value << ")\n";
+    }
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -612,6 +704,9 @@ int main(int argc, char** argv) {
   }
   if (command == "schema") {
     return command_schema(args);
+  }
+  if (command == "residual") {
+    return command_residual(args);
   }
   if (command == "--help" || command == "help" || command == "-h") {
     print_usage(std::cout);
