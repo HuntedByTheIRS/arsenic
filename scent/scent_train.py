@@ -343,6 +343,7 @@ class Dataset:
         template: Template,
         mate_threshold: float,
         limit: int | None,
+        piece_square_only: bool = False,
     ) -> None:
         self.anchor_slots = [template.anchor_slot(block) for block in template.concepts]
         self.idx_stm: list[list[int]] = []
@@ -413,6 +414,9 @@ class Dataset:
                     raise SystemExit(f"{path}:{line_number}: {error}") from error
                 rows_stm = active_rows(pieces, white_to_move, template.with_activity)
                 rows_ntm = active_rows(pieces, not white_to_move, template.with_activity)
+                if piece_square_only:
+                    rows_stm = [row for row in rows_stm if row < 768]
+                    rows_ntm = [row for row in rows_ntm if row < 768]
                 if len(rows_stm) > MAX_ACTIVE_ROWS or len(rows_ntm) > MAX_ACTIVE_ROWS:
                     skipped_bad += 1
                     continue
@@ -581,6 +585,7 @@ class ScentModel(nn.Module):
         template: Template,
         seed: int,
         init_scale: float,
+        train_output_bias: bool = False,
     ) -> None:
         super().__init__()
         self.template = template
@@ -616,7 +621,8 @@ class ScentModel(nn.Module):
             )
             self.out_b.append(
                 nn.Parameter(
-                    torch.zeros(template.output_buckets), requires_grad=False
+                    torch.zeros(template.output_buckets),
+                    requires_grad=train_output_bias,
                 )
             )
         if template.has_weights():
@@ -766,6 +772,110 @@ def trunc_div(values: torch.Tensor, divisor: int) -> torch.Tensor:
     return torch.where(positive, values // divisor, -((-values) // divisor))
 
 
+def export_paired_symmetric(
+    template: Template,
+    model: "ScentModel",
+    paired_template_path: Path,
+    out_path: Path,
+) -> None:
+    """Fold mirror pairs into a doubled hidden concept for exact symmetry."""
+    target = Template(paired_template_path)
+    if (
+        target.format_version != template.format_version
+        or target.flags != template.flags
+        or target.eval_scale_q8 != template.eval_scale_q8
+        or target.output_buckets != template.output_buckets
+        or target.input_count != template.input_count
+        or target.anchor_schema_version != template.anchor_schema_version
+        or target.anchor_eval_scale_permille != template.anchor_eval_scale_permille
+    ):
+        raise SystemExit(f"{paired_template_path}: paired template metadata differs")
+    source_active = [
+        (index, block)
+        for index, block in enumerate(template.concepts)
+        if block["hidden"] > 0
+    ]
+    target_active = [
+        (index, block)
+        for index, block in enumerate(target.concepts)
+        if block["hidden"] > 0
+    ]
+    if len(source_active) != 1 or len(target_active) != 1:
+        raise SystemExit("paired export expects one active concept per layout")
+    source_index, source_block = source_active[0]
+    target_index, target_block = target_active[0]
+    if (
+        source_block["name"] != target_block["name"]
+        or source_block["row_offset"] != target_block["row_offset"]
+        or source_block["row_count"] != target_block["row_count"]
+        or target_block["hidden"] != 2 * source_block["hidden"]
+        or source_block["row_offset"] != 0
+    ):
+        raise SystemExit("paired export expects a doubled global concept")
+    hidden = source_block["hidden"]
+    target_hidden = target_block["hidden"]
+    rows = source_block["row_count"]
+    mirror = np.arange(rows, dtype=np.int64)
+    for row in range(min(768, rows)):
+        mirror[row] = (row // 64) * 64 + ((row % 64) ^ 7)
+    weights = model.weights_cpu()
+    source_offset = template.hidden_offsets[source_index]
+    feature_weights = np.clip(
+        np.rint(
+            weights["feature_weights"][
+                source_block["row_offset"] : source_block["row_offset"] + rows,
+                source_offset : source_offset + hidden,
+            ]
+            * QA
+        ),
+        -32768,
+        32767,
+    ).astype("<i2")
+    paired_features = np.zeros((rows, target_hidden), dtype="<i2")
+    paired_features[:, :hidden] = feature_weights
+    paired_features[:, hidden:] = feature_weights[mirror, :]
+    feature_bias = np.clip(
+        np.rint(weights["feature_bias"][source_offset : source_offset + hidden] * QA),
+        -32768,
+        32767,
+    ).astype("<i2")
+    paired_bias = np.concatenate([feature_bias, feature_bias])
+    output_weights = weights["output_weights"][source_index]
+    half = np.clip(
+        np.rint(output_weights * 0.5 * QB), -32768, 32767
+    ).astype("<i2")
+    paired_outputs = np.zeros(
+        (target.output_buckets, 2, target_hidden), dtype="<i2"
+    )
+    paired_outputs[:, :, :hidden] = half
+    paired_outputs[:, :, hidden:] = half
+    output_bias = np.clip(
+        np.rint(weights["output_bias"][source_index] * QA * QB),
+        -2147483648,
+        2147483647,
+    ).astype("<i4")
+    data = bytearray(target.raw)
+    block = target_block
+    data[
+        block["feature_bias_offset"] : block["feature_bias_offset"] + 2 * target_hidden
+    ] = paired_bias.tobytes()
+    data[
+        block["feature_weights_offset"] : block["feature_weights_offset"]
+        + 2 * rows * target_hidden
+    ] = paired_features.tobytes()
+    data[
+        block["output_bias_offset"] : block["output_bias_offset"]
+        + 4 * target.output_buckets
+    ] = output_bias.tobytes()
+    data[
+        block["output_weights_offset"] : block["output_weights_offset"]
+        + 2 * target.output_buckets * 2 * target_hidden
+    ] = paired_outputs.reshape(target.output_buckets, 2 * target_hidden).tobytes()
+    struct.pack_into("<I", data, len(data) - 4, fnv1a(data[:-4]))
+    out_path.write_bytes(data)
+    Template(out_path)
+
+
 def quantized_drift(
     template: Template,
     model: ScentModel,
@@ -911,6 +1021,23 @@ def main() -> int:
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=1024)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--final-lr", type=float, default=None,
+                        help="final learning rate for cosine decay (default lr/100)")
+    parser.add_argument("--lr-schedule", choices=("constant", "cosine"),
+                        default="constant")
+    parser.add_argument("--no-symmetrize", action="store_false",
+                        dest="symmetrize",
+                        help="skip horizontal mirror averaging after each step")
+    parser.add_argument("--train-output-bias", action="store_true",
+                        help="allow per-bucket output biases to train")
+    parser.add_argument("--mirror-augment", action="store_true",
+                        help="randomly mirror half the rows in each training batch")
+    parser.add_argument("--piece-square-only", action="store_true",
+                        help="drop count and tempo rows from training inputs")
+    parser.add_argument("--paired-template", type=Path, default=None,
+                        help="template with doubled global hidden for symmetric export")
+    parser.add_argument("--paired-out", type=Path, default=None,
+                        help="output path for the folded symmetric network")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--init-scale", type=float, default=0.1)
@@ -941,7 +1068,13 @@ def main() -> int:
         f"{template.total_hidden} hidden, scale {template.eval_scale:g}, "
         f"buckets {template.output_buckets}"
     )
-    dataset = Dataset(args.data, template, args.mate_threshold, args.limit)
+    dataset = Dataset(
+        args.data,
+        template,
+        args.mate_threshold,
+        args.limit,
+        piece_square_only=args.piece_square_only,
+    )
     dataset.build(template)
     count = len(dataset.fens)
     if count == 0:
@@ -956,7 +1089,10 @@ def main() -> int:
         f"device={args.device}"
     )
     device = torch.device(args.device)
-    model = ScentModel(template, args.seed, args.init_scale).to(device)
+    model = ScentModel(template, args.seed, args.init_scale, args.train_output_bias).to(device)
+    if args.piece_square_only:
+        with torch.no_grad():
+            model.embed_raw[768:].zero_()
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],
         lr=args.lr,
@@ -992,11 +1128,24 @@ def main() -> int:
             "root_signs": torch.from_numpy(tactical.root_signs),
         }
 
-    def batch_tensors(indices: np.ndarray):
+    mirror_rows = np.arange(template.input_count + 1, dtype=np.int64)
+    for row in range(min(768, template.input_count)):
+        mirror_rows[row] = (row // 64) * 64 + ((row % 64) ^ 7)
+    mirror_table = torch.from_numpy(mirror_rows)
+
+    def batch_tensors(indices: np.ndarray, augment: bool = False):
         idx = torch.from_numpy(indices.astype(np.int64))
+        idx_stm = stm_t[idx].to(device=device, dtype=torch.long)
+        idx_ntm = ntm_t[idx].to(device=device, dtype=torch.long)
+        if augment and args.mirror_augment:
+            table = mirror_table.to(device)
+            mask = torch.rand(idx_stm.shape[0], device=device) < 0.5
+            if bool(mask.any()):
+                idx_stm = torch.where(mask[:, None], table[idx_stm], idx_stm)
+                idx_ntm = torch.where(mask[:, None], table[idx_ntm], idx_ntm)
         return (
-            stm_t[idx].to(device=device, dtype=torch.long),
-            ntm_t[idx].to(device=device, dtype=torch.long),
+            idx_stm,
+            idx_ntm,
             anchors_t[idx].to(device=device, dtype=torch.float32),
             sign_t[idx].to(device=device, dtype=torch.float32),
             bucket_t[idx].to(device=device, dtype=torch.long),
@@ -1133,6 +1282,11 @@ def main() -> int:
         "quantization_drift": {},
     }
     started = time.time()
+    steps_per_epoch = max(
+        1, (len(train_indices) + args.batch_size - 1) // args.batch_size
+    )
+    total_steps = max(1, args.epochs * steps_per_epoch)
+    step = 0
     for epoch in range(args.epochs):
         model.train()
         epoch_indices = rng.permutation(train_indices)
@@ -1143,6 +1297,15 @@ def main() -> int:
             batch_indices = epoch_indices[start : start + args.batch_size]
             if len(batch_indices) < 2:
                 continue
+            if args.lr_schedule == "cosine":
+                final_lr = args.final_lr if args.final_lr is not None else args.lr * 0.01
+                fraction = min(1.0, step / max(1, total_steps - 1))
+                learning_rate = final_lr + 0.5 * (args.lr - final_lr) * (
+                    1.0 + math.cos(math.pi * fraction)
+                )
+                for group in optimizer.param_groups:
+                    group["lr"] = learning_rate
+            step += 1
             (
                 idx_stm,
                 idx_ntm,
@@ -1152,7 +1315,7 @@ def main() -> int:
                 kpk,
                 clipped_scores,
                 _,
-            ) = batch_tensors(batch_indices)
+            ) = batch_tensors(batch_indices, augment=True)
             prediction, _ = model(idx_stm, idx_ntm, anchors, sign, bucket, kpk)
             target = torch.sigmoid(clipped_scores / template.eval_scale)
             predicted = torch.sigmoid(prediction / template.eval_scale)
@@ -1194,7 +1357,8 @@ def main() -> int:
             loss.backward()
             optimizer.step()
             model.apply_mask()
-            model.symmetrize()
+            if args.symmetrize:
+                model.symmetrize()
             total_loss += loss.item()
             total_hinge += hinge_value
             batches += 1
@@ -1297,6 +1461,12 @@ def main() -> int:
     template.export(model, args.out)
     template.verify_export(model, args.out)
     metrics["output"] = str(args.out)
+    if args.paired_template is not None or args.paired_out is not None:
+        if args.paired_template is None or args.paired_out is None:
+            raise SystemExit("--paired-template and --paired-out must be used together")
+        export_paired_symmetric(template, model, args.paired_template, args.paired_out)
+        metrics["paired_output"] = str(args.paired_out)
+        print(f"wrote folded symmetric network {args.paired_out}")
     metrics["best_validation_cp_mae"] = best_mae
     metrics["best_validation_hinge"] = best_hinge
     metrics["best_checkpoint_metric"] = best_key
