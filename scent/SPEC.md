@@ -113,7 +113,7 @@ Concept invariants are tests that live next to the architecture. The hard set is
 - tempo: the tempo residual stays inside `[-R_tempo, +R_tempo]`. The tempo anchor is a stored parameter that is printed, not bounded.
 - endgame: on a resolved KPK position the trace shows only the endgame anchor, the score equals that anchor, and all residual terms are zero.
 
-Every quantization check gets a concept attribution. Output weight clamps, int16 accumulator fit, and the per-block float-to-integer error report list the offending block by name. `validate.py` reports the concept metrics above for each concept.
+Basic quantization checks get a concept attribution in v1: output weight clamps, int16 accumulator fit, and the per-block float-to-integer error report list the offending block by name. Reducing quantization error with per-concept scales, quantization-aware training, compensation, and an export drift gate is a v2 goal. `validate.py` reports the concept metrics above for each concept.
 
 The diff tools work at concept level. `eval diff <net-a> <net-b> --data val.txt` prints per-concept residual and term deltas and the positions with the largest change. `scent audit <net>` runs the invariant suite and prints pass or fail per concept. If a candidate regresses, the concept diff and ablation report say which term moved before a match is spent. Commit-level bisection compares the concept diff reports at its endpoints; concept masking is a separate diagnostic tool, not an existing bisection feature.
 
@@ -194,7 +194,7 @@ If a matched match at 1600 games or an SPRT against the v4 control shows a loss 
 
 ## v2 scope
 
-v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, and an endgame weakness target.
+v2 adds the motif feature bank, teacher-bias controls, active labeling, gated concept growth, an endgame weakness target, and quantization-error control.
 
 New feature groups, extracted by the same bitboard logic the handcrafted evaluator already runs: pawn structure flags per pawn, king zone attacker counts and shield files, safe mobility histograms per piece type, outpost and trapped piece flags, hanging and overloaded defender flags, space counts, and central pawn structure. Each group gets an extractor ID and a version in the feature group table, and is assigned to one concept. New candidate concepts such as `threats` or `space` are added only after the residual analyzer ranks a cluster that needs them. The `activity` concept gets a real block at this point.
 
@@ -204,11 +204,13 @@ Endgame weakness gets dedicated treatment in v2 because it is where the teacher 
 - Tablebase truth. Tablebase positions up to seven men supply exact win, draw, and loss labels instead of teacher centipawn labels. They train the endgame buckets directly. The truth profile uses the metrics defined above: ablated tablebase WDL log-loss, conversion rate on won positions, and sign agreement, per concept and phase. Local endgame tablebases are the preferred data source; using the online Lichess API for volume needs a rate-limit and caching decision. The WDL-to-target mapping and any DTZ tie-break are specified before training starts.
 - Endgame residual analysis. The residual analyzer reports low-material clusters separately, ranks endgame feature candidates, and gates them with an endgame match suite built from tablebase positions and low-material openings. A concept added for the endgame must cut endgame truth metrics and win its endgame match before it enters the network.
 
-Training and data changes: outcome-calibrated scale stored in the file header, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, active acquisition in datagen, and invariant regularizers. The teacher loop gates candidates on the truth profile before the teacher match. In endgames the truth profile uses tablebase results, so a teacher's endgame blind spot cannot pass to the student.
+Quantization error is a v2 goal. The v1 prototype shares QA 255, QB 64, and eval scale 400 across concepts, and its only bound on float-to-integer drift is the residual clamp. v2 measures that drift directly. For each concept on a fixed calibration set, compare the float residual with the quantized integer residual and report signed mean drift, maximum absolute error, and boundary saturation rate. v2 adds quantization-aware training or export-time error compensation, per-concept or per-bucket quantization scales stored in the concept record, and an export gate that rejects a network whose per-concept quantization drift exceeds its threshold. Trace output prints the quantized residual next to the float reference so drift is attributable to one concept.
+
+Training and data changes: outcome-calibrated scale stored in the file header, dual-teacher disagreement abstention with an audit queue, truth-set bias profiles with promotion limits, tactical hinge loss, active acquisition in datagen, invariant regularizers, and quantization-aware training or export compensation. The teacher loop gates candidates on the truth profile before the teacher match. In endgames the truth profile uses tablebase results, so a teacher's endgame blind spot cannot pass to the student.
 
 Tooling: `scent residual` analyzer, `scent ledger` and concept experiment records, `eval diff`, `scent audit`, `validate.py` concept metrics split by phase and truth slice, and Trioxide Test validation, submission, and promotion support for SCENT files. Concept widths, bound adjustments, and interaction additions each pass the same promotion gate.
 
-v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
+v2 acceptance is a data-efficiency curve against v4 at matched labels, a better truth profile than the teacher that labeled the data, better per-concept endgame truth metrics and tablebase conversion than the v4 control, a calibration report, a per-concept quantization drift report within threshold, and a ledger of concept experiments where every accepted concept has measured cluster error reduction and match evidence.
 
 ## File format sketch
 
