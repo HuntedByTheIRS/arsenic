@@ -2,6 +2,17 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.9
+
+### Added
+
+- The SCENT residual analyzer starts v2 tooling (`7e3ece8`): `scent residual --net FILE --data FILE` clusters signed evaluation error by phase, piece count, castling, doubled, isolated, and passed pawn flags, open files, material balance, and king zone attackers. Clusters are ranked by potential MAE reduction and mapped to candidate v2 feature groups, with `--min-count` and `--top` controls and a `residual_test` in the test workflow.
+- The SCENT trainer adds v2 quantization drift controls (`52294fa`): per-concept drift now includes per-output-bucket breakdowns, `--drift-gate` refuses export when mean, maximum, or saturated drift exceeds configurable thresholds, gate results are written to metrics, drift gate checks live in `scent/scent_drift.py`, and `drift_gate_test.py` runs in the test workflow.
+
+### Changed
+
+- SCENT v2 work begins with quantization drift control and the residual analyzer; the motif feature bank, concept ledger, dynamic feature records, anchor provider, and endgame pipeline remain next.
+
 ## 0.5.8
 
 ### Added
