@@ -4,7 +4,7 @@
 The trainer counts training length in superbatches, and a superbatch should
 be about one pass over the dataset.  This helper converts a target total
 number of training positions into ``--superbatches`` and
-``--batches-per-superbatch`` values using the ARSP dataset position count.
+``--batches-per-superbatch`` values using the AXCP dataset position count.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def low_data_target_positions(dataset_positions: int) -> int:
 
 
 def read_dataset_positions(path: Path) -> int:
-    """Read positions from an ARSP manifest or a BulletFormat ``.data`` file."""
+    """Read positions from an AXCP manifest or a BulletFormat ``.data`` file."""
     if path.is_file() and path.suffix == ".data":
         size = path.stat().st_size
         if size % BULLET_RECORD_BYTES:
@@ -141,14 +141,14 @@ def read_dataset_positions(path: Path) -> int:
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except OSError as error:
-        raise RecipeError(f"cannot read ARSP manifest {manifest}: {error}") from error
+        raise RecipeError(f"cannot read AXCP manifest {manifest}: {error}") from error
     except ValueError as error:
-        raise RecipeError(f"invalid ARSP manifest {manifest}: {error}") from error
+        raise RecipeError(f"invalid AXCP manifest {manifest}: {error}") from error
     if not isinstance(data, dict):
-        raise RecipeError(f"invalid ARSP manifest {manifest}: expected a JSON object")
+        raise RecipeError(f"invalid AXCP manifest {manifest}: expected a JSON object")
     positions = data.get("positions")
     if not isinstance(positions, int) or isinstance(positions, bool) or positions <= 0:
-        raise RecipeError(f"ARSP manifest {manifest} has no positive positions count")
+        raise RecipeError(f"AXCP manifest {manifest} has no positive positions count")
     return positions
 
 
@@ -176,12 +176,12 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument(
         "--dataset",
         type=Path,
-        help="ARSP dataset directory containing manifest.json",
+        help="AXCP dataset directory containing manifest.json",
     )
     source.add_argument(
         "--positions",
         type=int,
-        help="dataset position count when no ARSP manifest is available",
+        help="dataset position count when no AXCP manifest is available",
     )
     parser.add_argument(
         "--target-positions",

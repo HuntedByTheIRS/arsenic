@@ -57,7 +57,7 @@
   <div class="stat-card">
     <div class="stat-label">Unique positions</div>
     <div class="stat-value">{{ "{:,}".format(manifest.positions) }}</div>
-    <div class="stat-note">{{ "{:,}".format(manifest.bytes) }} compressed ARSP bytes</div>
+    <div class="stat-note">{{ "{:,}".format(manifest.bytes) }} compressed AXCP bytes</div>
   </div>
   <div class="stat-card">
     <div class="stat-label">Shards</div>
@@ -77,17 +77,17 @@
       <h2>Download the dataset</h2>
       <span class="tag tag-accent">live</span>
     </div>
-    <p class="muted small">The dataset is stored and served as compressed immutable ARSP shards with a shared model file. Download the ARSP manifest to list the paged shards, sizes, and SHA-256 hashes for incremental downloads.</p>
+    <p class="muted small">The dataset is stored and served as compressed immutable AXCP shards with a shared model file. Download the AXCP manifest to list the paged shards, sizes, and SHA-256 hashes for incremental downloads.</p>
     <div class="code-copy">
-      <code>{{ manifest.arsp_manifest_url }}</code>
+      <code>{{ manifest.axcp_manifest_url }}</code>
     </div>
     <div class="form-actions">
-      <a class="btn btn-sm" href="{{ url_for('selfplay.download_arsp_manifest') }}">ARSP manifest</a>
+      <a class="btn btn-sm" href="{{ url_for('selfplay.download_axcp_manifest') }}">AXCP manifest</a>
       <a class="btn btn-sm" href="{{ url_for('selfplay.download_manifest') }}">manifest.json</a>
-      <a class="btn btn-sm" href="{{ manifest.arsp_manifest_url }}" target="_blank" rel="noopener">Direct ARSP manifest URL</a>
+      <a class="btn btn-sm" href="{{ manifest.axcp_manifest_url }}" target="_blank" rel="noopener">Direct AXCP manifest URL</a>
     </div>
     <dl class="config-list" style="margin-top: 0.9rem">
-      <dt>Format</dt><dd>compressed ARSP dataset directory</dd>
+      <dt>Format</dt><dd>compressed AXCP dataset directory</dd>
       <dt>Recipe</dt><dd>handcrafted eval, depth {{ manifest.recipe.depth }} play, depth {{ manifest.recipe.label_depth }} labels, {{ manifest.recipe.positions_per_game }} positions per game{% if manifest.recipe.random_move_permille %}, {{ manifest.recipe.random_move_permille }}/1000 random moves{% endif %}</dd>
       <dt>Dataset manifest SHA-256</dt><dd class="mono small" title="{{ manifest.dataset_sha256 }}">{{ manifest.dataset_sha256 or '-' }}</dd>
       <dt>Openings</dt><dd><a href="{{ manifest.openings_url }}">openings_random.txt</a></dd>
@@ -99,11 +99,11 @@
       <h2>Train offline on this dataset</h2>
       <span class="muted small">NNUE tooling</span>
     </div>
-    <p>Download the public dataset as a compressed ARSP directory with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Train directly from <code>build/nnue/public-selfplay.arsp</code> with <code>arsenic-bullet --arsp</code>; the loader decodes frames asynchronously with prefetching and a bounded shuffle buffer.</p>
+    <p>Download the public dataset as a compressed AXCP directory with <code>python3 build.py net</code>, which runs the helper incrementally, verifies the manifest and each immutable shard, and appends only shards missing from the local state file. Train directly from <code>build/nnue/public-selfplay.axcp</code> with <code>arsenic-bullet --axcp</code>; the loader decodes frames asynchronously with prefetching and a bounded shuffle buffer.</p>
     <p class="muted small">Requires an Arsenic checkout, Python 3 for the download, and the Rust trainer built with <code>cargo build --release</code> in <code>tools/nnue/bullet</code>. Export, inspection, and submission use the Python packages from <code>tools/nnue/requirements.txt</code> in <code>~/.venvs/nnue</code>.</p>
     <div class="code-copy"><code id="cmd-train">python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --arsp build/nnue/public-selfplay.arsp</code><button type="button" class="btn btn-sm" data-copy-target="cmd-train">Copy</button></div>
+  --axcp build/nnue/public-selfplay.axcp</code><button type="button" class="btn btn-sm" data-copy-target="cmd-train">Copy</button></div>
     <p class="muted small">On Windows, use <code>python</code> in place of <code>python3</code>. The dataset keeps growing while contributors run the script. Rerun <code>python3 build.py net</code> before a new training run; see <a href="{{ url_for('nnue.page') }}">NNUE training</a> for the full Bullet workflow and setup checklist.</p>
   </section>
 </div>
@@ -187,7 +187,7 @@ python3 selfplay_worker.py --stop</code><button type="button" class="btn btn-sm"
       <tbody>
         {% for batch in view.batches[:25] %}
         <tr>
-          <td class="mono">{% if batch.shard_path and batch.shard_path.startswith('arsp/') %}<a href="{{ url_for('selfplay.download_arsp_shard', name='shard-%06d.arsp' % batch.id) }}">#{{ batch.id }}</a>{% else %}#{{ batch.id }}{% endif %}</td>
+          <td class="mono">{% if batch.shard_path and batch.shard_path.startswith('axcp/') %}<a href="{{ url_for('selfplay.download_axcp_shard', name='shard-%06d.axcp' % batch.id) }}">#{{ batch.id }}</a>{% else %}#{{ batch.id }}{% endif %}</td>
           <td>{{ batch.username }}</td>
           <td class="mono">{{ batch.seed }}</td>
           <td>{{ batch.games }}</td>

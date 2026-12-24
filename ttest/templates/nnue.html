@@ -85,10 +85,10 @@
       <h2>Offline workflow</h2>
       <span class="muted small">Bullet trainer</span>
     </div>
-    <p>Download the compressed public self-play dataset with <code>python3 build.py net</code>, train a TROXNNUE v4 network directly from ARSP with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets, and the trainer's ARSP loader decodes frames asynchronously with a bounded shuffle buffer.</p>
+    <p>Download the compressed public self-play dataset with <code>python3 build.py net</code>, train a TROXNNUE v4 network directly from AXCP with Bullet, export the quantised checkpoint, test it against the embedded network, then submit it for review. Bullet trains the dual-perspective SCReLU network with eight material output buckets, and the trainer's AXCP loader decodes frames asynchronously with a bounded shuffle buffer.</p>
     <dl class="config-list">
       <dt>Requirements</dt><dd>Python 3 for <code>python3 build.py net</code> and the helper, Rust and Cargo with the CUDA toolkit for Bullet training, NumPy for export, inspection, and submission, and a built Arsenic binary for testing</dd>
-      <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed ARSP shards into <code>build/nnue/public-selfplay.arsp</code> with a manifest; rerunning it appends only new shards. ARSP is the only stored and downloaded format. Local <code>datagen</code> remains available for extra positions.</dd>
+      <dt>Data</dt><dd><code>python3 build.py net</code> downloads compressed AXCP shards into <code>build/nnue/public-selfplay.axcp</code> with a manifest; rerunning it appends only new shards. AXCP is the only stored and downloaded format. Local <code>datagen</code> remains available for extra positions.</dd>
       <dt>Review</dt><dd>Submissions are stored privately until an administrator accepts them. Accepted networks appear under <code>potential/</code> and can be promoted to official releases after confirming both a match test and a passing <code>tools/tactics.py</code> gate. Track status on your account page.</dd>
     </dl>
   </section>
@@ -121,26 +121,26 @@
     <div class="step">
       <div class="step-num">3</div>
       <div class="step-body">
-        <h2>Download the public ARSP dataset</h2>
-        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as a compressed ARSP directory at <code>build/nnue/public-selfplay.arsp</code>, verifies each shard and model SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path. ARSP is the only stored and downloaded format; convert locally with <code>arsp bullet</code> or <code>arsp decode</code> for legacy files.</p>
+        <h2>Download the public AXCP dataset</h2>
+        <p><code>python3 build.py net</code> downloads the continuously growing public self-play dataset as a compressed AXCP directory at <code>build/nnue/public-selfplay.axcp</code>, verifies each shard and model SHA-256, and writes <code>build/nnue/public-selfplay.manifest.json</code>. Rerunning it fetches only new shards; set <code>NET_SERVER</code> and <code>NET_OUT</code> to override the server or path. AXCP is the only stored and downloaded format; convert locally with <code>axcp bullet</code> or <code>axcp decode</code> for legacy files.</p>
         <div class="code-copy"><code>python3 build.py net</code></div>
-        <p class="muted small">For extra local positions, build <code>datagen</code> and run it with the tuned recipe (depth 4 play, depth 6 labels, handcrafted evaluator, 32 positions per game), writing ARSP with <code>--format arsp --out build/nnue/selfplay.arsp</code>. Contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
+        <p class="muted small">For extra local positions, build <code>datagen</code> and run it with the tuned recipe (depth 4 play, depth 6 labels, handcrafted evaluator, 32 positions per game), writing AXCP with <code>--format axcp --out build/nnue/selfplay.axcp</code>. Contributors can add positions through the <a href="{{ url_for('selfplay.page') }}">self-play page</a>.</p>
       </div>
     </div>
     <div class="step">
       <div class="step-num">4</div>
       <div class="step-body">
-        <h2>Train directly from ARSP with Bullet</h2>
-        <div class="code-copy"><code>POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.arsp/manifest.json'))['positions'])")
+        <h2>Train directly from AXCP with Bullet</h2>
+        <div class="code-copy"><code>POSITIONS=$(python3 -c "import json; print(json.load(open('build/nnue/public-selfplay.axcp/manifest.json'))['positions'])")
 BATCHES=$(( POSITIONS / 16384 ))
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --arsp build/nnue/public-selfplay.arsp \
+  --axcp build/nnue/public-selfplay.axcp \
   --out-dir build/nnue/bullet --net-id my-net \
   --hidden 512 --superbatches 10 \
   --batch-size 16384 --batches-per-superbatch "$BATCHES" \
   --lr 0.001 --final-lr 0.00001 \
   --wdl 0.0 --eval-scale 400</code></div>
-        <p>The native ARSP loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Tune it with <code>--arsp-threads</code>, <code>--arsp-prefetch</code>, <code>--arsp-shuffle</code>, <code>--arsp-chunk</code>, and <code>--arsp-seed</code>; no <code>arsenic-bullet shuffle</code> pass or text intermediate is needed. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data and chooses superbatches for about 330M training positions (10 on the 32.4M snapshot, 24 on the 13.9M v488 dataset). The v488 24-epoch network beat the previous embedded network by +68.6 Elo over 200 depth-6 games; its old 20,000-position validation set shared 82% of board keys with v488, so filter fresh validation rows by normalized board key. The promoted snapshot 811 network is that 10-superbatch run: TROXNNUE v4, 512 hidden, 803,904 bytes, 74.86 cp MAE on fresh board-disjoint positions against 78.87 for the v488 network, and 61.5% (+81.4 Elo) over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
+        <p>The native AXCP loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Tune it with <code>--axcp-threads</code>, <code>--axcp-prefetch</code>, <code>--axcp-shuffle</code>, <code>--axcp-chunk</code>, and <code>--axcp-seed</code>; no <code>arsenic-bullet shuffle</code> pass or text intermediate is needed. The tuned recipe keeps <code>--wdl 0.0</code> and <code>--eval-scale 400</code> for scored self-play data and chooses superbatches for about 330M training positions (10 on the 32.4M snapshot, 24 on the 13.9M v488 dataset). The v488 24-epoch network beat the previous embedded network by +68.6 Elo over 200 depth-6 games; its old 20,000-position validation set shared 82% of board keys with v488, so filter fresh validation rows by normalized board key. The promoted snapshot 811 network is that 10-superbatch run: TROXNNUE v4, 512 hidden, 803,904 bytes, 74.86 cp MAE on fresh board-disjoint positions against 78.87 for the v488 network, and 61.5% (+81.4 Elo) over 200 depth-6 games. The trainer writes checkpoints under <code>build/nnue/bullet/my-net-&lt;superbatch&gt;/</code>. See <code>tools/nnue/README.md</code> for the full tuning tables.</p>
       </div>
     </div>
     <div class="step">

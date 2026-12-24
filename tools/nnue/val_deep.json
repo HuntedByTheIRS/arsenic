@@ -1,6 +1,6 @@
 {
   "filter": {
-    "dataset": "public self-play ARSP snapshot 811",
+    "dataset": "public self-play AXCP snapshot 811",
     "dataset_positions": 32438586,
     "dataset_version": 811,
     "key": "side-to-move-normalized BulletFormat occupancy and packed pieces, ignoring castling, en passant, and move counters"

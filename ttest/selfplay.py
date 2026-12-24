@@ -205,7 +205,7 @@ def nnue_board_key(fen: str) -> str:
     """Return the 48-character NNUE board key for a validated FEN.
 
     The key is the side-to-move normalized occupancy and packed piece nibbles
-    used by ARSP and BulletFormat. Castling rights, en passant, and move
+    used by AXCP and BulletFormat. Castling rights, en passant, and move
     counters do not contribute.
     """
     fields = fen.split()

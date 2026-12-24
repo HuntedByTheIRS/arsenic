@@ -84,9 +84,9 @@ class TTestService:
         self.auto_targets = config.effective_auto_targets()
         self._selfplay_lock = threading.Lock()
         try:
-            self._migrate_selfplay_arsp_manifest()
-            self._backfill_selfplay_arsp()
-            self._migrate_selfplay_to_arsp_only()
+            self._migrate_selfplay_axcp_manifest()
+            self._backfill_selfplay_axcp()
+            self._migrate_selfplay_to_axcp_only()
             self._write_selfplay_publish()
         except OSError as error:
             self.note(f"selfplay publish init skipped: {error}")
@@ -2307,13 +2307,13 @@ class TTestService:
                 return published
         return self._manifest_from_snapshot(self.db.selfplay_snapshot())
 
-    def _selfplay_arsp_binary(self) -> Path | None:
-        name = "arsp.exe" if os.name == "nt" else "arsp"
+    def _selfplay_axcp_binary(self) -> Path | None:
+        name = "axcp.exe" if os.name == "nt" else "axcp"
         candidates: list[Path] = []
-        override = os.environ.get("TTEST_ARSP_BINARY")
+        override = os.environ.get("TTEST_AXCP_BINARY")
         if override:
             candidates.append(Path(override))
-        candidates.append(SOURCE_ROOT / "build" / "arsp" / name)
+        candidates.append(SOURCE_ROOT / "build" / "axcp" / name)
         for candidate in candidates:
             if candidate.is_file() and (
                 os.name == "nt" or os.access(candidate, os.X_OK)
@@ -2321,15 +2321,15 @@ class TTestService:
                 return candidate
         return None
 
-    def _selfplay_arsp_manifest(self) -> dict[str, Any] | None:
-        path = self._selfplay_root() / "arsp" / "manifest.json"
+    def _selfplay_axcp_manifest(self) -> dict[str, Any] | None:
+        path = self._selfplay_root() / "axcp" / "manifest.json"
         if not path.is_file():
             return None
         try:
             manifest = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if not isinstance(manifest, dict) or manifest.get("format") != "arsp":
+        if not isinstance(manifest, dict) or manifest.get("format") != "axcp":
             return None
         version = int(manifest.get("version") or 0)
         if version == 1 and isinstance(manifest.get("shards"), list):
@@ -2351,12 +2351,12 @@ class TTestService:
         os.replace(temporary, path)
         return hashlib.sha256(data).hexdigest(), len(data)
 
-    def _write_arsp_page(
+    def _write_axcp_page(
         self, path: Path, relative: str, schema_id: int, shards: list[dict[str, Any]]
     ) -> dict[str, Any]:
         positions = sum(int(entry.get("positions") or 0) for entry in shards)
         payload = {
-            "format": "arsp-shard-page",
+            "format": "axcp-shard-page",
             "version": 1,
             "schema_id": schema_id,
             "shards": shards,
@@ -2377,10 +2377,10 @@ class TTestService:
             "positions": positions,
         }
 
-    def _write_arsp_shard_pages(
+    def _write_axcp_shard_pages(
         self, shards: list[dict[str, Any]], schema_id: int
     ) -> list[dict[str, Any]]:
-        index_dir = self._selfplay_root() / "arsp" / "index"
+        index_dir = self._selfplay_root() / "axcp" / "index"
         index_dir.mkdir(parents=True, exist_ok=True)
         descriptors: list[dict[str, Any]] = []
         for page_index, start in enumerate(
@@ -2389,7 +2389,7 @@ class TTestService:
             chunk = shards[start : start + SELFPLAY_INDEX_PAGE_SIZE]
             name = f"shard-page-{page_index:06d}.json"
             descriptors.append(
-                self._write_arsp_page(
+                self._write_axcp_page(
                     index_dir / name, f"index/{name}", schema_id, chunk
                 )
             )
@@ -2400,11 +2400,11 @@ class TTestService:
         return descriptors
 
     @staticmethod
-    def _arsp_shard_batch_id(entry: dict[str, Any]) -> int | None:
+    def _axcp_shard_batch_id(entry: dict[str, Any]) -> int | None:
         name = Path(str(entry.get("file") or "")).name
-        if not name.startswith("shard-") or not name.endswith(".arsp"):
+        if not name.startswith("shard-") or not name.endswith(".axcp"):
             return None
-        stem = name[len("shard-") : -len(".arsp")]
+        stem = name[len("shard-") : -len(".axcp")]
         batch_text, _, suffix = stem.partition("-")
         if (
             len(batch_text) != 6
@@ -2415,7 +2415,7 @@ class TTestService:
         return int(batch_text)
 
     @staticmethod
-    def _arsp_batch_provenance(row: dict[str, Any]) -> dict[str, Any]:
+    def _axcp_batch_provenance(row: dict[str, Any]) -> dict[str, Any]:
         recipe_json = str(row.get("recipe_json") or "")
         return {
             "recipe_sha256": (
@@ -2430,36 +2430,36 @@ class TTestService:
             ),
         }
 
-    def _arsp_provenance_map(self) -> dict[int, dict[str, Any]]:
+    def _axcp_provenance_map(self) -> dict[int, dict[str, Any]]:
         return {
-            int(row["id"]): self._arsp_batch_provenance(row)
+            int(row["id"]): self._axcp_batch_provenance(row)
             for row in self.db.selfplay_shards()
         }
 
     @classmethod
-    def _enrich_arsp_shard(
+    def _enrich_axcp_shard(
         cls, entry: dict[str, Any], provenance: dict[int, dict[str, Any]]
     ) -> dict[str, Any]:
-        batch_id = cls._arsp_shard_batch_id(entry)
+        batch_id = cls._axcp_shard_batch_id(entry)
         if batch_id is None or batch_id not in provenance:
             return dict(entry)
         enriched = dict(entry)
         enriched.update(provenance[batch_id])
         return enriched
 
-    def _migrate_selfplay_arsp_manifest(self) -> dict[str, Any] | None:
-        arsp_root = self._selfplay_root() / "arsp"
-        manifest_path = arsp_root / "manifest.json"
+    def _migrate_selfplay_axcp_manifest(self) -> dict[str, Any] | None:
+        axcp_root = self._selfplay_root() / "axcp"
+        manifest_path = axcp_root / "manifest.json"
         if not manifest_path.is_file():
             return None
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if not isinstance(manifest, dict) or manifest.get("format") != "arsp":
+        if not isinstance(manifest, dict) or manifest.get("format") != "axcp":
             return None
         version = int(manifest.get("version") or 0)
-        provenance = self._arsp_provenance_map()
+        provenance = self._axcp_provenance_map()
         if version == 2 and isinstance(manifest.get("shard_pages"), list):
             if not provenance:
                 return manifest
@@ -2472,7 +2472,7 @@ class TTestService:
                     new_pages.append(descriptor)
                     continue
                 relative = str(descriptor.get("file") or "")
-                page_path = arsp_root / relative
+                page_path = axcp_root / relative
                 if not relative or not page_path.is_file():
                     new_pages.append(descriptor)
                     continue
@@ -2486,7 +2486,7 @@ class TTestService:
                     new_pages.append(descriptor)
                     continue
                 enriched = [
-                    self._enrich_arsp_shard(entry, provenance)
+                    self._enrich_axcp_shard(entry, provenance)
                     if isinstance(entry, dict) else entry
                     for entry in raw_shards
                 ]
@@ -2494,7 +2494,7 @@ class TTestService:
                     new_pages.append(descriptor)
                     continue
                 new_pages.append(
-                    self._write_arsp_page(page_path, relative, schema_id, enriched)
+                    self._write_axcp_page(page_path, relative, schema_id, enriched)
                 )
                 changed = True
             if not changed:
@@ -2506,41 +2506,41 @@ class TTestService:
         if version != 1 or not isinstance(manifest.get("shards"), list):
             return None
         shards = [
-            self._enrich_arsp_shard(entry, provenance)
+            self._enrich_axcp_shard(entry, provenance)
             for entry in manifest["shards"]
             if isinstance(entry, dict)
         ]
         schema_id = int(manifest.get("schema_id") or 0)
         migrated = {
-            "format": "arsp",
+            "format": "axcp",
             "version": 2,
             "schema_id": schema_id,
             "models": list(manifest.get("models") or []),
-            "shard_pages": self._write_arsp_shard_pages(shards, schema_id),
+            "shard_pages": self._write_axcp_shard_pages(shards, schema_id),
             "positions": sum(int(entry.get("positions") or 0) for entry in shards),
             "shard_bytes": sum(int(entry.get("bytes") or 0) for entry in shards),
         }
         self._write_json_atomic(manifest_path, migrated)
         return migrated
 
-    def _write_selfplay_arsp_batch(
+    def _write_selfplay_axcp_batch(
         self,
         batch_id: int,
         lines: list[str],
         provenance: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        binary = self._selfplay_arsp_binary()
+        binary = self._selfplay_axcp_binary()
         if binary is None or not lines:
             return None
         root = self._selfplay_root()
-        arsp_root = root / "arsp"
-        temporary = root / f".arsp-batch-{batch_id}.tmp.{os.getpid()}"
+        axcp_root = root / "axcp"
+        temporary = root / f".axcp-batch-{batch_id}.tmp.{os.getpid()}"
         if temporary.exists():
             shutil.rmtree(temporary)
         try:
             payload = ("\n".join(lines) + "\n").encode("utf-8")
             command = [str(binary), "pack", "--input", "-", "--dataset", str(temporary)]
-            existing_manifest = self._selfplay_arsp_manifest()
+            existing_manifest = self._selfplay_axcp_manifest()
             if existing_manifest is not None:
                 models = existing_manifest.get("models")
                 if isinstance(models, list):
@@ -2554,7 +2554,7 @@ class TTestService:
                             or ".." in Path(relative).parts
                         ):
                             continue
-                        model_path = arsp_root / relative
+                        model_path = axcp_root / relative
                         if model_path.is_file():
                             command.extend(["--model", str(model_path)])
                             break
@@ -2568,20 +2568,20 @@ class TTestService:
             )
             if result.returncode != 0:
                 detail = result.stderr.decode("utf-8", "replace").strip()
-                raise OSError(f"arsp pack failed: {detail}")
+                raise OSError(f"axcp pack failed: {detail}")
             temporary_manifest = json.loads(
                 (temporary / "manifest.json").read_text(encoding="utf-8")
             )
-            if temporary_manifest.get("format") != "arsp":
-                raise OSError("arsp pack produced an unexpected manifest")
+            if temporary_manifest.get("format") != "axcp":
+                raise OSError("axcp pack produced an unexpected manifest")
             schema_id = int(temporary_manifest.get("schema_id") or 0)
-            arsp_root.mkdir(parents=True, exist_ok=True)
-            (arsp_root / "models").mkdir(parents=True, exist_ok=True)
-            (arsp_root / "shards").mkdir(parents=True, exist_ok=True)
-            manifest = self._migrate_selfplay_arsp_manifest()
+            axcp_root.mkdir(parents=True, exist_ok=True)
+            (axcp_root / "models").mkdir(parents=True, exist_ok=True)
+            (axcp_root / "shards").mkdir(parents=True, exist_ok=True)
+            manifest = self._migrate_selfplay_axcp_manifest()
             if manifest is None:
                 manifest = {
-                    "format": "arsp",
+                    "format": "axcp",
                     "version": 2,
                     "schema_id": schema_id,
                     "models": [],
@@ -2591,7 +2591,7 @@ class TTestService:
                 }
             elif int(manifest.get("schema_id") or 0) != schema_id:
                 raise OSError(
-                    f"ARSP dataset schema {manifest.get('schema_id')} does not match {schema_id}"
+                    f"AXCP dataset schema {manifest.get('schema_id')} does not match {schema_id}"
                 )
             models = manifest.get("models")
             if not isinstance(models, list):
@@ -2606,9 +2606,9 @@ class TTestService:
                     continue
                 relative = str(entry.get("file") or "")
                 if not relative or relative.startswith("/") or ".." in Path(relative).parts:
-                    raise OSError(f"invalid ARSP model path {relative!r}")
+                    raise OSError(f"invalid AXCP model path {relative!r}")
                 source = temporary / relative
-                destination = arsp_root / relative
+                destination = axcp_root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 digest = str(entry.get("sha256") or "")
                 if digest not in known_models:
@@ -2625,12 +2625,12 @@ class TTestService:
             appended: list[dict[str, Any]] = []
             for index, entry in enumerate(new_shards):
                 suffix = "" if len(new_shards) == 1 else f"-{index}"
-                relative = f"shards/shard-{batch_id:06d}{suffix}.arsp"
+                relative = f"shards/shard-{batch_id:06d}{suffix}.axcp"
                 source_relative = str(entry.get("file") or "")
                 source = temporary / source_relative
                 if not source.is_file():
-                    raise OSError(f"missing ARSP shard {source_relative!r}")
-                destination = arsp_root / relative
+                    raise OSError(f"missing AXCP shard {source_relative!r}")
+                destination = axcp_root / relative
                 os.replace(source, destination)
                 shard_entry = dict(entry)
                 shard_entry["file"] = relative
@@ -2639,7 +2639,7 @@ class TTestService:
                 else:
                     row = self.db.selfplay_batch_by_id(batch_id)
                     if row is not None:
-                        shard_entry.update(self._arsp_batch_provenance(row))
+                        shard_entry.update(self._axcp_batch_provenance(row))
                 appended.append(shard_entry)
             pages = manifest.get("shard_pages")
             if not isinstance(pages, list):
@@ -2649,7 +2649,7 @@ class TTestService:
                 last_page: list[dict[str, Any]] = []
                 if pages:
                     last_descriptor = pages[-1]
-                    last_path = arsp_root / str(last_descriptor.get("file") or "")
+                    last_path = axcp_root / str(last_descriptor.get("file") or "")
                     if last_path.is_file():
                         last_page = list(
                             json.loads(last_path.read_text(encoding="utf-8")).get("shards", [])
@@ -2663,14 +2663,14 @@ class TTestService:
                 if pages and len(last_page) < SELFPLAY_INDEX_PAGE_SIZE:
                     if replaced is None:
                         last_page.append(shard_entry)
-                    pages[-1] = self._write_arsp_page(
+                    pages[-1] = self._write_axcp_page(
                         last_path,
                         str(last_descriptor.get("file") or ""),
                         schema_id,
                         last_page,
                     )
                 elif replaced is not None:
-                    pages[-1] = self._write_arsp_page(
+                    pages[-1] = self._write_axcp_page(
                         last_path,
                         str(last_descriptor.get("file") or ""),
                         schema_id,
@@ -2680,8 +2680,8 @@ class TTestService:
                     page_index = len(pages) + 1
                     name = f"shard-page-{page_index:06d}.json"
                     pages.append(
-                        self._write_arsp_page(
-                            arsp_root / "index" / name,
+                        self._write_axcp_page(
+                            axcp_root / "index" / name,
                             f"index/{name}",
                             schema_id,
                             [shard_entry],
@@ -2698,7 +2698,7 @@ class TTestService:
                 int(descriptor.get("positions") or 0) for descriptor in pages
                 if isinstance(descriptor, dict)
             )
-            self._write_json_atomic(arsp_root / "manifest.json", manifest)
+            self._write_json_atomic(axcp_root / "manifest.json", manifest)
             if not appended:
                 return None
             first = appended[0]
@@ -2712,12 +2712,12 @@ class TTestService:
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
 
-    def _selfplay_arsp_shard_map(
+    def _selfplay_axcp_shard_map(
         self, manifest: dict[str, Any] | None
     ) -> dict[str, dict[str, Any]]:
         if not manifest:
             return {}
-        arsp_root = self._selfplay_root() / "arsp"
+        axcp_root = self._selfplay_root() / "axcp"
         items: list[dict[str, Any]] = []
         if int(manifest.get("version") or 0) == 1:
             items = [
@@ -2727,7 +2727,7 @@ class TTestService:
             for descriptor in manifest.get("shard_pages", []):
                 if not isinstance(descriptor, dict):
                     continue
-                page_path = arsp_root / str(descriptor.get("file") or "")
+                page_path = axcp_root / str(descriptor.get("file") or "")
                 if not page_path.is_file():
                     continue
                 try:
@@ -2743,23 +2743,23 @@ class TTestService:
             if entry.get("file")
         }
 
-    def _backfill_selfplay_arsp(self) -> None:
-        if self._selfplay_arsp_binary() is None:
+    def _backfill_selfplay_axcp(self) -> None:
+        if self._selfplay_axcp_binary() is None:
             return
         root = self._selfplay_root()
         state = self.db.get_selfplay_state()
-        manifest = self._migrate_selfplay_arsp_manifest()
+        manifest = self._migrate_selfplay_axcp_manifest()
         if (
             manifest is not None
             and int(manifest.get("positions") or 0) == int(state.get("positions") or 0)
         ):
             return
         existing_batches: set[int] = set()
-        for relative in self._selfplay_arsp_shard_map(manifest):
+        for relative in self._selfplay_axcp_shard_map(manifest):
             name = Path(relative).name
-            if not name.startswith("shard-") or not name.endswith(".arsp"):
+            if not name.startswith("shard-") or not name.endswith(".axcp"):
                 continue
-            stem = name[len("shard-") : -len(".arsp")]
+            stem = name[len("shard-") : -len(".axcp")]
             batch_text, _, suffix = stem.partition("-")
             if (
                 len(batch_text) != 6
@@ -2784,13 +2784,13 @@ class TTestService:
                         line for line in archive.read().splitlines() if line.strip()
                     ]
                 if lines:
-                    self._write_selfplay_arsp_batch(batch_id, lines)
+                    self._write_selfplay_axcp_batch(batch_id, lines)
             except Exception as error:  # noqa: BLE001
                 self.note(
-                    f"selfplay ARSP backfill skipped for shard {batch_id}: {error}"
+                    f"selfplay AXCP backfill skipped for shard {batch_id}: {error}"
                 )
 
-    def _migrate_selfplay_to_arsp_only(self) -> None:
+    def _migrate_selfplay_to_axcp_only(self) -> None:
         root = self._selfplay_root()
         legacy_shards = root / "shards"
         has_legacy = (
@@ -2803,20 +2803,20 @@ class TTestService:
         rows = self.db.selfplay_shards()
         needs_db_update = any(
             int(row.get("positions") or 0) > 0
-            and not str(row.get("shard_path") or "").startswith("arsp/")
+            and not str(row.get("shard_path") or "").startswith("axcp/")
             for row in rows
         )
         if not has_legacy and not needs_db_update:
             return
-        manifest = self._migrate_selfplay_arsp_manifest()
+        manifest = self._migrate_selfplay_axcp_manifest()
         if manifest is None:
             return
-        arsp_by_batch: dict[int, list[tuple[str, dict[str, Any]]]] = {}
-        for relative, entry in self._selfplay_arsp_shard_map(manifest).items():
+        axcp_by_batch: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+        for relative, entry in self._selfplay_axcp_shard_map(manifest).items():
             name = Path(relative).name
-            if not name.startswith("shard-") or not name.endswith(".arsp"):
+            if not name.startswith("shard-") or not name.endswith(".axcp"):
                 continue
-            stem = name[len("shard-") : -len(".arsp")]
+            stem = name[len("shard-") : -len(".axcp")]
             batch_text, _, suffix = stem.partition("-")
             if (
                 len(batch_text) != 6
@@ -2824,12 +2824,12 @@ class TTestService:
                 or (suffix and not suffix.isdigit())
             ):
                 continue
-            arsp_by_batch.setdefault(int(batch_text), []).append((relative, entry))
+            axcp_by_batch.setdefault(int(batch_text), []).append((relative, entry))
         pending: list[int] = []
         unrecoverable: list[int] = []
         for row in rows:
             batch_id = int(row["id"])
-            if int(row.get("positions") or 0) <= 0 or batch_id in arsp_by_batch:
+            if int(row.get("positions") or 0) <= 0 or batch_id in axcp_by_batch:
                 continue
             relative = str(row.get("shard_path") or "")
             legacy_path = root / relative
@@ -2843,7 +2843,7 @@ class TTestService:
                 unrecoverable.append(batch_id)
         if pending:
             self.note(
-                "selfplay ARSP migration kept legacy files: missing ARSP shards for "
+                "selfplay AXCP migration kept legacy files: missing AXCP shards for "
                 f"batches {pending[:5]}"
             )
             return
@@ -2851,18 +2851,18 @@ class TTestService:
             self.db.update_selfplay_batch_shard(batch_id, "", "")
         if unrecoverable:
             self.note(
-                "selfplay ARSP migration cleared accepted batches with missing legacy "
+                "selfplay AXCP migration cleared accepted batches with missing legacy "
                 f"shards: {unrecoverable[:5]}"
             )
         for row in rows:
             batch_id = int(row["id"])
             if int(row.get("positions") or 0) <= 0:
                 continue
-            entries = arsp_by_batch.get(batch_id)
+            entries = axcp_by_batch.get(batch_id)
             if not entries:
                 continue
             relative, entry = entries[0]
-            db_path = f"arsp/{relative}"
+            db_path = f"axcp/{relative}"
             if (
                 str(row.get("shard_path") or "") != db_path
                 or row.get("binary_path")
@@ -2931,66 +2931,66 @@ class TTestService:
             for row in contributors
         ]
         contributors_url = self._write_contributors_file(contributor_entries)
-        arsp_manifest = self._selfplay_arsp_manifest() or {}
-        arsp_models: list[dict[str, Any]] = []
-        raw_arsp_models = arsp_manifest.get("models")
-        if isinstance(raw_arsp_models, list):
-            arsp_models = [
-                entry for entry in raw_arsp_models if isinstance(entry, dict)
+        axcp_manifest = self._selfplay_axcp_manifest() or {}
+        axcp_models: list[dict[str, Any]] = []
+        raw_axcp_models = axcp_manifest.get("models")
+        if isinstance(raw_axcp_models, list):
+            axcp_models = [
+                entry for entry in raw_axcp_models if isinstance(entry, dict)
             ]
-        arsp_shards: list[dict[str, Any]] = []
-        raw_arsp_shards = arsp_manifest.get("shards")
-        if isinstance(raw_arsp_shards, list):
-            arsp_shards = [
-                entry for entry in raw_arsp_shards if isinstance(entry, dict)
+        axcp_shards: list[dict[str, Any]] = []
+        raw_axcp_shards = axcp_manifest.get("shards")
+        if isinstance(raw_axcp_shards, list):
+            axcp_shards = [
+                entry for entry in raw_axcp_shards if isinstance(entry, dict)
             ]
-        arsp_pages = arsp_manifest.get("shard_pages")
-        if isinstance(arsp_pages, list):
-            arsp_page_entries = [
-                entry for entry in arsp_pages if isinstance(entry, dict)
+        axcp_pages = axcp_manifest.get("shard_pages")
+        if isinstance(axcp_pages, list):
+            axcp_page_entries = [
+                entry for entry in axcp_pages if isinstance(entry, dict)
             ]
-            arsp_positions = int(arsp_manifest.get("positions") or 0)
-            arsp_bytes = int(arsp_manifest.get("shard_bytes") or 0)
-            arsp_shards_count = sum(
-                int(entry.get("shards") or 0) for entry in arsp_page_entries
+            axcp_positions = int(axcp_manifest.get("positions") or 0)
+            axcp_bytes = int(axcp_manifest.get("shard_bytes") or 0)
+            axcp_shards_count = sum(
+                int(entry.get("shards") or 0) for entry in axcp_page_entries
             )
         else:
-            arsp_positions = sum(
-                int(entry.get("positions") or 0) for entry in arsp_shards
+            axcp_positions = sum(
+                int(entry.get("positions") or 0) for entry in axcp_shards
             )
-            arsp_bytes = sum(int(entry.get("bytes") or 0) for entry in arsp_shards)
-            arsp_shards_count = len(arsp_shards)
-        arsp_manifest_path = self._selfplay_root() / "arsp" / "manifest.json"
+            axcp_bytes = sum(int(entry.get("bytes") or 0) for entry in axcp_shards)
+            axcp_shards_count = len(axcp_shards)
+        axcp_manifest_path = self._selfplay_root() / "axcp" / "manifest.json"
         dataset_sha256 = (
-            sha256_file(arsp_manifest_path) if arsp_manifest_path.is_file() else ""
+            sha256_file(axcp_manifest_path) if axcp_manifest_path.is_file() else ""
         )
         return {
             "format": "ARSELFPLAY",
             "format_version": 3,
             "version": int(state["version"]),
-            "positions": arsp_positions if arsp_manifest else int(state["positions"]),
-            "bytes": arsp_bytes if arsp_manifest else int(state["bytes"]),
-            "shards_count": arsp_shards_count if arsp_manifest else int(state["shards"]),
+            "positions": axcp_positions if axcp_manifest else int(state["positions"]),
+            "bytes": axcp_bytes if axcp_manifest else int(state["bytes"]),
+            "shards_count": axcp_shards_count if axcp_manifest else int(state["shards"]),
             "batches": int(state["batches"]),
             "games": int(state["games"]),
             "duplicates": int(state["duplicates"]),
             "created_at": state["created_at"],
             "updated_at": state["updated_at"],
-            "arsp_format": "arsp",
-            "arsp_format_version": int(arsp_manifest.get("version") or 1) if arsp_manifest else 1,
-            "arsp_schema_id": int(arsp_manifest.get("schema_id") or 0) if arsp_manifest else 0,
-            "arsp_positions": arsp_positions,
-            "arsp_bytes": arsp_bytes,
-            "arsp_shards_count": arsp_shards_count,
-            "arsp_manifest_url": f"{publish_url}/arsp/manifest.json",
-            "arsp_models": [
+            "axcp_format": "axcp",
+            "axcp_format_version": int(axcp_manifest.get("version") or 1) if axcp_manifest else 1,
+            "axcp_schema_id": int(axcp_manifest.get("schema_id") or 0) if axcp_manifest else 0,
+            "axcp_positions": axcp_positions,
+            "axcp_bytes": axcp_bytes,
+            "axcp_shards_count": axcp_shards_count,
+            "axcp_manifest_url": f"{publish_url}/axcp/manifest.json",
+            "axcp_models": [
                 {
                     "file": str(entry.get("file") or ""),
                     "sha256": str(entry.get("sha256") or ""),
                     "bytes": int(entry.get("bytes") or 0),
-                    "url": f"{publish_url}/arsp/{str(entry.get('file') or '').lstrip('/')}",
+                    "url": f"{publish_url}/axcp/{str(entry.get('file') or '').lstrip('/')}",
                 }
-                for entry in arsp_models if isinstance(entry, dict)
+                for entry in axcp_models if isinstance(entry, dict)
             ],
             "manifest_url": f"{publish_url}/manifest.json",
             "worker_script_url": self.config.raw_github_url(
@@ -3099,7 +3099,7 @@ class TTestService:
             ),
             "submit_url": f"{public_url}/api/selfplay/submit",
             "manifest_url": f"{public_url}/selfplay/manifest.json",
-            "arsp_manifest_url": f"{public_url}/selfplay/arsp/manifest.json",
+            "axcp_manifest_url": f"{public_url}/selfplay/axcp/manifest.json",
             "openings_url": f"{public_url}/worker/openings_random.txt",
             "dataset": {
                 "version": int(state["version"]),
@@ -3254,12 +3254,12 @@ class TTestService:
                         "contributor": str(owner["username"]),
                         "created_at": float(now),
                     }
-                    published = self._write_selfplay_arsp_batch(
+                    published = self._write_selfplay_axcp_batch(
                         batch_id, normalized_lines, provenance=batch_provenance
                     )
                     if published is None:
-                        raise OSError("ARSP self-play publisher is unavailable")
-                    shard_relative = f"arsp/{published['file']}"
+                        raise OSError("AXCP self-play publisher is unavailable")
+                    shard_relative = f"axcp/{published['file']}"
                     shard_sha = str(published["sha256"])
                 try:
                     state = self.db.accept_selfplay_batch(
@@ -3353,11 +3353,11 @@ class TTestService:
         )
         os.replace(manifest_tmp, root / "manifest.json")
 
-    def selfplay_arsp_path(self, relative: str) -> Path | None:
+    def selfplay_axcp_path(self, relative: str) -> Path | None:
         relative_path = Path(relative)
         if relative_path.is_absolute() or ".." in relative_path.parts:
             return None
-        path = self.config.selfplay_publish_dir / "arsp" / relative_path
+        path = self.config.selfplay_publish_dir / "axcp" / relative_path
         return path if path.is_file() else None
 
     def selfplay_contributors_path(self) -> Path | None:

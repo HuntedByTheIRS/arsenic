@@ -17,12 +17,12 @@ def main() -> int:
     obj_dir = build_dir / "datagen" / "obj"
     binary = (build_dir / "datagen" / f"datagen{EXE}").as_posix()
     lib = (build_dir / "libtrioxide" / "libtrioxide.a").as_posix()
-    arsp_include = (root / "arsp" / "include").as_posix()
-    arsp_lib = (build_dir / "arsp" / "libarsp.a").as_posix()
+    axcp_include = (root / "axcp" / "include").as_posix()
+    axcp_lib = (build_dir / "axcp" / "libaxcp.a").as_posix()
     extraflags = (
         f"-I{(datagen_root / 'include').as_posix()} "
         f"-I{(datagen_root / 'src').as_posix()} "
-        f"-I{arsp_include}"
+        f"-I{axcp_include}"
     )
     objs: list[str] = []
     tool_check_objs: list[str] = []
@@ -49,7 +49,7 @@ def main() -> int:
         print(f"build {chk}: cxxcheck {src.as_posix()}")
         print(f"  extraflags = {extraflags}")
 
-    print(f"build {binary}: link {' '.join(objs)} {arsp_lib} {lib}")
+    print(f"build {binary}: link {' '.join(objs)} {axcp_lib} {lib}")
     print("  extraflags =")
     print(f"build datagen: phony {binary}")
 
@@ -72,7 +72,7 @@ def main() -> int:
             print(f"  extraflags = {extraflags}")
             print(
                 f"build {tbin}: link {tobj} {' '.join(tool_test_objs)} "
-                f"{arsp_lib} {lib}"
+                f"{axcp_lib} {lib}"
             )
             print("  extraflags =")
             print(f"build run-datagen-{name}: run {tbin} | {binary}")

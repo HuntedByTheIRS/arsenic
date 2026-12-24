@@ -415,7 +415,7 @@ def build_datagen_command(
         "--out",
         str(output),
         "--format",
-        "arsp",
+        "axcp",
         "--games",
         str(config.games),
         "--depth",
@@ -449,7 +449,7 @@ def build_decode_command(
     config: argparse.Namespace, dataset: Path, output: Path
 ) -> list[str]:
     return [
-        str(config.arsp),
+        str(config.axcp),
         "bullet",
         "--dataset",
         str(dataset),
@@ -747,9 +747,9 @@ def run_iteration(
     print(f"iteration {iteration}: teacher {base_net}")
 
     # 1. Generate self-play data with the teacher network.
-    gen_arsp = iter_dir / "generated.arsp"
-    gen_command = build_datagen_command(config, base_net, gen_arsp, seed)
-    gen_out = [gen_arsp / "manifest.json"]
+    gen_axcp = iter_dir / "generated.axcp"
+    gen_command = build_datagen_command(config, base_net, gen_axcp, seed)
+    gen_out = [gen_axcp / "manifest.json"]
     hit = cached_result(
         iter_dir / "step_generate.json",
         gen_command,
@@ -757,9 +757,9 @@ def run_iteration(
         config.force,
         [base_net, Path(config.openings)],
     )
-    if hit is None and gen_arsp.exists() and not config.force:
+    if hit is None and gen_axcp.exists() and not config.force:
         raise SystemExit(
-            f"error: {gen_arsp} exists without a matching cached step; "
+            f"error: {gen_axcp} exists without a matching cached step; "
             "pass --force to regenerate"
         )
     print(f"  generate: {config.games} games, depth {config.depth}, "
@@ -781,16 +781,16 @@ def run_iteration(
         "log": str(iter_dir / "generate.log"),
     }
 
-    # 2. Decode ARSP to BulletFormat and curate.
+    # 2. Decode AXCP to BulletFormat and curate.
     decoded = iter_dir / "generated.data"
     decode = run_cached(
         iter_dir,
         "decode",
-        build_decode_command(config, gen_arsp, decoded),
+        build_decode_command(config, gen_axcp, decoded),
         [decoded],
         config.force,
         runner,
-        [gen_arsp / "manifest.json"],
+        [gen_axcp / "manifest.json"],
     )
     decoded_size = decoded.stat().st_size if decoded.exists() else 0
     record["decode"] = {
@@ -1159,8 +1159,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--python", default=default_python())
     parser.add_argument("--datagen", type=Path,
                         default=ROOT / "build" / "datagen" / f"datagen{EXE}")
-    parser.add_argument("--arsp", type=Path,
-                        default=ROOT / "build" / "arsp" / f"arsp{EXE}")
+    parser.add_argument("--axcp", type=Path,
+                        default=ROOT / "build" / "axcp" / f"axcp{EXE}")
     parser.add_argument("--bullet", type=Path,
                         default=ROOT / "tools" / "nnue" / "bullet" / "target"
                         / "release" / f"arsenic-bullet{EXE}")

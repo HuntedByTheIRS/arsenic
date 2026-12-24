@@ -1896,7 +1896,7 @@ class TTestCase(unittest.TestCase):
             page.data,
         )
         self.assertIn(b"python3 build.py net", page.data)
-        self.assertIn(b"public-selfplay.arsp", page.data)
+        self.assertIn(b"public-selfplay.axcp", page.data)
         self.assertEqual(page.data.count(b"Train on the public dataset"), 1)
         self.assertIn(b"0.111000", page.data)
         manifest_response = self.client.get("/nnue/manifest.json")
@@ -2225,7 +2225,7 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(manifest["positions"], 3)
         self.assertEqual(manifest["shards_count"], 2)
         self.assertEqual(manifest["format_version"], 3)
-        self.assertEqual(manifest["bytes"], manifest["arsp_bytes"])
+        self.assertEqual(manifest["bytes"], manifest["axcp_bytes"])
         self.assertNotIn("shards", manifest)
         self.assertNotIn("legacy_shard_pages", manifest)
         self.assertNotIn("download_url", manifest)
@@ -2238,63 +2238,63 @@ class TTestCase(unittest.TestCase):
             self.client.get("/selfplay/contributors.json").status_code,
             200,
         )
-        self.assertEqual(manifest["arsp_format"], "arsp")
-        self.assertEqual(manifest["arsp_schema_id"], 4)
-        self.assertEqual(manifest["arsp_positions"], 3)
-        self.assertEqual(manifest["arsp_shards_count"], 2)
+        self.assertEqual(manifest["axcp_format"], "axcp")
+        self.assertEqual(manifest["axcp_schema_id"], 4)
+        self.assertEqual(manifest["axcp_positions"], 3)
+        self.assertEqual(manifest["axcp_shards_count"], 2)
         self.assertEqual(
-            manifest["arsp_manifest_url"],
-            "https://files.example/arsenic-dataset/arsp/manifest.json",
+            manifest["axcp_manifest_url"],
+            "https://files.example/arsenic-dataset/axcp/manifest.json",
         )
-        arsp_manifest = self.client.get("/selfplay/arsp/manifest.json").get_json()
-        self.assertEqual(arsp_manifest["format"], "arsp")
-        self.assertEqual(arsp_manifest["version"], 2)
-        self.assertEqual(arsp_manifest["positions"], 3)
-        self.assertNotIn("shards", arsp_manifest)
-        self.assertEqual(len(arsp_manifest["shard_pages"]), 1)
-        arsp_page = self.client.get(
-            "/selfplay/arsp/index/shard-page-000001.json"
+        axcp_manifest = self.client.get("/selfplay/axcp/manifest.json").get_json()
+        self.assertEqual(axcp_manifest["format"], "axcp")
+        self.assertEqual(axcp_manifest["version"], 2)
+        self.assertEqual(axcp_manifest["positions"], 3)
+        self.assertNotIn("shards", axcp_manifest)
+        self.assertEqual(len(axcp_manifest["shard_pages"]), 1)
+        axcp_page = self.client.get(
+            "/selfplay/axcp/index/shard-page-000001.json"
         ).get_json()
-        arsp_shards = arsp_page["shards"]
-        self.assertEqual(len(arsp_shards), 2)
-        self.assertEqual(arsp_shards[0]["file"], "shards/shard-000001.arsp")
+        axcp_shards = axcp_page["shards"]
+        self.assertEqual(len(axcp_shards), 2)
+        self.assertEqual(axcp_shards[0]["file"], "shards/shard-000001.axcp")
         self.assertEqual(
-            self.client.get("/selfplay/arsp/shards/shard-000001.arsp").status_code,
+            self.client.get("/selfplay/axcp/shards/shard-000001.axcp").status_code,
             200,
         )
-        arsp_model = arsp_manifest["models"][0]
+        axcp_model = axcp_manifest["models"][0]
         self.assertEqual(
             self.client.get(
-                f"/selfplay/arsp/models/{arsp_model['file'].split('/')[-1]}"
+                f"/selfplay/axcp/models/{axcp_model['file'].split('/')[-1]}"
             ).status_code,
             200,
         )
         self.assertTrue(
-            (self.config.selfplay_publish_dir / "arsp" / "manifest.json").is_file()
+            (self.config.selfplay_publish_dir / "axcp" / "manifest.json").is_file()
         )
         self.assertTrue(
-            (self.config.selfplay_publish_dir / "arsp" / arsp_shards[1]["file"]).is_file()
+            (self.config.selfplay_publish_dir / "axcp" / axcp_shards[1]["file"]).is_file()
         )
-        arsp_root = self.config.selfplay_publish_dir / "arsp"
-        existing_shard = arsp_root / arsp_shards[0]["file"]
+        axcp_root = self.config.selfplay_publish_dir / "axcp"
+        existing_shard = axcp_root / axcp_shards[0]["file"]
         before_mtime = existing_shard.stat().st_mtime_ns
-        broken_manifest = dict(arsp_manifest)
+        broken_manifest = dict(axcp_manifest)
         broken_manifest["positions"] = 0
-        (arsp_root / "manifest.json").write_text(
+        (axcp_root / "manifest.json").write_text(
             json.dumps(broken_manifest), encoding="utf-8"
         )
-        self.service._backfill_selfplay_arsp()
+        self.service._backfill_selfplay_axcp()
         self.assertEqual(existing_shard.stat().st_mtime_ns, before_mtime)
-        (arsp_root / "manifest.json").write_text(
-            json.dumps(arsp_manifest), encoding="utf-8"
+        (axcp_root / "manifest.json").write_text(
+            json.dumps(axcp_manifest), encoding="utf-8"
         )
         import subprocess as _sp
         verify = _sp.run(
             [
-                str(self.service._selfplay_arsp_binary()),
+                str(self.service._selfplay_axcp_binary()),
                 "verify",
                 "--dataset",
-                str(self.config.selfplay_publish_dir / "arsp"),
+                str(self.config.selfplay_publish_dir / "axcp"),
             ],
             capture_output=True,
             text=True,
@@ -2321,7 +2321,7 @@ class TTestCase(unittest.TestCase):
         self.assertIn(b"contributor", admin_page.data)
         public_page = self.client.get("/selfplay")
         self.assertEqual(public_page.status_code, 200)
-        self.assertIn(b"/selfplay/arsp/shards/shard-000001.arsp", public_page.data)
+        self.assertIn(b"/selfplay/axcp/shards/shard-000001.axcp", public_page.data)
 
         account_client = self.app.test_client()
         self.login(account_client, "contributor")
@@ -2351,7 +2351,7 @@ class TTestCase(unittest.TestCase):
             provenance: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             return {
-                "file": f"shards/shard-{batch_id:06d}.arsp",
+                "file": f"shards/shard-{batch_id:06d}.axcp",
                 "sha256": "a" * 64,
                 "bytes": len(lines) * 120,
                 "positions": len(lines),
@@ -2386,7 +2386,7 @@ class TTestCase(unittest.TestCase):
             ).decode("ascii"),
         }
         with mock.patch.object(
-            self.service, "_write_selfplay_arsp_batch", side_effect=fake_publish
+            self.service, "_write_selfplay_axcp_batch", side_effect=fake_publish
         ):
             response = self.client.post(
                 "/api/selfplay/submit", json=payload, headers=headers
@@ -2479,7 +2479,7 @@ class TTestCase(unittest.TestCase):
             ).decode("ascii"),
         }
         with mock.patch.object(
-            self.service, "_write_selfplay_arsp_batch", side_effect=fake_publish
+            self.service, "_write_selfplay_axcp_batch", side_effect=fake_publish
         ):
             response = self.client.post(
                 "/api/selfplay/submit", json=second_payload, headers=headers
@@ -2632,7 +2632,7 @@ class TTestCase(unittest.TestCase):
               user_id, username, seed, games, positions, added, duplicates, bytes,
               shard_path, shard_sha256, status, created_at, completed_at
             ) VALUES (
-              1, 'legacy', 1, 2, 5, 5, 0, 120, 'arsp/shards/shard-000001.arsp',
+              1, 'legacy', 1, 2, 5, 5, 0, 120, 'axcp/shards/shard-000001.axcp',
               'abc', 'accepted', 1, 2
             );
             """
@@ -2669,7 +2669,7 @@ class TTestCase(unittest.TestCase):
             merged = migrated.accept_selfplay_batch(
                 batch_id=int(batch["id"]),
                 keys=["k1"], positions=1, added=1, duplicates=0, raw_bytes=20,
-                shard_path="arsp/shards/shard-000002.arsp",
+                shard_path="axcp/shards/shard-000002.axcp",
                 shard_sha256="def", recipe_json="{}", openings_sha256="",
                 worker_version="", games=1, duration_ms=1, worker_name="",
                 worker_threads=1, cpu_model="", now=11.0,
@@ -2689,17 +2689,17 @@ class TTestCase(unittest.TestCase):
         finally:
             migrated.close()
 
-    def test_selfplay_index_pages_and_arsp_manifest_migration(self) -> None:
+    def test_selfplay_index_pages_and_axcp_manifest_migration(self) -> None:
         from unittest import mock
 
         from ttest import service as service_module
 
-        arsp_root = self.config.selfplay_publish_dir / "arsp"
-        arsp_root.mkdir(parents=True, exist_ok=True)
+        axcp_root = self.config.selfplay_publish_dir / "axcp"
+        axcp_root.mkdir(parents=True, exist_ok=True)
         model_sha = "a" * 64
-        arsp_entries = [
+        axcp_entries = [
             {
-                "file": f"shards/shard-{index:06d}.arsp",
+                "file": f"shards/shard-{index:06d}.axcp",
                 "sha256": f"{index:064x}",
                 "bytes": 100 * index,
                 "positions": index,
@@ -2709,26 +2709,26 @@ class TTestCase(unittest.TestCase):
             }
             for index in range(1, 4)
         ]
-        manifest_path = arsp_root / "manifest.json"
+        manifest_path = axcp_root / "manifest.json"
         manifest_path.write_text(
             json.dumps({
-                "format": "arsp",
+                "format": "axcp",
                 "version": 1,
                 "schema_id": 2,
                 "models": [
                     {
-                        "file": f"models/{model_sha}.arspm",
+                        "file": f"models/{model_sha}.axcpm",
                         "sha256": model_sha,
                         "bytes": 195664,
                     }
                 ],
-                "shards": arsp_entries,
+                "shards": axcp_entries,
                 "positions": 6,
             }),
             encoding="utf-8",
         )
         with mock.patch.object(service_module, "SELFPLAY_INDEX_PAGE_SIZE", 2):
-            migrated = self.service._migrate_selfplay_arsp_manifest()
+            migrated = self.service._migrate_selfplay_axcp_manifest()
             assert migrated is not None
             self.assertEqual(migrated["version"], 2)
             self.assertEqual(migrated["positions"], 6)
@@ -2737,20 +2737,20 @@ class TTestCase(unittest.TestCase):
                 [page["shards"] for page in migrated["shard_pages"]],
                 [2, 1],
             )
-            first_page = arsp_root / "index" / "shard-page-000001.json"
+            first_page = axcp_root / "index" / "shard-page-000001.json"
             self.assertTrue(first_page.is_file())
             first_mtime = first_page.stat().st_mtime_ns
-            self.service._migrate_selfplay_arsp_manifest()
+            self.service._migrate_selfplay_axcp_manifest()
             self.assertEqual(first_page.stat().st_mtime_ns, first_mtime)
             page = json.loads(first_page.read_text(encoding="utf-8"))
-            self.assertEqual(page["format"], "arsp-shard-page")
+            self.assertEqual(page["format"], "axcp-shard-page")
             self.assertEqual(page["positions"], 3)
 
-    def test_selfplay_arsp_manifest_adds_provenance(self) -> None:
+    def test_selfplay_axcp_manifest_adds_provenance(self) -> None:
         import time
 
-        arsp_root = self.config.selfplay_publish_dir / "arsp"
-        arsp_root.mkdir(parents=True, exist_ok=True)
+        axcp_root = self.config.selfplay_publish_dir / "axcp"
+        axcp_root.mkdir(parents=True, exist_ok=True)
         user = self.make_user("prov_user")
         batch = self.db.claim_selfplay_batch(
             int(user["id"]), "prov_user", 1, 50.0
@@ -2763,7 +2763,7 @@ class TTestCase(unittest.TestCase):
             added=1,
             duplicates=0,
             raw_bytes=10,
-            shard_path=f"arsp/shards/shard-{batch_id:06d}.arsp",
+            shard_path=f"axcp/shards/shard-{batch_id:06d}.axcp",
             shard_sha256="d" * 64,
             games=1,
             duration_ms=5,
@@ -2778,7 +2778,7 @@ class TTestCase(unittest.TestCase):
         schema_id = 2
         model_sha = "a" * 64
         shard_entry = {
-            "file": f"shards/shard-{batch_id:06d}.arsp",
+            "file": f"shards/shard-{batch_id:06d}.axcp",
             "sha256": "d" * 64,
             "bytes": 100,
             "positions": 1,
@@ -2787,7 +2787,7 @@ class TTestCase(unittest.TestCase):
             "model": model_sha,
         }
         page_payload = {
-            "format": "arsp-shard-page",
+            "format": "axcp-shard-page",
             "version": 1,
             "schema_id": schema_id,
             "shards": [shard_entry],
@@ -2795,16 +2795,16 @@ class TTestCase(unittest.TestCase):
         }
         page_text = json.dumps(page_payload, separators=(",", ":"), sort_keys=True) + "\n"
         page_bytes = page_text.encode("utf-8")
-        page_path = arsp_root / "index" / "shard-page-000001.json"
+        page_path = axcp_root / "index" / "shard-page-000001.json"
         page_path.parent.mkdir(parents=True, exist_ok=True)
         page_path.write_bytes(page_bytes)
         manifest = {
-            "format": "arsp",
+            "format": "axcp",
             "version": 2,
             "schema_id": schema_id,
             "models": [
                 {
-                    "file": f"models/{model_sha}.arspm",
+                    "file": f"models/{model_sha}.axcpm",
                     "sha256": model_sha,
                     "bytes": 195664,
                 }
@@ -2820,9 +2820,9 @@ class TTestCase(unittest.TestCase):
             ],
             "positions": 1,
         }
-        manifest_path = arsp_root / "manifest.json"
+        manifest_path = axcp_root / "manifest.json"
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        migrated = self.service._migrate_selfplay_arsp_manifest()
+        migrated = self.service._migrate_selfplay_axcp_manifest()
         assert migrated is not None
         page = json.loads(page_path.read_text(encoding="utf-8"))
         entry = page["shards"][0]
@@ -2842,7 +2842,7 @@ class TTestCase(unittest.TestCase):
         )
         before_mtime = page_path.stat().st_mtime_ns
         time.sleep(0.01)
-        again = self.service._migrate_selfplay_arsp_manifest()
+        again = self.service._migrate_selfplay_axcp_manifest()
         assert again is not None
         self.assertEqual(page_path.stat().st_mtime_ns, before_mtime)
         self.assertEqual(again["shard_pages"], migrated["shard_pages"])
@@ -2944,7 +2944,7 @@ class TTestCase(unittest.TestCase):
             "/api/selfplay/claim", json={"games": 1}, headers=headers
         ).get_json()
         with mock.patch.object(
-            self.service, "_write_selfplay_arsp_batch", side_effect=OSError("disk full")
+            self.service, "_write_selfplay_axcp_batch", side_effect=OSError("disk full")
         ):
             with self.assertRaises(OSError):
                 self.service.submit_selfplay_batch(
@@ -2968,9 +2968,9 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(submitted.status_code, 201, submitted.get_data(as_text=True))
         shard = (
             self.config.selfplay_publish_dir
-            / "arsp"
+            / "axcp"
             / "shards"
-            / f"shard-{claim['batch_id']:06d}.arsp"
+            / f"shard-{claim['batch_id']:06d}.axcp"
         )
         self.assertTrue(shard.is_file())
         self.assertFalse((self.config.selfplay_publish_dir / "shards").exists())
@@ -3063,7 +3063,7 @@ class TTestCase(unittest.TestCase):
         self.assertEqual(row["board_conflict_groups"], 1)
         self.assertEqual(self.db.get_selfplay_state()["positions"], 2)
         page = self.client.get(
-            "/selfplay/arsp/index/shard-page-000001.json"
+            "/selfplay/axcp/index/shard-page-000001.json"
         ).get_json()
         entry = page["shards"][0]
         self.assertEqual(entry["contributor"], "sp_board")
@@ -3088,29 +3088,29 @@ class TTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             work = Path(tmpdir)
             files: dict[str, bytes] = {}
-            arsp_model = b"ARSPMODEL-TEST"
-            arsp_model_sha = hashlib.sha256(arsp_model).hexdigest()
-            arsp_model_rel = f"models/{arsp_model_sha}.arspm"
-            files["/arsp/" + arsp_model_rel] = arsp_model
-            arsp_entries: list[dict[str, Any]] = []
+            axcp_model = b"AXCPMODEL-TEST"
+            axcp_model_sha = hashlib.sha256(axcp_model).hexdigest()
+            axcp_model_rel = f"models/{axcp_model_sha}.axcpm"
+            files["/axcp/" + axcp_model_rel] = axcp_model
+            axcp_entries: list[dict[str, Any]] = []
             for batch_id, lines in enumerate(shard_lines, 1):
-                blob = f"arsp-shard-{batch_id}".encode()
-                relative = f"shards/shard-{batch_id:06d}.arsp"
-                files["/arsp/" + relative] = blob
-                arsp_entries.append({
+                blob = f"axcp-shard-{batch_id}".encode()
+                relative = f"shards/shard-{batch_id:06d}.axcp"
+                files["/axcp/" + relative] = blob
+                axcp_entries.append({
                     "file": relative,
                     "sha256": hashlib.sha256(blob).hexdigest(),
                     "bytes": len(blob),
                     "positions": len(lines),
                     "frames": 1,
                     "shard_id": f"{batch_id:016x}",
-                    "model": arsp_model_sha,
+                    "model": axcp_model_sha,
                 })
 
-            def make_arsp_page(count: int) -> bytes:
-                selected = arsp_entries[:count]
+            def make_axcp_page(count: int) -> bytes:
+                selected = axcp_entries[:count]
                 payload = {
-                    "format": "arsp-shard-page",
+                    "format": "axcp-shard-page",
                     "version": 1,
                     "schema_id": 2,
                     "shards": selected,
@@ -3120,12 +3120,12 @@ class TTestCase(unittest.TestCase):
                     json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n"
                 ).encode()
 
-            def make_arsp_manifest(count: int) -> dict[str, Any]:
-                selected = arsp_entries[:count]
+            def make_axcp_manifest(count: int) -> dict[str, Any]:
+                selected = axcp_entries[:count]
                 positions = sum(item["positions"] for item in selected)
                 pages: list[dict[str, Any]] = []
                 if count:
-                    blob = make_arsp_page(count)
+                    blob = make_axcp_page(count)
                     pages.append({
                         "file": "index/shard-page-000001.json",
                         "sha256": hashlib.sha256(blob).hexdigest(),
@@ -3134,14 +3134,14 @@ class TTestCase(unittest.TestCase):
                         "positions": positions,
                     })
                 return {
-                    "format": "arsp",
+                    "format": "axcp",
                     "version": 2,
                     "schema_id": 2,
                     "models": [
                         {
-                            "file": arsp_model_rel,
-                            "sha256": arsp_model_sha,
-                            "bytes": len(arsp_model),
+                            "file": axcp_model_rel,
+                            "sha256": axcp_model_sha,
+                            "bytes": len(axcp_model),
                         }
                     ],
                     "shard_pages": pages,
@@ -3151,34 +3151,34 @@ class TTestCase(unittest.TestCase):
             base_url = ""
 
             def make_manifest(count: int) -> dict[str, Any]:
-                selected = arsp_entries[:count]
+                selected = axcp_entries[:count]
                 positions = sum(item["positions"] for item in selected)
-                arsp_bytes = sum(item["bytes"] for item in selected)
+                axcp_bytes = sum(item["bytes"] for item in selected)
                 return {
                     "format": "ARSELFPLAY",
                     "format_version": 3,
                     "version": count,
                     "positions": positions,
-                    "bytes": arsp_bytes,
+                    "bytes": axcp_bytes,
                     "shards_count": count,
                     "batches": count,
                     "games": count,
                     "duplicates": 0,
                     "created_at": 1.0,
                     "updated_at": 2.0,
-                    "arsp_format": "arsp",
-                    "arsp_format_version": 2,
-                    "arsp_schema_id": 2,
-                    "arsp_positions": positions,
-                    "arsp_bytes": arsp_bytes,
-                    "arsp_shards_count": count,
-                    "arsp_manifest_url": base_url + "/arsp/manifest.json",
-                    "arsp_models": [
+                    "axcp_format": "axcp",
+                    "axcp_format_version": 2,
+                    "axcp_schema_id": 2,
+                    "axcp_positions": positions,
+                    "axcp_bytes": axcp_bytes,
+                    "axcp_shards_count": count,
+                    "axcp_manifest_url": base_url + "/axcp/manifest.json",
+                    "axcp_models": [
                         {
-                            "file": arsp_model_rel,
-                            "sha256": arsp_model_sha,
-                            "bytes": len(arsp_model),
-                            "url": base_url + "/arsp/" + arsp_model_rel,
+                            "file": axcp_model_rel,
+                            "sha256": axcp_model_sha,
+                            "bytes": len(axcp_model),
+                            "url": base_url + "/axcp/" + axcp_model_rel,
                         }
                     ],
                 }
@@ -3192,10 +3192,10 @@ class TTestCase(unittest.TestCase):
                     count = int(current_manifest.get("version", 0))
                     if self.path == "/selfplay/manifest.json":
                         blob = json.dumps(current_manifest).encode()
-                    elif self.path == "/arsp/manifest.json":
-                        blob = json.dumps(make_arsp_manifest(count)).encode()
-                    elif self.path == "/arsp/index/shard-page-000001.json":
-                        blob = make_arsp_page(count)
+                    elif self.path == "/axcp/manifest.json":
+                        blob = json.dumps(make_axcp_manifest(count)).encode()
+                    elif self.path == "/axcp/index/shard-page-000001.json":
+                        blob = make_axcp_page(count)
                     else:
                         blob = files.get(self.path)
                         if blob is None:
@@ -3225,82 +3225,82 @@ class TTestCase(unittest.TestCase):
                 return result
 
             try:
-                out_arsp = work / "public.arsp"
-                state_arsp = work / "public-arsp.state.json"
-                saved_arsp_manifest = work / "arsp-top-manifest.json"
+                out_axcp = work / "public.axcp"
+                state_axcp = work / "public-axcp.state.json"
+                saved_axcp_manifest = work / "axcp-top-manifest.json"
                 current_manifest = make_manifest(2)
                 requests.clear()
                 result = run_helper(
-                    "--format", "arsp", "--incremental",
-                    "--out", str(out_arsp), "--state", str(state_arsp),
-                    "--manifest", str(saved_arsp_manifest),
+                    "--format", "axcp", "--incremental",
+                    "--out", str(out_axcp), "--state", str(state_axcp),
+                    "--manifest", str(saved_axcp_manifest),
                 )
                 self.assertEqual(
-                    (out_arsp / arsp_model_rel).read_bytes(), arsp_model
+                    (out_axcp / axcp_model_rel).read_bytes(), axcp_model
                 )
                 self.assertEqual(
-                    (out_arsp / "shards" / "shard-000001.arsp").read_bytes(),
-                    b"arsp-shard-1",
+                    (out_axcp / "shards" / "shard-000001.axcp").read_bytes(),
+                    b"axcp-shard-1",
                 )
                 self.assertEqual(
-                    (out_arsp / "shards" / "shard-000002.arsp").read_bytes(),
-                    b"arsp-shard-2",
+                    (out_axcp / "shards" / "shard-000002.axcp").read_bytes(),
+                    b"axcp-shard-2",
                 )
-                self.assertFalse((out_arsp / "shards" / "shard-000003.arsp").exists())
-                out_manifest = json.loads((out_arsp / "manifest.json").read_text())
-                self.assertEqual(out_manifest["format"], "arsp")
+                self.assertFalse((out_axcp / "shards" / "shard-000003.axcp").exists())
+                out_manifest = json.loads((out_axcp / "manifest.json").read_text())
+                self.assertEqual(out_manifest["format"], "axcp")
                 self.assertEqual(out_manifest["positions"], 3)
                 self.assertEqual(len(out_manifest["shards"]), 2)
                 self.assertEqual(out_manifest["shards"][0]["frames"], 1)
                 self.assertEqual(len(out_manifest["models"]), 1)
-                self.assertIn("/arsp/shards/shard-000001.arsp", requests)
-                self.assertIn("/arsp/shards/shard-000002.arsp", requests)
-                self.assertNotIn("/arsp/shards/shard-000003.arsp", requests)
-                arsp_state = json.loads(state_arsp.read_text())
-                self.assertEqual(arsp_state["format"], "arsp")
-                self.assertEqual(len(arsp_state["shards"]), 2)
+                self.assertIn("/axcp/shards/shard-000001.axcp", requests)
+                self.assertIn("/axcp/shards/shard-000002.axcp", requests)
+                self.assertNotIn("/axcp/shards/shard-000003.axcp", requests)
+                axcp_state = json.loads(state_axcp.read_text())
+                self.assertEqual(axcp_state["format"], "axcp")
+                self.assertEqual(len(axcp_state["shards"]), 2)
                 self.assertEqual(
-                    json.loads(saved_arsp_manifest.read_text())["version"], 2
+                    json.loads(saved_axcp_manifest.read_text())["version"], 2
                 )
 
                 current_manifest = make_manifest(3)
                 requests.clear()
                 result = run_helper(
-                    "--format", "arsp", "--incremental",
-                    "--out", str(out_arsp), "--state", str(state_arsp),
+                    "--format", "axcp", "--incremental",
+                    "--out", str(out_axcp), "--state", str(state_axcp),
                 )
-                self.assertIn("appended 1 new ARSP shards", result.stdout)
+                self.assertIn("appended 1 new AXCP shards", result.stdout)
                 self.assertTrue(
-                    (out_arsp / "shards" / "shard-000003.arsp").is_file()
+                    (out_axcp / "shards" / "shard-000003.axcp").is_file()
                 )
-                self.assertIn("/arsp/shards/shard-000003.arsp", requests)
-                self.assertNotIn("/arsp/shards/shard-000001.arsp", requests)
-                self.assertNotIn("/arsp/models/" + arsp_model_sha + ".arspm", requests)
+                self.assertIn("/axcp/shards/shard-000003.axcp", requests)
+                self.assertNotIn("/axcp/shards/shard-000001.axcp", requests)
+                self.assertNotIn("/axcp/models/" + axcp_model_sha + ".axcpm", requests)
                 self.assertEqual(
-                    json.loads((out_arsp / "manifest.json").read_text())["positions"],
+                    json.loads((out_axcp / "manifest.json").read_text())["positions"],
                     4,
                 )
 
                 requests.clear()
                 result = run_helper(
-                    "--format", "arsp", "--incremental",
-                    "--out", str(out_arsp), "--state", str(state_arsp),
+                    "--format", "axcp", "--incremental",
+                    "--out", str(out_axcp), "--state", str(state_axcp),
                 )
                 self.assertIn("already up to date", result.stdout)
                 self.assertFalse(
-                    any(path.startswith("/arsp/shards/") for path in requests)
+                    any(path.startswith("/axcp/shards/") for path in requests)
                 )
-                default_arsp = work / "default.arsp"
+                default_axcp = work / "default.axcp"
                 requests.clear()
-                result = run_helper("--out", str(default_arsp))
-                self.assertTrue((default_arsp / "manifest.json").is_file())
-                self.assertIn("/arsp/manifest.json", requests)
-                self.assertIn("/arsp/shards/shard-000001.arsp", requests)
+                result = run_helper("--out", str(default_axcp))
+                self.assertTrue((default_axcp / "manifest.json").is_file())
+                self.assertIn("/axcp/manifest.json", requests)
+                self.assertIn("/axcp/shards/shard-000001.axcp", requests)
             finally:
                 server.shutdown()
                 server.server_close()
 
-    def test_selfplay_arsp_only_migration_removes_legacy_files(self) -> None:
+    def test_selfplay_axcp_only_migration_removes_legacy_files(self) -> None:
         import time
 
         from ttest.auth import token_hash
@@ -3357,17 +3357,17 @@ class TTestCase(unittest.TestCase):
         legacy_index.mkdir(parents=True, exist_ok=True)
         (legacy_index / "shard-page-000001.json").write_text("{}", encoding="utf-8")
 
-        # Without an ARSP manifest the migration keeps the legacy files.
-        self.service._migrate_selfplay_to_arsp_only()
+        # Without an AXCP manifest the migration keeps the legacy files.
+        self.service._migrate_selfplay_to_axcp_only()
         self.assertTrue(legacy_shard.is_file())
 
         model_sha = "a" * 64
-        arsp_root = root / "arsp"
-        arsp_shard = arsp_root / "shards" / f"shard-{batch_id:06d}.arsp"
-        arsp_shard.parent.mkdir(parents=True, exist_ok=True)
-        arsp_shard.write_bytes(b"arsp")
+        axcp_root = root / "axcp"
+        axcp_shard = axcp_root / "shards" / f"shard-{batch_id:06d}.axcp"
+        axcp_shard.parent.mkdir(parents=True, exist_ok=True)
+        axcp_shard.write_bytes(b"axcp")
         entry = {
-            "file": f"shards/shard-{batch_id:06d}.arsp",
+            "file": f"shards/shard-{batch_id:06d}.axcp",
             "sha256": "b" * 64,
             "bytes": 4,
             "positions": 1,
@@ -3375,10 +3375,10 @@ class TTestCase(unittest.TestCase):
             "shard_id": f"{batch_id:016x}",
             "model": model_sha,
         }
-        pages = self.service._write_arsp_shard_pages([entry], 2)
-        (arsp_root / "manifest.json").write_text(
+        pages = self.service._write_axcp_shard_pages([entry], 2)
+        (axcp_root / "manifest.json").write_text(
             json.dumps({
-                "format": "arsp",
+                "format": "axcp",
                 "version": 2,
                 "schema_id": 2,
                 "models": [],
@@ -3388,17 +3388,17 @@ class TTestCase(unittest.TestCase):
             }),
             encoding="utf-8",
         )
-        self.service._migrate_selfplay_to_arsp_only()
+        self.service._migrate_selfplay_to_axcp_only()
         self.assertFalse(legacy_shard.exists())
         self.assertFalse(combined.exists())
         self.assertFalse(legacy_index.exists())
         row = self.db.selfplay_batch_by_id(batch_id)
         assert row is not None
-        self.assertEqual(row["shard_path"], f"arsp/shards/shard-{batch_id:06d}.arsp")
+        self.assertEqual(row["shard_path"], f"axcp/shards/shard-{batch_id:06d}.axcp")
         self.assertEqual(row["shard_sha256"], "b" * 64)
         self.assertEqual(row["binary_path"], "")
         self.assertEqual(int(row["binary_bytes"]), 0)
-        self.assertTrue(arsp_shard.is_file())
+        self.assertTrue(axcp_shard.is_file())
         unrecoverable_row = self.db.selfplay_batch_by_id(unrecoverable_id)
         assert unrecoverable_row is not None
         self.assertEqual(unrecoverable_row["shard_path"], "")

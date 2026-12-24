@@ -74,7 +74,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 
 ## Contribute self-play positions
 
-Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally as compressed ARSP shards. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
+Create an approved account at [Trioxide Test](https://ttest.spectoria.dev), download `selfplay_worker.py` from the [self-play page](https://ttest.spectoria.dev/selfplay), export your worker key as `TTEST_WORKER_KEY`, and run the worker in the background from an Arsenic checkout. It generates labeled positions with `datagen` and uploads them to the public dataset, which can be downloaded incrementally as compressed AXCP shards. See `ttest/README.md` and `tools/nnue/README.md` for prerequisites, service setup, and training commands.
 
 ## Quick start
 
@@ -139,7 +139,7 @@ python3 build.py --release --native --pgo  # profile-guided release build
 python3 build.py arsenic        # build only arsenic (and libtrioxide)
 python3 build.py ratsbane       # build only ratsbane (and libtrioxide)
 python3 build.py datagen        # build the native NNUE self-play datagen tool
-python3 build.py arsp           # build the ARSP position storage tool
+python3 build.py axcp           # build the AXCP position storage tool
 python3 build.py net            # download the public self-play dataset for NNUE training
 python3 build.py --check        # syntax and warning check only, builds nothing
 python3 build.py test           # build and run tests
@@ -150,7 +150,7 @@ python3 build.py clean          # remove build/
 
 Flags combine: `python3 build.py --release --native ratsbane`, `python3 build.py --sanitizers test`. `--pgo` trains on `bench 8` and perft positions, then rebuilds all targets with profile data. Use `EXTRA_CXXFLAGS` and `EXTRA_LDFLAGS` for one-off flags, and `CXX=clang++` to switch compilers.
 
-`python3 build.py net` downloads the public Trioxide Test self-play dataset as a compressed ARSP dataset directory at `build/nnue/public-selfplay.arsp` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each page, shard, and model SHA-256, downloads shards in parallel with 32 threads, appends only new shards on later runs, and needs only Python 3 with the standard library. Train directly from it with `arsenic-bullet --arsp build/nnue/public-selfplay.arsp`; the trainer's native loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer. ARSP is the only stored and downloaded format; convert locally with `arsp bullet` or `arsp decode` when another tool needs those files. Set `NET_JOBS` to change the download thread count, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to rebuild the output from scratch, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
+`python3 build.py net` downloads the public Trioxide Test self-play dataset as a compressed AXCP dataset directory at `build/nnue/public-selfplay.axcp` plus `build/nnue/public-selfplay.manifest.json` and an incremental state file. It verifies each page, shard, and model SHA-256, downloads shards in parallel with 32 threads, appends only new shards on later runs, and needs only Python 3 with the standard library. Train directly from it with `arsenic-bullet --axcp build/nnue/public-selfplay.axcp`; the trainer's native loader decodes frames asynchronously in worker threads, prefetches through bounded queues, and shuffles through a bounded buffer. AXCP is the only stored and downloaded format; convert locally with `axcp bullet` or `axcp decode` when another tool needs those files. Set `NET_JOBS` to change the download thread count, `NET_OUT` or `NET_MANIFEST` for other paths, `NET_SERVER` for another server, `NET_INCREMENTAL=0` to rebuild the output from scratch, or `NET_ALLOW_EMPTY=1` to accept an empty dataset.
 
 ## Match harness
 
@@ -198,7 +198,7 @@ libtrioxide/             shared core library
 engines/
   arsenic/               depth and long-time-control engine
   ratsbane/              experimental research engine
-arsp/                    ARSP position storage spec, library, CLI, model, and tests
+axcp/                    AXCP position storage spec, library, CLI, model, and tests
 tools/                   match harness, native NNUE datagen, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow

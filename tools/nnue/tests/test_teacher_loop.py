@@ -27,7 +27,7 @@ import teacher_loop  # noqa: E402
 
 DATAGEN_TEXT = (
     "datagen 10/10 games, 1000 positions\n"
-    "wrote build/nnue/teacher/iter_000/generated.arsp with 1000 positions "
+    "wrote build/nnue/teacher/iter_000/generated.axcp with 1000 positions "
     "(1000 appended in 1 shard(s), 5 duplicates skipped, 1005 sampled from "
     "10 self-play games)\n"
 )
@@ -192,8 +192,8 @@ class CommandTests(unittest.TestCase):
                 str(Path(temporary) / "python"),
                 "--datagen",
                 str(Path(temporary) / "datagen"),
-                "--arsp",
-                str(Path(temporary) / "arsp"),
+                "--axcp",
+                str(Path(temporary) / "axcp"),
                 "--bullet",
                 str(Path(temporary) / "arsenic-bullet"),
                 "--arsenic",
@@ -217,11 +217,11 @@ class CommandTests(unittest.TestCase):
                 "4",
             )
             command = teacher_loop.build_datagen_command(
-                config, base, Path(temporary) / "gen.arsp", 1234
+                config, base, Path(temporary) / "gen.axcp", 1234
             )
         self.assertEqual(command[0], str(Path(temporary) / "datagen"))
         self.assertIn("--format", command)
-        self.assertEqual(command[command.index("--format") + 1], "arsp")
+        self.assertEqual(command[command.index("--format") + 1], "axcp")
         self.assertEqual(command[command.index("--eval") + 1], "nnue")
         self.assertEqual(command[command.index("--net") + 1], str(base))
         self.assertEqual(command[command.index("--depth") + 1], "4")
@@ -425,7 +425,7 @@ class FakeRunner:
                 "5 duplicates skipped, 1005 sampled from 10 self-play games)\n"
             )
             return 0, text, 0.5
-        if program == "arsp":
+        if program == "axcp":
             output = Path(option("--output"))
             output.write_bytes(b"\0" * (1000 * 32))
             return 0, f"decoded 1000 records to {output}\n", 0.1
@@ -578,8 +578,8 @@ class PipelineTests(unittest.TestCase):
                 str(temporary / "python"),
                 "--datagen",
                 str(temporary / "datagen"),
-                "--arsp",
-                str(temporary / "arsp"),
+                "--axcp",
+                str(temporary / "axcp"),
                 "--bullet",
                 str(temporary / "arsenic-bullet"),
                 "--arsenic",

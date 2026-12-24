@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Score-label classification shared by validation and tooling.
 
-Raw datagen and ARSP text store mate scores near +/-30000. BulletFormat
-ChessBoard records store an i16 score and both the C++ ARSP exporter and
+Raw datagen and AXCP text store mate scores near +/-30000. BulletFormat
+ChessBoard records store an i16 score and both the C++ AXCP exporter and
 Bullet's text parser clip labels to [-10000, 10000], so a mate label exported
 through BulletFormat appears at exactly +/-10000. Validation calls this module
 to keep mate labels out of centipawn error metrics with an explicit threshold.

@@ -2,7 +2,7 @@
 """Canonical NNUE board keys for FEN positions.
 
 The NNUE input ignores castling rights, en passant, and move counters, and
-ARSP/BulletFormat normalize positions to white to move.  This module implements
+AXCP/BulletFormat normalize positions to white to move.  This module implements
 that same side-to-move normalized key with only the standard library so other
 tools and tests can share the exact key.
 

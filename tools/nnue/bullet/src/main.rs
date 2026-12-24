@@ -5,9 +5,9 @@
 //! configurable mirrored king buckets. The saved quantised format is
 //! directly convertible with tools/nnue/bullet_export.py.
 
-mod arsp;
+mod axcp;
 
-use arsp::{ArspConfig, ArspDataLoader};
+use axcp::{AxcpConfig, AxcpDataLoader};
 use bullet_lib::{
     game::{
         inputs::{Chess768, ChessBucketsMirrored, SparseInputType},
@@ -334,12 +334,12 @@ impl WdlScheduler for WdlSchedule {
 
 struct Config {
     files: Vec<String>,
-    arsp: Option<String>,
-    arsp_threads: Option<usize>,
-    arsp_prefetch: usize,
-    arsp_shuffle: usize,
-    arsp_chunk: usize,
-    arsp_seed: u64,
+    axcp: Option<String>,
+    axcp_threads: Option<usize>,
+    axcp_prefetch: usize,
+    axcp_shuffle: usize,
+    axcp_chunk: usize,
+    axcp_seed: u64,
     out_dir: String,
     net_id: String,
     format: FormatVersion,
@@ -446,12 +446,12 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             files: Vec::new(),
-            arsp: None,
-            arsp_threads: None,
-            arsp_prefetch: arsp::DEFAULT_PREFETCH_FRAMES,
-            arsp_shuffle: arsp::DEFAULT_SHUFFLE_POSITIONS,
-            arsp_chunk: arsp::DEFAULT_CHUNK_POSITIONS,
-            arsp_seed: arsp::DEFAULT_SHUFFLE_SEED,
+            axcp: None,
+            axcp_threads: None,
+            axcp_prefetch: axcp::DEFAULT_PREFETCH_FRAMES,
+            axcp_shuffle: axcp::DEFAULT_SHUFFLE_POSITIONS,
+            axcp_chunk: axcp::DEFAULT_CHUNK_POSITIONS,
+            axcp_seed: axcp::DEFAULT_SHUFFLE_SEED,
             out_dir: "checkpoints".to_string(),
             net_id: "arsenic-v4".to_string(),
             format: FormatVersion::V4,
@@ -497,23 +497,23 @@ fn usage() -> ! {
     eprintln!(
         r#"usage: arsenic-bullet convert --input FILE --output FILE
               arsenic-bullet shuffle --input FILE --output FILE [--seed N]
-              arsenic-bullet arsp-export --input DIR --output FILE [--limit N]
-              arsenic-bullet --arsp DIR [options]
+              arsenic-bullet axcp-export --input DIR --output FILE [--limit N]
+              arsenic-bullet --axcp DIR [options]
               arsenic-bullet --data FILE [--data FILE ...] [options]
 
 convert reads `<FEN> | <score> | <result>` text lines and writes BulletFormat .data
 shuffle randomly reorders the 32-byte records of a BulletFormat .data file
-arsp-export decodes an ARSP dataset once and writes BulletFormat ChessBoard records
+axcp-export decodes an AXCP dataset once and writes BulletFormat ChessBoard records
 
 options:
-  --arsp DIR          ARSP dataset directory; frames decode asynchronously in
+  --axcp DIR          AXCP dataset directory; frames decode asynchronously in
                       workers, prefetch through bounded queues, and pass through
                       a bounded shuffle buffer before training
-  --arsp-threads N    ARSP frame decode workers (default: --threads)
-  --arsp-prefetch N   queued frame jobs and decoded frames (default: 32)
-  --arsp-shuffle N    shuffle buffer capacity in positions (default: 1000000)
-  --arsp-chunk N      positions per emitted chunk (default: 65536)
-  --arsp-seed N       shuffle seed (default: 20261222)
+  --axcp-threads N    AXCP frame decode workers (default: --threads)
+  --axcp-prefetch N   queued frame jobs and decoded frames (default: 32)
+  --axcp-shuffle N    shuffle buffer capacity in positions (default: 1000000)
+  --axcp-chunk N      positions per emitted chunk (default: 65536)
+  --axcp-seed N       shuffle seed (default: 20261222)
   --out-dir DIR       checkpoint root (default: checkpoints)
   --net-id NAME       run name (default: arsenic-v4)
   --format v4|v5      TROXNNUE format version (default: v4)
@@ -524,7 +524,7 @@ options:
   --superbatches N    training length (default: 100)
   --batch-size N      positions per batch (default: 16384)
   --batches-per-superbatch N  batches per superbatch (default: 1000)
-  --target-positions N  target total training positions for --arsp; computes
+  --target-positions N  target total training positions for --axcp; computes
                       --superbatches and --batches-per-superbatch
   --max-epochs N      ceiling for --target-positions (default: 100)
   --lr F              initial learning rate (default: 0.001)
@@ -534,7 +534,7 @@ options:
   --lr-step N         step length in superbatches (default: superbatches / 3)
   --wdl F             constant WDL blend (default: 0.0)
   --wdl-end F         optional end for a linear taper; requires --wdl START
-  --threads N         mapper threads and default ARSP decode workers (default: 4)
+  --threads N         mapper threads and default AXCP decode workers (default: 4)
   --batch-queue N     queued batches (default: 64)
   --eval-scale F      Bullet eval scale (default: 271.5856)
   --save-rate N       save every N superbatches (default: 10)
@@ -552,8 +552,8 @@ options:
   --loss-power F      loss exponent on |sigmoid(output) - target| (default: 1)
   --buckets N         output material buckets in 2..=8 (default: 8)
 
---data files are legacy BulletFormat .data files; prefer --arsp for compressed
-ARSP datasets. Convert text data with the convert subcommand."#
+--data files are legacy BulletFormat .data files; prefer --axcp for compressed
+AXCP datasets. Convert text data with the convert subcommand."#
     );
     std::process::exit(2);
 }
@@ -728,7 +728,7 @@ fn convert_cli(args: &[String]) -> ! {
     }
 }
 
-fn arsp_export_cli(args: &[String]) -> ! {
+fn axcp_export_cli(args: &[String]) -> ! {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut limit: Option<usize> = None;
@@ -749,17 +749,17 @@ fn arsp_export_cli(args: &[String]) -> ! {
             "--limit" => limit = Some(parse_usize(&next(flag), flag)),
             "-h" | "--help" => usage(),
             other => {
-                eprintln!("unknown arsp-export option: {other}");
+                eprintln!("unknown axcp-export option: {other}");
                 usage();
             }
         }
         index += 1;
     }
     let (Some(input), Some(output)) = (input, output) else {
-        eprintln!("arsp-export requires --input and --output");
+        eprintln!("axcp-export requires --input and --output");
         usage();
     };
-    let loader = ArspDataLoader::new(Path::new(&input), ArspConfig::default())
+    let loader = AxcpDataLoader::new(Path::new(&input), AxcpConfig::default())
         .unwrap_or_else(|error| {
             eprintln!("error: {error}");
             std::process::exit(1);
@@ -770,7 +770,7 @@ fn arsp_export_cli(args: &[String]) -> ! {
             std::process::exit(0);
         }
         Err(error) => {
-            eprintln!("arsp-export failed: {error}");
+            eprintln!("axcp-export failed: {error}");
             std::process::exit(1);
         }
     }
@@ -804,28 +804,28 @@ fn parse_args() -> Config {
         };
         match flag {
             "--data" => cfg.files.push(next(flag)),
-            "--arsp" => {
-                if cfg.arsp.is_some() {
-                    panic!("only one --arsp dataset may be passed");
+            "--axcp" => {
+                if cfg.axcp.is_some() {
+                    panic!("only one --axcp dataset may be passed");
                 }
-                cfg.arsp = Some(next(flag));
+                cfg.axcp = Some(next(flag));
             }
-            "--arsp-threads" => {
-                cfg.arsp_threads = Some(parse_usize(&next(flag), flag));
+            "--axcp-threads" => {
+                cfg.axcp_threads = Some(parse_usize(&next(flag), flag));
             }
-            "--arsp-prefetch" => {
-                cfg.arsp_prefetch = parse_usize(&next(flag), flag);
+            "--axcp-prefetch" => {
+                cfg.axcp_prefetch = parse_usize(&next(flag), flag);
             }
-            "--arsp-shuffle" => {
-                cfg.arsp_shuffle = parse_usize(&next(flag), flag);
+            "--axcp-shuffle" => {
+                cfg.axcp_shuffle = parse_usize(&next(flag), flag);
             }
-            "--arsp-chunk" => {
-                cfg.arsp_chunk = parse_usize(&next(flag), flag);
+            "--axcp-chunk" => {
+                cfg.axcp_chunk = parse_usize(&next(flag), flag);
             }
-            "--arsp-seed" => {
-                cfg.arsp_seed = next(flag)
+            "--axcp-seed" => {
+                cfg.axcp_seed = next(flag)
                     .parse()
-                    .unwrap_or_else(|_| panic!("invalid --arsp-seed value"));
+                    .unwrap_or_else(|_| panic!("invalid --axcp-seed value"));
             }
             "--out-dir" => cfg.out_dir = next(flag),
             "--net-id" => cfg.net_id = next(flag),
@@ -932,24 +932,24 @@ fn parse_args() -> Config {
         }
         index += 1;
     }
-    if cfg.files.is_empty() && cfg.arsp.is_none() {
-        eprintln!("at least one --arsp dataset or --data file is required");
+    if cfg.files.is_empty() && cfg.axcp.is_none() {
+        eprintln!("at least one --axcp dataset or --data file is required");
         usage();
     }
-    if cfg.arsp.is_some() && !cfg.files.is_empty() {
-        panic!("--arsp cannot be combined with --data");
+    if cfg.axcp.is_some() && !cfg.files.is_empty() {
+        panic!("--axcp cannot be combined with --data");
     }
-    if cfg.arsp_prefetch == 0 {
-        panic!("--arsp-prefetch must be positive");
+    if cfg.axcp_prefetch == 0 {
+        panic!("--axcp-prefetch must be positive");
     }
-    if cfg.arsp_shuffle == 0 {
-        panic!("--arsp-shuffle must be positive");
+    if cfg.axcp_shuffle == 0 {
+        panic!("--axcp-shuffle must be positive");
     }
-    if cfg.arsp_chunk == 0 {
-        panic!("--arsp-chunk must be positive");
+    if cfg.axcp_chunk == 0 {
+        panic!("--axcp-chunk must be positive");
     }
-    if cfg.arsp_threads == Some(0) {
-        panic!("--arsp-threads must be positive");
+    if cfg.axcp_threads == Some(0) {
+        panic!("--axcp-threads must be positive");
     }
     if cfg.hidden == 0 || cfg.hidden > MAX_HIDDEN {
         panic!("--hidden must be in 1..={MAX_HIDDEN}");
@@ -967,8 +967,8 @@ fn parse_args() -> Config {
         if target == 0 {
             panic!("--target-positions must be positive");
         }
-        if cfg.arsp.is_none() {
-            panic!("--target-positions requires --arsp");
+        if cfg.axcp.is_none() {
+            panic!("--target-positions requires --axcp");
         }
         if cfg.superbatches_explicit || cfg.batches_per_superbatch_explicit {
             panic!(
@@ -1046,15 +1046,15 @@ where
         hidden_size,
         B
     );
-    let arsp_loader = cfg.arsp.as_ref().map(|dataset| {
-        ArspDataLoader::new(
+    let axcp_loader = cfg.axcp.as_ref().map(|dataset| {
+        AxcpDataLoader::new(
             Path::new(dataset),
-            ArspConfig {
-                threads: cfg.arsp_threads.unwrap_or(cfg.threads.max(1)),
-                prefetch_frames: cfg.arsp_prefetch,
-                shuffle_positions: cfg.arsp_shuffle,
-                chunk_positions: cfg.arsp_chunk,
-                seed: cfg.arsp_seed,
+            AxcpConfig {
+                threads: cfg.axcp_threads.unwrap_or(cfg.threads.max(1)),
+                prefetch_frames: cfg.axcp_prefetch,
+                shuffle_positions: cfg.axcp_shuffle,
+                chunk_positions: cfg.axcp_chunk,
+                seed: cfg.axcp_seed,
             },
         )
         .unwrap_or_else(|error| {
@@ -1063,7 +1063,7 @@ where
         })
     });
     let (superbatches, batches_per_superbatch) =
-        if let (Some(loader), Some(target)) = (&arsp_loader, cfg.target_positions) {
+        if let (Some(loader), Some(target)) = (&axcp_loader, cfg.target_positions) {
             let dataset_positions = loader.positions();
             let recipe = compute_recipe(
                 dataset_positions,
@@ -1083,7 +1083,7 @@ where
         } else {
             (cfg.superbatches, cfg.batches_per_superbatch)
         };
-    if let Some(loader) = &arsp_loader {
+    if let Some(loader) = &axcp_loader {
         println!("{}", loader.summary());
     }
     if cfg.lr_schedule == LrScheduleKind::Step {
@@ -1206,7 +1206,7 @@ where
         output_directory: &cfg.out_dir,
         batch_queue_size: cfg.batch_queue_size,
     };
-    if let Some(loader) = &arsp_loader {
+    if let Some(loader) = &axcp_loader {
         if cfg.mirror_augment || cfg.score_clip.is_some() {
             let reader = TransformReader::new(
                 loader.clone(),
@@ -1354,8 +1354,8 @@ fn main() {
     if args.first().map(String::as_str) == Some("shuffle") {
         shuffle_cli(&args[1..]);
     }
-    if args.first().map(String::as_str) == Some("arsp-export") {
-        arsp_export_cli(&args[1..]);
+    if args.first().map(String::as_str) == Some("axcp-export") {
+        axcp_export_cli(&args[1..]);
     }
     let cfg = parse_args();
     match cfg.format {

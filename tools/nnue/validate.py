@@ -11,9 +11,9 @@ centipawns and result is an optional game result.  With ``--wdl`` the target
 blends sigmoid(score / scale) with the game result, matching Bullet's target.
 
 Mate labels are excluded from the centipawn error and correlation metrics.
-Raw datagen and ARSP text stores mate scores near +/-30000, so the default
+Raw datagen and AXCP text stores mate scores near +/-30000, so the default
 ``--mate-threshold 29000`` matches that text.  BulletFormat records clip scores
-at +/-10000 (``BULLET_SCORE_CLIP`` in ARSP and Bullet's parser), so pass
+at +/-10000 (``BULLET_SCORE_CLIP`` in AXCP and Bullet's parser), so pass
 ``--bullet-labels`` (equivalent to ``--mate-threshold 10000``) when the text
 came from BulletFormat records.  The report always prints ``clipped_10000`` so
 clamped labels are visible even when the wrong threshold was chosen.

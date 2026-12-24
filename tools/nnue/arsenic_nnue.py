@@ -912,9 +912,9 @@ def build_dataset_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument(
         "--format",
-        choices=("arsp",),
-        default="arsp",
-        help="arsp: compressed ARSP dataset directory (the only supported format)",
+        choices=("axcp",),
+        default="axcp",
+        help="axcp: compressed AXCP dataset directory (the only supported format)",
     )
     parser.add_argument(
         "--incremental",
@@ -1000,7 +1000,7 @@ def _fetch_json_document(
     raise last_error
 
 
-def _valid_arsp_relative(value: Any) -> str:
+def _valid_axcp_relative(value: Any) -> str:
     relative = str(value or "")
     if (
         not relative
@@ -1008,11 +1008,11 @@ def _valid_arsp_relative(value: Any) -> str:
         or "\\" in relative
         or ".." in relative.split("/")
     ):
-        raise ValueError(f"invalid ARSP relative path {relative!r}")
+        raise ValueError(f"invalid AXCP relative path {relative!r}")
     return relative
 
 
-def _arsp_urls(
+def _axcp_urls(
     relative: str,
     bases: list[str],
     server: str,
@@ -1027,72 +1027,72 @@ def _arsp_urls(
         candidate = base.rstrip("/") + "/" + relative
         if candidate not in urls:
             urls.append(candidate)
-    fallback = server.rstrip("/") + "/selfplay/arsp/" + relative
+    fallback = server.rstrip("/") + "/selfplay/axcp/" + relative
     if fallback not in urls:
         urls.append(fallback)
     return urls
 
 
-def _prepare_arsp_manifest(
+def _prepare_axcp_manifest(
     server: str,
     top_manifest: dict[str, Any],
-    arsp_manifest_url: str,
-    arsp_manifest: dict[str, Any],
+    axcp_manifest_url: str,
+    axcp_manifest: dict[str, Any],
     timeout: float = 30.0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    if arsp_manifest.get("format") != "arsp":
-        raise ValueError("ARSP manifest has an unexpected format")
-    arsp_version = int(arsp_manifest.get("version") or 0)
-    if arsp_version not in (1, 2):
-        raise ValueError("ARSP manifest version is not supported")
-    raw_models = arsp_manifest.get("models")
+    if axcp_manifest.get("format") != "axcp":
+        raise ValueError("AXCP manifest has an unexpected format")
+    axcp_version = int(axcp_manifest.get("version") or 0)
+    if axcp_version not in (1, 2):
+        raise ValueError("AXCP manifest version is not supported")
+    raw_models = axcp_manifest.get("models")
     if not isinstance(raw_models, list):
-        raise ValueError("ARSP manifest is missing models")
-    base = arsp_manifest_url.rsplit("/", 1)[0]
-    if arsp_version == 1:
-        raw_shards = arsp_manifest.get("shards")
+        raise ValueError("AXCP manifest is missing models")
+    base = axcp_manifest_url.rsplit("/", 1)[0]
+    if axcp_version == 1:
+        raw_shards = axcp_manifest.get("shards")
         if not isinstance(raw_shards, list):
-            raise ValueError("ARSP manifest is missing shards")
+            raise ValueError("AXCP manifest is missing shards")
     else:
-        raw_pages = arsp_manifest.get("shard_pages")
+        raw_pages = axcp_manifest.get("shard_pages")
         if not isinstance(raw_pages, list):
-            raise ValueError("ARSP manifest is missing shard_pages")
+            raise ValueError("AXCP manifest is missing shard_pages")
         raw_shards = []
         for raw_page in raw_pages:
             if not isinstance(raw_page, dict):
-                raise ValueError("invalid ARSP shard page descriptor")
-            relative = _valid_arsp_relative(raw_page.get("file"))
+                raise ValueError("invalid AXCP shard page descriptor")
+            relative = _valid_axcp_relative(raw_page.get("file"))
             sha256 = str(raw_page.get("sha256") or "")
             size = int(raw_page.get("bytes") or 0)
             count = int(raw_page.get("shards") or 0)
             positions = int(raw_page.get("positions") or 0)
             if len(sha256) != 64 or size <= 0 or count < 0 or positions < 0:
-                raise ValueError(f"invalid ARSP shard page {relative}")
-            urls = _arsp_urls(relative, [base], server)
+                raise ValueError(f"invalid AXCP shard page {relative}")
+            urls = _axcp_urls(relative, [base], server)
             data, _ = _fetch_document_bytes(urls, timeout)
             if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
-                raise ValueError(f"ARSP shard page {relative} failed verification")
+                raise ValueError(f"AXCP shard page {relative} failed verification")
             try:
                 page = json.loads(data.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as error:
-                raise ValueError(f"ARSP shard page {relative} is not valid JSON") from error
+                raise ValueError(f"AXCP shard page {relative} is not valid JSON") from error
             if (
                 not isinstance(page, dict)
-                or page.get("format") != "arsp-shard-page"
+                or page.get("format") != "axcp-shard-page"
                 or int(page.get("version") or 0) != 1
                 or not isinstance(page.get("shards"), list)
             ):
-                raise ValueError(f"ARSP shard page {relative} has an unexpected format")
-            if int(page.get("schema_id") or 0) != int(arsp_manifest.get("schema_id") or 0):
-                raise ValueError(f"ARSP shard page {relative} has a different schema")
+                raise ValueError(f"AXCP shard page {relative} has an unexpected format")
+            if int(page.get("schema_id") or 0) != int(axcp_manifest.get("schema_id") or 0):
+                raise ValueError(f"AXCP shard page {relative} has a different schema")
             page_shards = [entry for entry in page["shards"] if isinstance(entry, dict)]
             if len(page_shards) != count or sum(
                 int(entry.get("positions") or 0) for entry in page_shards
             ) != positions:
-                raise ValueError(f"ARSP shard page {relative} count mismatch")
+                raise ValueError(f"AXCP shard page {relative} count mismatch")
             raw_shards.extend(page_shards)
     top_models: dict[str, str] = {}
-    raw_top_models = top_manifest.get("arsp_models")
+    raw_top_models = top_manifest.get("axcp_models")
     if isinstance(raw_top_models, list):
         for entry in raw_top_models:
             if isinstance(entry, dict):
@@ -1104,14 +1104,14 @@ def _prepare_arsp_manifest(
     seen_models: set[str] = set()
     for raw in raw_models:
         if not isinstance(raw, dict):
-            raise ValueError("invalid ARSP model entry")
-        relative = _valid_arsp_relative(raw.get("file"))
+            raise ValueError("invalid AXCP model entry")
+        relative = _valid_axcp_relative(raw.get("file"))
         sha = str(raw.get("sha256") or "")
         if len(sha) != 64:
-            raise ValueError(f"ARSP model {relative} has an invalid SHA-256")
+            raise ValueError(f"AXCP model {relative} has an invalid SHA-256")
         size = int(raw.get("bytes") or 0)
         if size <= 0:
-            raise ValueError(f"ARSP model {relative} has invalid byte count")
+            raise ValueError(f"AXCP model {relative} has invalid byte count")
         if relative in seen_models:
             continue
         seen_models.add(relative)
@@ -1119,43 +1119,43 @@ def _prepare_arsp_manifest(
             "file": relative,
             "sha256": sha,
             "bytes": size,
-            "urls": _arsp_urls(relative, [base], server, top_models),
+            "urls": _axcp_urls(relative, [base], server, top_models),
             "raw": dict(raw),
         })
     shards: list[dict[str, Any]] = []
     seen_shards: set[str] = set()
     for raw in raw_shards:
         if not isinstance(raw, dict):
-            raise ValueError("invalid ARSP shard entry")
-        relative = _valid_arsp_relative(raw.get("file"))
+            raise ValueError("invalid AXCP shard entry")
+        relative = _valid_axcp_relative(raw.get("file"))
         sha = str(raw.get("sha256") or "")
         if len(sha) != 64:
-            raise ValueError(f"ARSP shard {relative} has an invalid SHA-256")
+            raise ValueError(f"AXCP shard {relative} has an invalid SHA-256")
         size = int(raw.get("bytes") or 0)
         positions = int(raw.get("positions") or 0)
         if size <= 0 or positions <= 0:
-            raise ValueError(f"ARSP shard {relative} has invalid sizes")
+            raise ValueError(f"AXCP shard {relative} has invalid sizes")
         if relative in seen_shards:
-            raise ValueError(f"duplicate ARSP shard {relative}")
+            raise ValueError(f"duplicate AXCP shard {relative}")
         seen_shards.add(relative)
         shards.append({
             "file": relative,
             "sha256": sha,
             "bytes": size,
             "positions": positions,
-            "urls": _arsp_urls(relative, [base], server),
+            "urls": _axcp_urls(relative, [base], server),
             "raw": dict(raw),
         })
     total_positions = sum(entry["positions"] for entry in shards)
-    declared = int(arsp_manifest.get("positions") or 0)
+    declared = int(axcp_manifest.get("positions") or 0)
     if total_positions != declared:
         raise ValueError(
-            f"ARSP shard positions total {total_positions} does not match {declared}"
+            f"AXCP shard positions total {total_positions} does not match {declared}"
         )
     return models, shards, total_positions
 
 
-def _load_arsp_state(path: Path) -> dict[str, Any] | None:
+def _load_axcp_state(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
@@ -1165,7 +1165,7 @@ def _load_arsp_state(path: Path) -> dict[str, Any] | None:
     if (
         not isinstance(state, dict)
         or state.get("state_version") != 1
-        or state.get("format") != "arsp"
+        or state.get("format") != "axcp"
         or not isinstance(state.get("shards"), list)
         or not isinstance(state.get("models"), list)
     ):
@@ -1173,7 +1173,7 @@ def _load_arsp_state(path: Path) -> dict[str, Any] | None:
     return state
 
 
-def _arsp_state_current(
+def _axcp_state_current(
     state: dict[str, Any],
     out_dir: Path,
     shards: list[dict[str, Any]],
@@ -1205,7 +1205,7 @@ def _arsp_state_current(
     return True
 
 
-def _download_arsp_file(
+def _download_axcp_file(
     entry: dict[str, Any], destination: Path, timeout: float
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1248,45 +1248,45 @@ def _download_arsp_file(
         raise
 
 
-def _download_arsp_dataset(
+def _download_axcp_dataset(
     server: str, manifest: dict[str, Any], args: argparse.Namespace
 ) -> tuple[int, int]:
-    expected_arsp_positions = int(manifest.get("arsp_positions") or 0)
+    expected_axcp_positions = int(manifest.get("axcp_positions") or 0)
     manifest_urls: list[str] = []
-    declared_url = str(manifest.get("arsp_manifest_url") or "")
+    declared_url = str(manifest.get("axcp_manifest_url") or "")
     if declared_url.startswith(("http://", "https://")):
         manifest_urls.append(declared_url)
-    fallback_manifest = server + "/selfplay/arsp/manifest.json"
+    fallback_manifest = server + "/selfplay/axcp/manifest.json"
     if fallback_manifest not in manifest_urls:
         manifest_urls.append(fallback_manifest)
     try:
-        arsp_manifest, arsp_manifest_url = _fetch_json_document(
+        axcp_manifest, axcp_manifest_url = _fetch_json_document(
             manifest_urls, args.timeout
         )
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
-        if expected_arsp_positions == 0 and args.allow_empty:
-            arsp_manifest = {
-                "format": "arsp",
+        if expected_axcp_positions == 0 and args.allow_empty:
+            axcp_manifest = {
+                "format": "axcp",
                 "version": 1,
                 "schema_id": 2,
                 "models": [],
                 "shards": [],
                 "positions": 0,
             }
-            arsp_manifest_url = fallback_manifest
+            axcp_manifest_url = fallback_manifest
         else:
-            raise ValueError("dataset manifest does not offer ARSP format") from error
-    models, shards, positions = _prepare_arsp_manifest(
-        server, manifest, arsp_manifest_url, arsp_manifest, args.timeout
+            raise ValueError("dataset manifest does not offer AXCP format") from error
+    models, shards, positions = _prepare_axcp_manifest(
+        server, manifest, axcp_manifest_url, axcp_manifest, args.timeout
     )
-    if expected_arsp_positions and positions != expected_arsp_positions:
+    if expected_axcp_positions and positions != expected_axcp_positions:
         raise ValueError(
-            f"ARSP manifest has {positions} positions, expected {expected_arsp_positions}"
+            f"AXCP manifest has {positions} positions, expected {expected_axcp_positions}"
         )
     out_dir: Path = args.out
     state_path = args.state or out_dir.with_name(out_dir.name + ".state.json")
-    state = _load_arsp_state(state_path)
-    if state is not None and not _arsp_state_current(state, out_dir, shards):
+    state = _load_axcp_state(state_path)
+    if state is not None and not _axcp_state_current(state, out_dir, shards):
         state = None
     if state is None:
         if out_dir.exists():
@@ -1298,7 +1298,7 @@ def _download_arsp_dataset(
         out_dir.mkdir(parents=True, exist_ok=True)
         state = {
             "state_version": 1,
-            "format": "arsp",
+            "format": "axcp",
             "server": server,
             "version": 0,
             "models": [],
@@ -1316,7 +1316,7 @@ def _download_arsp_dataset(
         if entry["file"] in known_model_files:
             continue
         destination = out_dir / entry["file"]
-        _download_arsp_file(entry, destination, args.timeout)
+        _download_axcp_file(entry, destination, args.timeout)
         state["models"].append({
             "file": entry["file"],
             "sha256": entry["sha256"],
@@ -1335,7 +1335,7 @@ def _download_arsp_dataset(
         def fetch_entry(index: int) -> dict[str, Any]:
             entry = shards[index]
             destination = out_dir / entry["file"]
-            _download_arsp_file(entry, destination, args.timeout)
+            _download_axcp_file(entry, destination, args.timeout)
             return {
                 "file": entry["file"],
                 "sha256": entry["sha256"],
@@ -1389,7 +1389,7 @@ def _download_arsp_dataset(
     state["version"] = int(manifest.get("version") or 0)
     state["updated_at"] = manifest.get("updated_at")
     _write_dataset_state(state_path, state)
-    exported = copy.deepcopy(arsp_manifest)
+    exported = copy.deepcopy(axcp_manifest)
     exported["version"] = 1
     exported.pop("shard_pages", None)
     exported.pop("shard_bytes", None)
@@ -1412,7 +1412,7 @@ def _download_arsp_dataset(
         )
     else:
         print(
-            f"appended {added} new ARSP shards to {out_dir} "
+            f"appended {added} new AXCP shards to {out_dir} "
             f"({positions} positions, dataset v{manifest.get('version', '?')})"
         )
     return positions, sum(entry["bytes"] for entry in shards)
@@ -1421,8 +1421,8 @@ def _download_arsp_dataset(
 def download_public_dataset(args: argparse.Namespace) -> int:
     server = args.server.rstrip("/")
     out_path: Path = args.out
-    if getattr(args, "format", "arsp") != "arsp":
-        print("error: only the ARSP dataset format is supported", file=sys.stderr)
+    if getattr(args, "format", "axcp") != "axcp":
+        print("error: only the AXCP dataset format is supported", file=sys.stderr)
         return 2
     if args.jobs < 1:
         print("error: --jobs must be a positive integer", file=sys.stderr)
@@ -1435,10 +1435,10 @@ def download_public_dataset(args: argparse.Namespace) -> int:
                 "dataset has no positions yet; wait for contributors or pass --allow-empty"
             )
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        positions, written = _download_arsp_dataset(server, manifest, args)
+        positions, written = _download_axcp_dataset(server, manifest, args)
         print(
-            f"wrote {positions} ARSP positions from dataset v{version} to {out_path} "
-            f"(shards={manifest.get('arsp_shards_count', 0)}, bytes={written}, "
+            f"wrote {positions} AXCP positions from dataset v{version} to {out_path} "
+            f"(shards={manifest.get('axcp_shards_count', 0)}, bytes={written}, "
             f"updated={manifest.get('updated_at')})"
         )
         if args.manifest is not None:

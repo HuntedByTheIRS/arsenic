@@ -23,12 +23,12 @@ def download_positions(root: Path, build_dir: Path) -> int:
         print(f"error: missing dataset helper: {helper}", file=sys.stderr)
         return 1
     server = os.environ.get("NET_SERVER") or "https://ttest.spectoria.dev"
-    fmt = os.environ.get("NET_FORMAT") or "arsp"
-    if fmt == "arsp":
-        default_out = build_dir / "nnue" / "public-selfplay.arsp"
+    fmt = os.environ.get("NET_FORMAT") or "axcp"
+    if fmt == "axcp":
+        default_out = build_dir / "nnue" / "public-selfplay.axcp"
     else:
         print(
-            f"error: NET_FORMAT must be arsp, got: {fmt}",
+            f"error: NET_FORMAT must be axcp, got: {fmt}",
             file=sys.stderr,
         )
         return 1

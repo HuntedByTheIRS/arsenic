@@ -4,7 +4,7 @@
 The committed metadata in ``tools/nnue/val_deep.json`` records the datagen
 command, filtering rules, position count, and SHA-256 checksum for
 ``build/nnue/val_deep.txt``.  This script runs datagen with that recipe, filters
-board-key overlaps against an ARSP dataset or BulletFormat data, and checks the
+board-key overlaps against an AXCP dataset or BulletFormat data, and checks the
 resulting checksum.
 """
 
@@ -102,11 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--datagen", type=Path, default=None)
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--arsp", type=Path)
+    target.add_argument("--axcp", type=Path)
     target.add_argument("--data", type=Path)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--workers", type=int, default=None)
-    parser.add_argument("--arsp-binary", default=None)
+    parser.add_argument("--axcp-binary", default=None)
     parser.add_argument("--stats", type=Path, default=None)
     parser.add_argument(
         "--allow-mismatch",
@@ -152,8 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         lines, keys, matched, stats = analyze(
             raw,
             data_path=args.data,
-            arsp_path=args.arsp,
-            arsp_binary=args.arsp_binary,
+            axcp_path=args.axcp,
+            axcp_binary=args.axcp_binary,
         )
         disjoint = filter_lines(lines, keys, matched)
         if args.mirror_disjoint:
@@ -166,8 +166,8 @@ def main(argv: list[str] | None = None) -> int:
             _, mirror_keys, mirror_matched, _ = analyze(
                 mirror_path,
                 data_path=args.data,
-                arsp_path=args.arsp,
-                arsp_binary=args.arsp_binary,
+                axcp_path=args.axcp,
+                axcp_binary=args.axcp_binary,
             )
             mirror_hits = sum(
                 1 for key in mirror_keys if key in mirror_matched

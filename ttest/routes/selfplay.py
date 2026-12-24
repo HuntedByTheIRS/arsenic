@@ -53,9 +53,9 @@ def download_quality():
     return api_quality()
 
 
-@bp.get("/selfplay/arsp/manifest.json")
-def download_arsp_manifest():
-    path = service().selfplay_arsp_path("manifest.json")
+@bp.get("/selfplay/axcp/manifest.json")
+def download_axcp_manifest():
+    path = service().selfplay_axcp_path("manifest.json")
     if path is None:
         abort(404)
     return send_file(
@@ -66,11 +66,11 @@ def download_arsp_manifest():
     )
 
 
-@bp.get("/selfplay/arsp/index/<name>")
-def download_arsp_index(name: str):
+@bp.get("/selfplay/axcp/index/<name>")
+def download_axcp_index(name: str):
     if "/" in name or "\\" in name:
         abort(404)
-    path = service().selfplay_arsp_path(f"index/{name}")
+    path = service().selfplay_axcp_path(f"index/{name}")
     if path is None:
         abort(404)
     return send_file(
@@ -94,11 +94,11 @@ def download_contributors():
     )
 
 
-@bp.get("/selfplay/arsp/shards/<name>")
-def download_arsp_shard(name: str):
+@bp.get("/selfplay/axcp/shards/<name>")
+def download_axcp_shard(name: str):
     if "/" in name or "\\" in name:
         abort(404)
-    path = service().selfplay_arsp_path(f"shards/{name}")
+    path = service().selfplay_axcp_path(f"shards/{name}")
     if path is None:
         abort(404)
     return send_file(
@@ -110,11 +110,11 @@ def download_arsp_shard(name: str):
     )
 
 
-@bp.get("/selfplay/arsp/models/<name>")
-def download_arsp_model(name: str):
+@bp.get("/selfplay/axcp/models/<name>")
+def download_axcp_model(name: str):
     if "/" in name or "\\" in name:
         abort(404)
-    path = service().selfplay_arsp_path(f"models/{name}")
+    path = service().selfplay_axcp_path(f"models/{name}")
     if path is None:
         abort(404)
     return send_file(
@@ -171,7 +171,7 @@ def api_status() -> Any:
                 "updated_at": manifest["updated_at"],
             },
             "manifest_url": manifest["manifest_url"],
-            "arsp_manifest_url": manifest["arsp_manifest_url"],
+            "axcp_manifest_url": manifest["axcp_manifest_url"],
             "openings_url": manifest["openings_url"],
             "recipe": manifest["recipe"],
             "quality": manifest.get("quality", {}),

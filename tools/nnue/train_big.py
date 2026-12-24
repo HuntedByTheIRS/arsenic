@@ -24,7 +24,7 @@ BULLET = (
     ROOT / "tools" / "nnue" / "bullet" / "target" / "release" / f"arsenic-bullet{EXE}"
 ).as_posix()
 DATAGEN = (ROOT / "build" / "datagen" / f"datagen{EXE}").as_posix()
-ARSP = (ROOT / "build" / "arsp" / f"arsp{EXE}").as_posix()
+AXCP = (ROOT / "build" / "axcp" / f"axcp{EXE}").as_posix()
 
 LOG_HANDLE = None
 
@@ -33,7 +33,7 @@ def usage() -> None:
     print(
         """usage: tools/nnue/train_big.py [options]
 
-Generates HCE self-play data in ARSP chunks, merges them into one ARSP dataset,
+Generates HCE self-play data in AXCP chunks, merges them into one AXCP dataset,
 decodes and curates it into a BulletFormat .data file (dedup by board key, drop
 clamped mate labels, shuffle), trains a network directly from that file with
 the legacy --data loader (the trainer mirrors positions on the fly), exports a
@@ -58,7 +58,7 @@ Options:
   --eval-scale F          Bullet eval scale (default 400)
   --wdl F                 constant WDL blend (default 0.0)
   --curate                dedup, drop mate labels, mirror, and shuffle training data (default)
-  --no-curate             train directly from the merged ARSP dataset
+  --no-curate             train directly from the merged AXCP dataset
   --net-id NAME           run name (default big_v4_<hidden>)
   --out-dir DIR           output directory (default build/nnue/big)
   --val FILE              optional held-out text data for validate.py
@@ -131,7 +131,7 @@ def is_executable(path: str | Path) -> bool:
     return candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK))
 
 
-def arsp_positions(dataset: Path) -> int:
+def axcp_positions(dataset: Path) -> int:
     manifest_path = dataset / "manifest.json"
     if not manifest_path.is_file():
         return 0
@@ -143,7 +143,7 @@ def arsp_positions(dataset: Path) -> int:
     return positions if isinstance(positions, int) and positions > 0 else 0
 
 
-def merge_arsp_datasets(chunks: list[Path], target: Path) -> int:
+def merge_axcp_datasets(chunks: list[Path], target: Path) -> int:
     """Combine chunk datasets by hardlinking shards and merging manifests."""
     manifests = []
     for chunk in chunks:
@@ -163,7 +163,7 @@ def merge_arsp_datasets(chunks: list[Path], target: Path) -> int:
             or manifest.get("version") != version
             or manifest.get("schema_id") != schema_id
         ):
-            raise SystemExit(f"error: ARSP manifest mismatch in {chunk}")
+            raise SystemExit(f"error: AXCP manifest mismatch in {chunk}")
     temporary = Path(f"{target}.tmp.{os.getpid()}")
     if temporary.exists():
         shutil.rmtree(temporary)
@@ -385,7 +385,7 @@ def main() -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     LOG_HANDLE = (log_dir / "train.log").open("w", encoding="utf-8", buffering=1)
 
-    say("Building datagen and arsp (no-op if current)...")
+    say("Building datagen and axcp (no-op if current)...")
     result = subprocess.run(
         [
             sys.executable,
@@ -393,7 +393,7 @@ def main() -> int:
             "--release",
             "--native",
             "datagen",
-            "arsp",
+            "axcp",
         ],
         cwd=str(ROOT),
         stdout=subprocess.DEVNULL,
@@ -439,12 +439,12 @@ def main() -> int:
         games = min(chunk_games, remaining)
         chunk_seed = seed + index
         label = f"{index:04d}"
-        chunk = data_dir / f"chunk-{label}-seed-{chunk_seed}.arsp"
+        chunk = data_dir / f"chunk-{label}-seed-{chunk_seed}.axcp"
         legacy = data_dir / f"chunk-{label}-seed-{chunk_seed}.txt"
-        if chunk.is_dir() and arsp_positions(chunk) > 0:
+        if chunk.is_dir() and axcp_positions(chunk) > 0:
             say(
                 f"[{index + 1}/{chunks}] reusing {chunk} "
-                f"({arsp_positions(chunk)} positions)"
+                f"({axcp_positions(chunk)} positions)"
             )
             continue
         if legacy.is_file() and legacy.stat().st_size > 0:
@@ -453,16 +453,16 @@ def main() -> int:
             if tmp.exists():
                 shutil.rmtree(tmp)
             run_checked(
-                [ARSP, "pack", "--input", str(legacy), "--dataset", str(tmp)]
+                [AXCP, "pack", "--input", str(legacy), "--dataset", str(tmp)]
             )
-            if arsp_positions(tmp) < 1:
+            if axcp_positions(tmp) < 1:
                 shutil.rmtree(tmp, ignore_errors=True)
                 return fail(f"error: packing legacy chunk {legacy} produced no positions")
             if chunk.exists():
                 shutil.rmtree(chunk)
             os.replace(tmp, chunk)
             say(
-                f"[{index + 1}/{chunks}] wrote {arsp_positions(chunk)} positions to {chunk}"
+                f"[{index + 1}/{chunks}] wrote {axcp_positions(chunk)} positions to {chunk}"
             )
             continue
         tmp = Path(f"{chunk}.tmp.{os.getpid()}")
@@ -475,7 +475,7 @@ def main() -> int:
             "--out",
             str(tmp),
             "--format",
-            "arsp",
+            "axcp",
             "--games",
             str(games),
             "--depth",
@@ -506,7 +506,7 @@ def main() -> int:
         if result.returncode != 0:
             shutil.rmtree(tmp, ignore_errors=True)
             return result.returncode
-        if not tmp.is_dir() or arsp_positions(tmp) < 1:
+        if not tmp.is_dir() or axcp_positions(tmp) < 1:
             shutil.rmtree(tmp, ignore_errors=True)
             return fail(
                 f"error: chunk generation produced no positions; see {chunk_log}"
@@ -515,26 +515,26 @@ def main() -> int:
             shutil.rmtree(chunk)
         os.replace(tmp, chunk)
         say(
-            f"[{index + 1}/{chunks}] wrote {arsp_positions(chunk)} positions to {chunk}"
+            f"[{index + 1}/{chunks}] wrote {axcp_positions(chunk)} positions to {chunk}"
         )
 
     chunks_done = sorted(
         (
             path
-            for path in data_dir.glob("chunk-*.arsp")
-            if path.is_dir() and arsp_positions(path) > 0
+            for path in data_dir.glob("chunk-*.axcp")
+            if path.is_dir() and axcp_positions(path) > 0
         ),
         key=lambda path: path.as_posix(),
     )
     if not chunks_done:
         return fail(f"error: no data chunks found in {data_dir}")
 
-    merged = out_dir / "merged.arsp"
-    expected_positions = sum(arsp_positions(chunk) for chunk in chunks_done)
+    merged = out_dir / "merged.axcp"
+    expected_positions = sum(axcp_positions(chunk) for chunk in chunks_done)
     merged_manifest = merged / "manifest.json"
     needs_merge = (
         not merged_manifest.is_file()
-        or arsp_positions(merged) != expected_positions
+        or axcp_positions(merged) != expected_positions
         or any(
             (chunk / "manifest.json").stat().st_mtime
             > merged_manifest.stat().st_mtime
@@ -542,12 +542,12 @@ def main() -> int:
         )
     )
     if needs_merge:
-        say(f"Merging {len(chunks_done)} ARSP chunks into {merged}")
-        merge_arsp_datasets(chunks_done, merged)
+        say(f"Merging {len(chunks_done)} AXCP chunks into {merged}")
+        merge_axcp_datasets(chunks_done, merged)
 
-    source_positions = arsp_positions(merged)
+    source_positions = axcp_positions(merged)
     if source_positions < 1:
-        return fail("error: merged ARSP dataset is empty")
+        return fail("error: merged AXCP dataset is empty")
 
     curated_data: Path | None = None
     if curate:
@@ -572,7 +572,7 @@ def main() -> int:
                 run_checked(
                     nice_cmd
                     + [
-                        ARSP,
+                        AXCP,
                         "bullet",
                         "--dataset",
                         str(merged),
@@ -612,13 +612,13 @@ def main() -> int:
         if positions < 1:
             return fail(f"error: curated dataset {curated_data} is empty")
         say(
-            f"Curated {source_positions} ARSP positions into "
+            f"Curated {source_positions} AXCP positions into "
             f"{positions} BulletFormat records"
         )
         training_source = ["--data", str(curated_data)]
     else:
         positions = source_positions
-        training_source = ["--arsp", str(merged)]
+        training_source = ["--axcp", str(merged)]
     batches_per_superbatch = max(1, positions // batch_size)
     train_positions = batches_per_superbatch * batch_size * epochs
 
@@ -628,7 +628,7 @@ def main() -> int:
     if ckpt.is_file() and ckpt.stat().st_size > 0:
         say(f"Reusing checkpoint {ckpt}")
     else:
-        training_format = "curated data" if curate else "ARSP"
+        training_format = "curated data" if curate else "AXCP"
         say(
             f"Training: hidden={hidden} format={fmt} positions={positions} "
             f"source={training_format} epochs={epochs} "
@@ -723,7 +723,7 @@ def main() -> int:
     )
     if curate and curated_data is not None:
         say(
-            f"Curated from {source_positions} ARSP positions "
+            f"Curated from {source_positions} AXCP positions "
             f"({out_dir / 'merged.curated.json'})"
         )
     say("Test it with:")

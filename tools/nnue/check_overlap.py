@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Check or filter validation text against a training dataset by board key.
 
-FEN text comparisons miss overlap because decoded ARSP/BulletFormat positions
+FEN text comparisons miss overlap because decoded AXCP/BulletFormat positions
 reset move counters and repeat opening positions across seeds.  This tool
 compares the canonical NNUE board key instead: the side-to-move normalized
 occupancy and packed piece nibbles, ignoring castling rights, en passant, and
 move counters.
 
-Supported targets are 32-byte BulletFormat ``.data`` files and ARSP dataset
-directories.  ARSP datasets are decoded to a temporary BulletFormat file with
-the native ``arsp bullet`` command before scanning.
+Supported targets are 32-byte BulletFormat ``.data`` files and AXCP dataset
+directories.  AXCP datasets are decoded to a temporary BulletFormat file with
+the native ``axcp bullet`` command before scanning.
 """
 
 from __future__ import annotations
@@ -87,18 +87,18 @@ def load_validation(path: Path) -> tuple[list[str], list[bytes]]:
     return lines, keys
 
 
-def resolve_arsp_binary(explicit: str | None) -> Path:
+def resolve_axcp_binary(explicit: str | None) -> Path:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit))
-    for variable in ("ARSP_BINARY", "TTEST_ARSP_BINARY"):
+    for variable in ("AXCP_BINARY", "TTEST_AXCP_BINARY"):
         value = os.environ.get(variable)
         if value:
             candidates.append(Path(value))
-    executable = "arsp.exe" if os.name == "nt" else "arsp"
+    executable = "axcp.exe" if os.name == "nt" else "axcp"
     root = Path(__file__).resolve().parents[2]
-    candidates.append(root / "build" / "arsp" / executable)
-    found = shutil.which("arsp")
+    candidates.append(root / "build" / "axcp" / executable)
+    found = shutil.which("axcp")
     if found:
         candidates.append(Path(found))
     for candidate in candidates:
@@ -107,8 +107,8 @@ def resolve_arsp_binary(explicit: str | None) -> Path:
         ):
             return candidate
     raise SystemExit(
-        "cannot find the arsp binary; build it with python3 build.py arsp "
-        "or pass --arsp-binary"
+        "cannot find the axcp binary; build it with python3 build.py axcp "
+        "or pass --axcp-binary"
     )
 
 
@@ -198,19 +198,19 @@ def analyze(
     validation_path: Path,
     *,
     data_path: Path | None = None,
-    arsp_path: Path | None = None,
-    arsp_binary: str | None = None,
+    axcp_path: Path | None = None,
+    axcp_binary: str | None = None,
 ) -> tuple[list[str], list[bytes], set[bytes], dict[str, Any]]:
     lines, keys = load_validation(validation_path)
     unique_keys = set(keys)
-    target_format = "data" if data_path is not None else "arsp"
+    target_format = "data" if data_path is not None else "axcp"
     if data_path is not None:
         matched = scan_bullet_target(data_path, keys)
         target_records = data_path.stat().st_size // BULLET_RECORD_BYTES
         target_name = str(data_path)
     else:
-        assert arsp_path is not None
-        binary = resolve_arsp_binary(arsp_binary)
+        assert axcp_path is not None
+        binary = resolve_axcp_binary(axcp_binary)
         with tempfile.TemporaryDirectory(prefix="arsenic-overlap-") as temp_dir:
             decoded = Path(temp_dir) / "dataset.data"
             result = subprocess.run(
@@ -218,7 +218,7 @@ def analyze(
                     str(binary),
                     "bullet",
                     "--dataset",
-                    str(arsp_path),
+                    str(axcp_path),
                     "--output",
                     str(decoded),
                 ],
@@ -229,10 +229,10 @@ def analyze(
             )
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout).strip()
-                raise SystemExit(f"arsp bullet failed: {detail}")
+                raise SystemExit(f"axcp bullet failed: {detail}")
             matched = scan_bullet_target(decoded, keys)
             target_records = decoded.stat().st_size // BULLET_RECORD_BYTES
-        target_name = str(arsp_path)
+        target_name = str(axcp_path)
     matched_lines = sum(1 for key in keys if key in matched)
     stats: dict[str, Any] = {
         "validation": {
@@ -267,19 +267,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--val", type=Path, required=True)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--data", type=Path, help="BulletFormat .data file")
-    target.add_argument("--arsp", type=Path, help="ARSP dataset directory")
+    target.add_argument("--axcp", type=Path, help="AXCP dataset directory")
     parser.add_argument("--out", type=Path, default=None,
                         help="write validation lines with matching keys removed")
     parser.add_argument("--stats", type=Path, default=None,
                         help="write machine-readable JSON stats")
-    parser.add_argument("--arsp-binary", default=None)
+    parser.add_argument("--axcp-binary", default=None)
     args = parser.parse_args(argv)
 
     lines, keys, matched, stats = analyze(
         args.val,
         data_path=args.data,
-        arsp_path=args.arsp,
-        arsp_binary=args.arsp_binary,
+        axcp_path=args.axcp,
+        axcp_binary=args.axcp_binary,
     )
     if args.out is not None:
         disjoint = filter_lines(lines, keys, matched)

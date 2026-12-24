@@ -1753,18 +1753,18 @@ class ToolsSmokeTests(unittest.TestCase):
         self.assertEqual(stats["output"]["lines"], 1)
         self.assertEqual(out.read_text(encoding="utf-8"), val_lines[2] + "\n")
 
-    def test_check_overlap_reads_arsp_dataset(self) -> None:
-        binary = ROOT / "build" / "arsp" / ("arsp.exe" if os.name == "nt" else "arsp")
+    def test_check_overlap_reads_axcp_dataset(self) -> None:
+        binary = ROOT / "build" / "axcp" / ("axcp.exe" if os.name == "nt" else "axcp")
         if not binary.is_file():
-            self.skipTest("arsp binary is not built")
-        work = self.temp / "overlap-arsp"
+            self.skipTest("axcp binary is not built")
+        work = self.temp / "overlap-axcp"
         work.mkdir(exist_ok=True)
         source = work / "source.txt"
         source.write_text(
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1 | 25 | 1-0\n",
             encoding="utf-8",
         )
-        dataset = work / "dataset.arsp"
+        dataset = work / "dataset.axcp"
         result = subprocess.run(
             [str(binary), "pack", "--input", str(source), "--dataset", str(dataset)],
             cwd=ROOT,
@@ -1782,10 +1782,10 @@ class ToolsSmokeTests(unittest.TestCase):
         )
         proc = self.run_tool(
             "nnue/check_overlap.py",
-            ["--val", str(val), "--arsp", str(dataset)],
+            ["--val", str(val), "--axcp", str(dataset)],
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("target=arsp", proc.stdout)
+        self.assertIn("target=axcp", proc.stdout)
         self.assertIn("matched_lines=1", proc.stdout)
         self.assertIn("disjoint_lines=1", proc.stdout)
 

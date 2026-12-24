@@ -9,10 +9,10 @@
 #include <string_view>
 #include <vector>
 
-#include "arsp/format.hpp"
-#include "arsp/manifest.hpp"
-#include "arsp/sha256.hpp"
-#include "arsp/shard.hpp"
+#include "axcp/format.hpp"
+#include "axcp/manifest.hpp"
+#include "axcp/sha256.hpp"
+#include "axcp/shard.hpp"
 #include "datagen/format.hpp"
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
@@ -593,7 +593,7 @@ void test_games() {
         "full random move probability changes played positions");
 }
 
-void test_arsp_output(const char* argv0) {
+void test_axcp_output(const char* argv0) {
   namespace fs = std::filesystem;
   const fs::path test_binary = fs::weakly_canonical(fs::path(argv0));
 #ifdef _WIN32
@@ -604,55 +604,55 @@ void test_arsp_output(const char* argv0) {
   const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
   const fs::path dataset =
       fs::temp_directory_path() /
-      ("datagen-arsp-test-" + std::to_string(stamp));
+      ("datagen-axcp-test-" + std::to_string(stamp));
   const auto quote = [](const fs::path& path) {
     return std::string("\"") + path.string() + "\"";
   };
   const std::string command =
       quote(datagen) + " --out " + quote(dataset) +
-      " --format arsp --eval handcrafted --games 2 --depth 1"
+      " --format axcp --eval handcrafted --games 2 --depth 1"
       " --skip-plies 1 --positions-per-game 2 --random-plies 1 --seed 7"
       " --workers 2";
-  check(std::system(command.c_str()) == 0, "datagen arsp command succeeds");
+  check(std::system(command.c_str()) == 0, "datagen axcp command succeeds");
 
   std::string error;
-  arsp::DatasetManifest manifest;
+  axcp::DatasetManifest manifest;
   const fs::path manifest_path = dataset / "manifest.json";
-  check(arsp::load_manifest(manifest_path.string(), manifest, error),
-        "datagen arsp manifest: " + error);
-  check(manifest.schema_id == arsp::kCurrentSchemaId,
-        "datagen arsp schema");
-  check(manifest.shards.size() == 1, "datagen arsp first shard count");
-  check(manifest.positions > 0, "datagen arsp positions");
-  check(manifest.models.size() == 1, "datagen arsp model count");
+  check(axcp::load_manifest(manifest_path.string(), manifest, error),
+        "datagen axcp manifest: " + error);
+  check(manifest.schema_id == axcp::kCurrentSchemaId,
+        "datagen axcp schema");
+  check(manifest.shards.size() == 1, "datagen axcp first shard count");
+  check(manifest.positions > 0, "datagen axcp positions");
+  check(manifest.models.size() == 1, "datagen axcp model count");
   if (!manifest.shards.empty()) {
     const fs::path shard_path = dataset / manifest.shards[0].file;
-    arsp::ShardReader reader;
+    axcp::ShardReader reader;
     check(reader.open(shard_path.string(), error),
-          "datagen arsp shard opens: " + error);
+          "datagen axcp shard opens: " + error);
     check(reader.record_count() == manifest.shards[0].positions,
-          "datagen arsp shard record count");
+          "datagen axcp shard record count");
   }
-  arsp::Sha256Digest first_hash{};
+  axcp::Sha256Digest first_hash{};
   if (!manifest.shards.empty()) {
-    check(arsp::sha256_file((dataset / manifest.shards[0].file).string(),
+    check(axcp::sha256_file((dataset / manifest.shards[0].file).string(),
                             first_hash, error),
-          "datagen arsp first shard hash: " + error);
+          "datagen axcp first shard hash: " + error);
   }
 
   check(std::system(command.c_str()) == 0,
-        "datagen arsp append command succeeds");
-  check(arsp::load_manifest(manifest_path.string(), manifest, error),
-        "datagen arsp appended manifest: " + error);
-  check(manifest.shards.size() == 2, "datagen arsp appended shard count");
-  check(manifest.positions > 0, "datagen arsp appended positions");
+        "datagen axcp append command succeeds");
+  check(axcp::load_manifest(manifest_path.string(), manifest, error),
+        "datagen axcp appended manifest: " + error);
+  check(manifest.shards.size() == 2, "datagen axcp appended shard count");
+  check(manifest.positions > 0, "datagen axcp appended positions");
   if (!manifest.shards.empty()) {
-    arsp::Sha256Digest after_hash{};
-    check(arsp::sha256_file((dataset / manifest.shards[0].file).string(),
+    axcp::Sha256Digest after_hash{};
+    check(axcp::sha256_file((dataset / manifest.shards[0].file).string(),
                             after_hash, error),
-          "datagen arsp first shard hash after append: " + error);
+          "datagen axcp first shard hash after append: " + error);
     check(after_hash == first_hash,
-          "datagen arsp append leaves old shard unchanged");
+          "datagen axcp append leaves old shard unchanged");
   }
   std::error_code remove_error;
   fs::remove_all(dataset, remove_error);
@@ -668,7 +668,7 @@ int main(int argc, char** argv) {
   test_openings();
   test_polyglot_book(argc > 0 ? argv[0] : "datagen_test");
   test_games();
-  test_arsp_output(argc > 0 ? argv[0] : "datagen_test");
+  test_axcp_output(argc > 0 ? argv[0] : "datagen_test");
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

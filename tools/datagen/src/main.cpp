@@ -19,9 +19,9 @@
 #include <thread>
 #include <vector>
 
-#include "arsp/dataset_writer.hpp"
-#include "arsp/model.hpp"
-#include "arsp/text.hpp"
+#include "axcp/dataset_writer.hpp"
+#include "axcp/model.hpp"
+#include "axcp/text.hpp"
 #include "datagen/format.hpp"
 #include "datagen/game.hpp"
 #include "datagen/openings.hpp"
@@ -104,13 +104,13 @@ void print_usage(std::ostream& out) {
       << "write labeled quiet positions for NNUE training.\n"
       << "\n"
       << "Output:\n"
-      << "  --out PATH              output file, or dataset directory for arsp (required)\n"
-      << "  --format text|bin|arsp  text lines, binary records, or ARSP dataset (default text)\n"
-      << "  --append                merge into an existing output file (arsp always appends a shard)\n"
-      << "  --model FILE            ARSP model file (default arsp/models/default-v4.arspm)\n"
-      << "  --frame-records N       ARSP records per frame (default 16384)\n"
-      << "  --shard-bytes N         ARSP shard target bytes (default 67108864, 0 unlimited)\n"
-      << "  --dedup none|frame|shard  ARSP duplicate scope (default shard)\n"
+      << "  --out PATH              output file, or dataset directory for axcp (required)\n"
+      << "  --format text|bin|axcp  text lines, binary records, or AXCP dataset (default text)\n"
+      << "  --append                merge into an existing output file (axcp always appends a shard)\n"
+      << "  --model FILE            AXCP model file (default axcp/models/default-v4.axcpm)\n"
+      << "  --frame-records N       AXCP records per frame (default 16384)\n"
+      << "  --shard-bytes N         AXCP shard target bytes (default 67108864, 0 unlimited)\n"
+      << "  --dedup none|frame|shard  AXCP duplicate scope (default shard)\n"
       << "\n"
       << "Games and search:\n"
       << "  --games N               games to play (default 20)\n"
@@ -372,8 +372,8 @@ bool validate_config(const Config& config, std::string& error) {
     return false;
   }
   if (config.format != "text" && config.format != "bin" &&
-      config.format != "binary" && config.format != "arsp") {
-    error = "--format must be text, bin, or arsp";
+      config.format != "binary" && config.format != "axcp") {
+    error = "--format must be text, bin, or axcp";
     return false;
   }
   if (config.frame_records < 1) {
@@ -592,38 +592,38 @@ int main(int argc, char** argv) {
 
   const bool binary =
       config.format == "bin" || config.format == "binary";
-  const bool arsp_output = config.format == "arsp";
+  const bool axcp_output = config.format == "axcp";
   datagen::OutcomeMap outcomes;
-  if (!arsp_output && config.append && std::filesystem::exists(config.out)) {
+  if (!axcp_output && config.append && std::filesystem::exists(config.out)) {
     if (!datagen::read_outcomes_file(config.out, binary, outcomes, error)) {
       std::cerr << "datagen: " << error << '\n';
       return 1;
     }
   }
 
-  std::unique_ptr<arsp::DatasetWriter> arsp_writer;
-  if (arsp_output) {
+  std::unique_ptr<axcp::DatasetWriter> axcp_writer;
+  if (axcp_output) {
     const std::string model_path =
         config.model.empty()
-            ? arsp::default_model_path(argv[0], arsp::kCurrentSchemaId)
+            ? axcp::default_model_path(argv[0], axcp::kCurrentSchemaId)
             : config.model;
-    arsp::Model model;
-    if (!arsp::load_model_file(model_path, model, error)) {
+    axcp::Model model;
+    if (!axcp::load_model_file(model_path, model, error)) {
       std::cerr << "datagen: " << error << '\n';
       return 1;
     }
-    arsp::DatasetWriteOptions options;
+    axcp::DatasetWriteOptions options;
     options.frame_records = static_cast<std::uint32_t>(config.frame_records);
     options.shard_bytes = config.shard_bytes;
     if (config.dedup == "none") {
-      options.dedup = arsp::DedupMode::None;
+      options.dedup = axcp::DedupMode::None;
     } else if (config.dedup == "frame") {
-      options.dedup = arsp::DedupMode::Frame;
+      options.dedup = axcp::DedupMode::Frame;
     } else {
-      options.dedup = arsp::DedupMode::Shard;
+      options.dedup = axcp::DedupMode::Shard;
     }
-    arsp_writer = std::make_unique<arsp::DatasetWriter>();
-    if (!arsp_writer->open(config.out, model, std::move(options), error)) {
+    axcp_writer = std::make_unique<axcp::DatasetWriter>();
+    if (!axcp_writer->open(config.out, model, std::move(options), error)) {
       std::cerr << "datagen: " << error << '\n';
       return 1;
     }
@@ -678,7 +678,7 @@ int main(int argc, char** argv) {
   std::string write_error;
 
   const auto flush_game_samples = [&](const GameState& state) {
-    if (!arsp_writer || !write_error.empty()) {
+    if (!axcp_writer || !write_error.empty()) {
       return;
     }
     char result_buffer[16];
@@ -695,14 +695,14 @@ int main(int argc, char** argv) {
       line += std::to_string(sample.score);
       line += " | ";
       line += result_buffer;
-      arsp::Record record;
+      axcp::Record record;
       std::string parse_error;
-      if (!arsp::parse_text_line(line, record, parse_error)) {
+      if (!axcp::parse_text_line(line, record, parse_error)) {
         write_error = "cannot encode sample: " + parse_error;
         return;
       }
       std::string add_error;
-      if (!arsp_writer->add(record, add_error)) {
+      if (!axcp_writer->add(record, add_error)) {
         write_error = add_error;
         return;
       }
@@ -712,7 +712,7 @@ int main(int argc, char** argv) {
 
   const auto finalize_game = [&](const std::shared_ptr<GameState>& state) {
     std::lock_guard<std::mutex> lock(outcomes_mutex);
-    if (arsp_output) {
+    if (axcp_output) {
       if (write_error.empty()) {
         completed_games.emplace(state->game_index, state);
         for (;;) {
@@ -742,7 +742,7 @@ int main(int argc, char** argv) {
     const int completed = games_done.fetch_add(1) + 1;
     if (config.games >= 10 &&
         (completed % progress_interval == 0 || completed == config.games)) {
-      if (arsp_output) {
+      if (axcp_output) {
         std::cerr << "datagen " << completed << '/' << config.games
                   << " games, " << sampled_positions << " positions\n";
       } else {
@@ -846,18 +846,18 @@ int main(int argc, char** argv) {
     thread.join();
   }
 
-  if (arsp_output) {
+  if (axcp_output) {
     if (!write_error.empty()) {
       std::cerr << "datagen: " << write_error << '\n';
       return 1;
     }
-    if (!arsp_writer->finish(error)) {
+    if (!axcp_writer->finish(error)) {
       std::cerr << "datagen: " << error << '\n';
       return 1;
     }
-    const arsp::DatasetWriteStats& stats = arsp_writer->stats();
+    const axcp::DatasetWriteStats& stats = axcp_writer->stats();
     std::cout << "wrote " << config.out << " with "
-              << arsp_writer->dataset_positions() << " positions ("
+              << axcp_writer->dataset_positions() << " positions ("
               << stats.appended_positions << " appended in "
               << stats.appended_shards << " shard(s), "
               << stats.skipped_duplicates << " duplicates skipped, "

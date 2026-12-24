@@ -21,7 +21,7 @@ python3 build.py --sanitizers   # add ASan + UBSan
 python3 build.py --native       # optimize for the host CPU
 python3 build.py ratsbane       # build only ratsbane
 python3 build.py arsenic        # build only arsenic
-python3 build.py arsp           # build only the ARSP position storage tool
+python3 build.py axcp           # build only the AXCP position storage tool
 python3 build.py --check        # check for warnings/errors, build nothing
 python3 build.py test           # build and run tests
 python3 build.py --check test   # check code, then build and run tests
@@ -56,7 +56,7 @@ engines/
   ratsbane/              Ratsbane engine sources and tests
     include/ratsbane/    Ratsbane-specific headers
   sub-build.py           emits Ninja rules for every engine
-arsp/                    ARSP position storage spec, library, CLI, model, and tests
+axcp/                    AXCP position storage spec, library, CLI, model, and tests
 tools/                   NNUE tooling, match harness, book and opening generators
 ttest/                   Trioxide Test Flask application, worker, CLI, and tests
 STYLEGUIDE.md            code and file conventions
@@ -65,7 +65,7 @@ AGENTS.md                notes for automated agents
 
 ## NNUE training and Trioxide Test
 
-`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, `tools/nnue/validate.py` checks a network on held-out text data, and `tools/nnue/arsenic_nnue.py` downloads the public dataset, inspects networks, and submits them to Trioxide Test. A contribution path from a fresh checkout using the ARSP public dataset:
+`tools/nnue/bullet` trains TROXNNUE v4 networks with Bullet, `tools/nnue/bullet_export.py` converts the quantized checkpoint, `tools/nnue/validate.py` checks a network on held-out text data, and `tools/nnue/arsenic_nnue.py` downloads the public dataset, inspects networks, and submits them to Trioxide Test. A contribution path from a fresh checkout using the AXCP public dataset:
 
 ```bash
 python3 build.py --release --native arsenic
@@ -74,7 +74,7 @@ python3 -m venv ~/.venvs/nnue
 (cd tools/nnue/bullet && cargo build --release)
 python3 build.py net
 tools/nnue/bullet/target/release/arsenic-bullet \
-  --arsp build/nnue/public-selfplay.arsp --out-dir build/nnue/bullet \
+  --axcp build/nnue/public-selfplay.axcp --out-dir build/nnue/bullet \
   --net-id v4_512 --hidden 512 --target-positions 330000000 \
   --batch-size 16384 \
   --lr 0.001 --final-lr 0.00001 --wdl 0.0 --eval-scale 400
@@ -83,11 +83,11 @@ tools/nnue/bullet/target/release/arsenic-bullet \
   --hidden 512 --buckets 8 --eval-scale 400
 ```
 
-`python3 build.py net` downloads the public self-play dataset as compressed ARSP shards at `build/nnue/public-selfplay.arsp` with `build/nnue/public-selfplay.manifest.json` and a state file, fetching only new shards on later runs with 32 parallel download threads; it needs only Python 3 with the standard library. The trainer loader decodes frames asynchronously, prefetches them through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Set `NET_JOBS` for a different thread count or `NET_SERVER` and `NET_OUT` for another server or path. ARSP is the only stored and downloaded format.
+`python3 build.py net` downloads the public self-play dataset as compressed AXCP shards at `build/nnue/public-selfplay.axcp` with `build/nnue/public-selfplay.manifest.json` and a state file, fetching only new shards on later runs with 32 parallel download threads; it needs only Python 3 with the standard library. The trainer loader decodes frames asynchronously, prefetches them through bounded queues, and shuffles through a bounded buffer before Bullet receives batches. Set `NET_JOBS` for a different thread count or `NET_SERVER` and `NET_OUT` for another server or path. AXCP is the only stored and downloaded format.
 
 The examples use the tuned recipe: keep `--wdl 0.0` with `--eval-scale 400` and train for about 330M positions with `--target-positions 330000000` (10 superbatches on the 32.4M snapshot, 24 on the 13.9M v488 dataset). The promoted official network is the TROXNNUE v5 512-hidden four-king-bucket network, fine-tuned from the 42M-position v5 base on 9.3M curated teacher positions labeled by embedded v4 depth-6 search; it beat the previous snapshot 811 network by +136.0 Elo over 800 games at 10+0.1 STC and +168.4 Elo over 100 games at 60+0.6 LTC. The 24-epoch v488 network beat the earlier embedded network by +68.6 Elo over 200 depth-6 games. The previously promoted snapshot 811 network was the 10-superbatch v4 run, which scored 74.86 cp MAE on a fresh 16,864-position board-disjoint set against 78.87 for the v488 network and won 61.5% (+81.4 Elo, 95% CI +32.1 to +130.7) over 200 depth-6 games. The older 20,000-position validation set shared 82% of its normalized board keys with v488 and is not a clean held-out set; filter validation rows by board key, not FEN text, because different seeds reuse opening positions. Smaller pools peak around 10M to 20M training positions, so check held-out loss when the dataset changes. The public dataset uses handcrafted evaluation, depth 4 play, depth 6 labels, 32 positions per game, the 4096-line openings suite, and 20/1000 random legal moves after the opening; local `datagen` remains available for extra positions. Check a candidate with `validate.py` on held-out deep labels, then test it against the embedded network with `tools/match.py` before submitting. See `tools/nnue/README.md` for the full workflow and tuning tables, and `ttest/README.md` for account approval, submission review, and promotion. Builds for Ratsbane alone skip the NNUE network download; builds for Arsenic and tests prepare it from `manifest.json`.
 
-You can also contribute self-play positions from your own machine: create an account at [Trioxide Test](https://ttest.spectoria.dev), open the [self-play page](https://ttest.spectoria.dev/selfplay), and run `selfplay_worker.py` in the background with a worker key exported as `TTEST_WORKER_KEY`. The public dataset grows from those contributions and is stored and downloaded only as compressed ARSP shards.
+You can also contribute self-play positions from your own machine: create an account at [Trioxide Test](https://ttest.spectoria.dev), open the [self-play page](https://ttest.spectoria.dev/selfplay), and run `selfplay_worker.py` in the background with a worker key exported as `TTEST_WORKER_KEY`. The public dataset grows from those contributions and is stored and downloaded only as compressed AXCP shards.
 
 ## Build system rules
 
