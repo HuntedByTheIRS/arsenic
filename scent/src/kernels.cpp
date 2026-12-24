@@ -839,17 +839,6 @@ void subtract_row16_neon(std::int16_t* dst, const std::int16_t* weights,
 
 #endif
 
-struct KernelSet {
-  DualOutputFn dual_output = nullptr;
-  RowFn add_row = nullptr;
-  RowFn subtract_row = nullptr;
-  DualOutput16Fn dual_output16 = nullptr;
-  CopyAddRows16Fn copy_add_rows16 = nullptr;
-  Row16Fn add_row16 = nullptr;
-  Row16Fn subtract_row16 = nullptr;
-  const char* name = "scalar";
-};
-
 const KernelSet& kernels_for(trioxide::simd::Isa isa) noexcept {
   static const KernelSet kScalar{dual_output_scalar,
                                  add_row_scalar,
@@ -964,6 +953,8 @@ void subtract_row16(std::int16_t* dst, const std::int16_t* weights,
                     int hidden) noexcept {
   active().subtract_row16(dst, weights, hidden);
 }
+
+const KernelSet& current_kernels() noexcept { return active(); }
 
 const char* active_kernel_name() noexcept { return active().name; }
 

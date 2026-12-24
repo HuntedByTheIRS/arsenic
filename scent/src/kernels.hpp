@@ -27,6 +27,19 @@ using CopyAddRows16Fn = void (*)(std::int16_t* dst, const std::int16_t* src,
 using Row16Fn = void (*)(std::int16_t* dst, const std::int16_t* weights,
                          int hidden) noexcept;
 
+struct KernelSet {
+  DualOutputFn dual_output = nullptr;
+  RowFn add_row = nullptr;
+  RowFn subtract_row = nullptr;
+  DualOutput16Fn dual_output16 = nullptr;
+  CopyAddRows16Fn copy_add_rows16 = nullptr;
+  Row16Fn add_row16 = nullptr;
+  Row16Fn subtract_row16 = nullptr;
+  const char* name = "scalar";
+};
+
+const KernelSet& current_kernels() noexcept;
+
 std::int32_t dual_output(const std::int32_t* stm, const std::int32_t* ntm,
                          const std::int16_t* weights, int hidden,
                          std::int32_t output_bias, std::uint32_t eval_scale_q8,

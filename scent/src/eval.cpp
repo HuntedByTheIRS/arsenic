@@ -123,6 +123,9 @@ struct IncrementalEvaluator::Impl {
   int total_hidden = 0;
   int material_owner = -1;
   bool fits_int16 = false;
+  kernels::DualOutput16Fn dual_output16_fn = nullptr;
+  kernels::Row16Fn add_row16_fn = nullptr;
+  kernels::Row16Fn subtract_row16_fn = nullptr;
 
   int depth = 0;
   int capacity = 0;
@@ -197,6 +200,10 @@ struct IncrementalEvaluator::Impl {
     total_hidden = 0;
     material_owner = -1;
     fits_int16 = true;
+    const kernels::KernelSet& kernel_set = kernels::current_kernels();
+    dual_output16_fn = kernel_set.dual_output16;
+    add_row16_fn = kernel_set.add_row16;
+    subtract_row16_fn = kernel_set.subtract_row16;
     for (std::size_t index = 0; index < net.concepts.size(); ++index) {
       const Concept& block = net.concepts[index];
       concept_offset.push_back(total_hidden);
@@ -467,6 +474,9 @@ struct IncrementalEvaluator::Impl {
         apply_count16(node, static_cast<Piece>(change.new_piece), 1);
       }
     }
+    const bool counts_changed =
+        std::memcmp(parent.counts.data(), node.counts.data(),
+                    node.counts.size()) != 0;
     const std::size_t stride =
         static_cast<std::size_t>(2) * static_cast<std::size_t>(total_hidden);
     std::int16_t* dst_base =
@@ -498,9 +508,9 @@ struct IncrementalEvaluator::Impl {
             dst_base + static_cast<std::size_t>(perspective) * total_hidden +
             concept_offset[static_cast<std::size_t>(owner)];
         if (sign >= 0) {
-          kernels::add_row16(dst, weights, hidden);
+          add_row16_fn(dst, weights, hidden);
         } else {
-          kernels::subtract_row16(dst, weights, hidden);
+          subtract_row16_fn(dst, weights, hidden);
         }
       };
       for (int change_index = 0; change_index < node.change_count;
@@ -521,17 +531,20 @@ struct IncrementalEvaluator::Impl {
         }
       }
       const int count_base = perspective * 12;
-      for (int relative_type = 0; relative_type < 12; ++relative_type) {
-        const int old_bucket = std::min<int>(
-            parent.counts[static_cast<std::size_t>(count_base +
+      if (counts_changed) {
+        for (int relative_type = 0; relative_type < 12; ++relative_type) {
+          const int old_bucket = std::min<int>(
+              parent.counts[static_cast<std::size_t>(count_base +
+                                                     relative_type)],
+              10);
+          const int new_bucket = std::min<int>(
+              node.counts[static_cast<std::size_t>(count_base +
                                                    relative_type)],
-            10);
-        const int new_bucket = std::min<int>(
-            node.counts[static_cast<std::size_t>(count_base + relative_type)],
-            10);
-        if (old_bucket != new_bucket) {
-          apply_row(kMaterialOffset + relative_type * 11 + old_bucket, -1);
-          apply_row(kMaterialOffset + relative_type * 11 + new_bucket, 1);
+              10);
+          if (old_bucket != new_bucket) {
+            apply_row(kMaterialOffset + relative_type * 11 + old_bucket, -1);
+            apply_row(kMaterialOffset + relative_type * 11 + new_bucket, 1);
+          }
         }
       }
     }
@@ -557,7 +570,7 @@ struct IncrementalEvaluator::Impl {
         static_cast<std::size_t>(bucket);
     const bool fits_int8 =
         fit_index < output_fits_int8.size() && output_fits_int8[fit_index] != 0;
-    return kernels::dual_output16(
+    return dual_output16_fn(
         stm + offset, ntm + offset, outputs, hidden,
         block.output_bias[static_cast<std::size_t>(bucket)], net.eval_scale_q8,
         block.residual_bound_cp[static_cast<std::size_t>(bucket)], fits_int8);
