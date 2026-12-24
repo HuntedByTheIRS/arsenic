@@ -54,6 +54,51 @@ int main() {
 
   const Network v2 = make_v2_network();
   std::string error;
+  const Network v3 = make_v3_global_network();
+  const ValidationReport v3_report = validate(v3);
+  check(v3_report.valid, "v3 network validates");
+  if (!v3_report.valid) {
+    std::cerr << "detail: " << v3_report.error << '\n';
+    return 1;
+  }
+  check(v3.input_count == 901, "v3 input count is 901");
+  check(v3.concepts.size() == 9, "v3 network has eight anchors plus global");
+  check(v3.concepts.back().name_view() == "global" &&
+            v3.concepts.back().hidden == 512 &&
+            v3.concepts.back().feature_row_offset == 0 &&
+            v3.concepts.back().feature_row_count == 901,
+        "v3 global concept owns all feature rows");
+  check(v3.concepts.back().residual_bound_cp[0] == 4000,
+        "v3 global residual bound is 4000");
+  const auto v3_bytes = serialize(v3);
+  if (!v3_bytes.empty()) {
+    const auto v3_loaded = deserialize(v3_bytes, &error);
+    check(v3_loaded.has_value() && validate(*v3_loaded).valid,
+          "v3 network round trips and validates");
+  }
+  Network v3_weighted = make_v3_global_network(1);
+  Concept& v3_global = v3_weighted.concepts.back();
+  for (std::size_t row = 0; row < v3_global.feature_row_count; ++row) {
+    for (std::uint32_t unit = 0; unit < v3_global.hidden; ++unit) {
+      v3_global.feature_weights[row * v3_global.hidden + unit] =
+          static_cast<std::int16_t>(
+              static_cast<int>((row * 7 + unit * 13) % 19) - 9);
+    }
+  }
+  for (std::uint32_t unit = 0; unit < v3_global.hidden; ++unit) {
+    v3_global.feature_bias[unit] =
+        static_cast<std::int16_t>(static_cast<int>(unit % 7) - 3);
+  }
+  for (std::uint32_t bucket = 0; bucket < v3_weighted.output_buckets;
+       ++bucket) {
+    for (std::uint32_t index = 0; index < 2 * v3_global.hidden; ++index) {
+      v3_global.output_weights[static_cast<std::size_t>(bucket) * 2 *
+                                   v3_global.hidden +
+                               index] = static_cast<std::int16_t>(
+          static_cast<int>((bucket * 5 + index * 3) % 11) - 5);
+    }
+  }
+  check(validate(v3_weighted).valid, "weighted v3 network validates");
   const ValidationReport v2_report = validate(v2);
   check(v2_report.valid, "v2 network validates");
   if (!v2_report.valid) {
@@ -372,6 +417,11 @@ int main() {
       baseline);
   run_incremental_sequence("8/P7/8/8/8/8/7k/4K2R w - - 0 1",
                            {"a7a8q"}, baseline);
+  run_incremental_sequence(
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      {"e2e4", "d7d5", "e4d5", "d8d5", "b1c3", "d5a5", "d2d4", "a5d5",
+       "g1f3", "d5d4", "f3d4"},
+      v3_weighted);
 
   {
     const auto root = trioxide::fen::parse_fen(

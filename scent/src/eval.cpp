@@ -413,9 +413,9 @@ struct IncrementalEvaluator::Impl {
     }
   }
 
-  void recompute_material(const Network& net,
-                          const trioxide::position::Position& position,
-                          std::int32_t* acc) {
+  void update_material_counts(
+      const Network& net, const std::array<std::uint8_t, 64>& parent_board,
+      const trioxide::position::Position& position, std::int32_t* acc) {
     if (material_owner < 0) {
       return;
     }
@@ -424,32 +424,45 @@ struct IncrementalEvaluator::Impl {
     if (hidden == 0) {
       return;
     }
-    const Concept& block =
-        net.concepts[static_cast<std::size_t>(material_owner)];
     for (int perspective = 0; perspective < 2; ++perspective) {
-      std::int32_t* dst =
-          acc + static_cast<std::size_t>(perspective) * total_hidden +
-          concept_offset[static_cast<std::size_t>(material_owner)];
-      for (int unit = 0; unit < hidden; ++unit) {
-        dst[unit] = block.feature_bias[static_cast<std::size_t>(unit)];
-      }
-      std::array<int, 12> counts{};
-      for (int index = 0; index < 64; ++index) {
-        const Piece piece =
-            position.piece_on(static_cast<trioxide::types::Square>(index));
-        if (piece == Piece::None) {
-          continue;
+      std::array<int, 12> old_counts{};
+      std::array<int, 12> new_counts{};
+      for (int square = 0; square < 64; ++square) {
+        const Piece old_piece = static_cast<Piece>(
+            parent_board[static_cast<std::size_t>(square)]);
+        if (old_piece != Piece::None) {
+          const bool own =
+              (trioxide::types::color_of(old_piece) == Color::White) ==
+              (perspective == 0);
+          const int relative_type =
+              static_cast<int>(trioxide::types::type_of(old_piece)) +
+              (own ? 0 : 6);
+          ++old_counts[static_cast<std::size_t>(relative_type)];
         }
-        const bool own = (trioxide::types::color_of(piece) == Color::White) ==
-                         (perspective == 0);
-        const int relative_type =
-            static_cast<int>(trioxide::types::type_of(piece)) + (own ? 0 : 6);
-        ++counts[static_cast<std::size_t>(relative_type)];
+        const Piece new_piece =
+            position.piece_on(static_cast<trioxide::types::Square>(square));
+        if (new_piece != Piece::None) {
+          const bool own =
+              (trioxide::types::color_of(new_piece) == Color::White) ==
+              (perspective == 0);
+          const int relative_type =
+              static_cast<int>(trioxide::types::type_of(new_piece)) +
+              (own ? 0 : 6);
+          ++new_counts[static_cast<std::size_t>(relative_type)];
+        }
       }
       for (int type = 0; type < 12; ++type) {
-        const int count = std::min(counts[static_cast<std::size_t>(type)], 10);
+        const int old_bucket =
+            std::min(old_counts[static_cast<std::size_t>(type)], 10);
+        const int new_bucket =
+            std::min(new_counts[static_cast<std::size_t>(type)], 10);
+        if (old_bucket == new_bucket) {
+          continue;
+        }
         add_row(net, acc, perspective,
-                kMaterialOffset + type * 11 + count, 1);
+                kMaterialOffset + type * 11 + old_bucket, -1);
+        add_row(net, acc, perspective,
+                kMaterialOffset + type * 11 + new_bucket, 1);
       }
     }
   }
@@ -975,7 +988,7 @@ void IncrementalEvaluator::push_child(
     }
   }
   if (counts_changed) {
-    impl_->recompute_material(network, position, child);
+    impl_->update_material_counts(network, parent_board, position, child);
   }
   for (int index = 0; index < 64; ++index) {
     const Piece piece =

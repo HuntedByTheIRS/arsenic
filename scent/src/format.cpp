@@ -430,6 +430,9 @@ ValidationReport validate(const Network& network) {
         return true;
       }
     }
+    if (offset == 0 && count == static_cast<std::uint32_t>(schema::kInputCount)) {
+      return true;
+    }
     return count == 0 && offset == 0;
   };
   for (const Concept& block : network.concepts) {
@@ -842,6 +845,64 @@ Network make_v2_network(int hidden_percent) {
   return make_network_from_layout(
       schema::kFeatureGroupsV2, schema::kDefaultConceptsV2,
       static_cast<std::uint32_t>(schema::kInputCountV2), hidden_percent);
+}
+
+Network make_v3_global_network(int hidden_percent) {
+  Network network;
+  network.format_version = kFormatVersion;
+  network.flags = kFlagAnchorsEnabled | kFlagKpkOverride;
+  network.eval_scale_q8 = kDefaultEvalScaleQ8;
+  network.output_buckets = kMaxOutputBuckets;
+  network.input_count = static_cast<std::uint32_t>(schema::kInputCount);
+  network.anchor_schema_version = kAnchorSchemaVersion;
+  network.anchor_parameters = trioxide::evaluation::default_parameters();
+  for (const schema::FeatureGroupLayout& group : schema::kFeatureGroups) {
+    network.feature_groups.push_back(
+        {group.extractor_id, group.extractor_version, group.row_offset,
+         group.row_count});
+  }
+  const std::uint32_t active_buckets =
+      (1u << network.output_buckets) - 1;
+  for (std::size_t index = 0; index < schema::kDefaultConcepts.size();
+       ++index) {
+    const schema::ConceptLayout& layout = schema::kDefaultConcepts[index];
+    Concept block;
+    const std::size_t name_length = std::strlen(layout.name);
+    if (name_length >= block.name.size()) {
+      return Network{};
+    }
+    std::memcpy(block.name.data(), layout.name, name_length);
+    block.hidden = 0;
+    block.feature_row_offset = 0;
+    block.feature_row_count = 0;
+    block.active_buckets = active_buckets;
+    block.anchor_mask = 1u << index;
+    block.invariant_mask = 1u << index;
+    block.residual_bound_cp.assign(network.output_buckets, 0);
+    block.output_bias.assign(network.output_buckets, 0);
+    network.concepts.push_back(std::move(block));
+  }
+  Concept global;
+  const std::size_t global_name_length = std::strlen("global");
+  std::memcpy(global.name.data(), "global", global_name_length);
+  global.hidden = static_cast<std::uint32_t>(
+      (512 * std::max(1, hidden_percent) + 50) / 100);
+  global.hidden = std::max<std::uint32_t>(global.hidden, 1);
+  global.feature_row_offset = 0;
+  global.feature_row_count = static_cast<std::uint32_t>(schema::kInputCount);
+  global.active_buckets = active_buckets;
+  global.anchor_mask = 0;
+  global.invariant_mask = 0;
+  global.residual_bound_cp.assign(network.output_buckets, 4000);
+  global.output_bias.assign(network.output_buckets, 0);
+  global.feature_bias.assign(global.hidden, 0);
+  global.feature_weights.assign(
+      static_cast<std::size_t>(global.feature_row_count) * global.hidden, 0);
+  global.output_weights.assign(
+      static_cast<std::size_t>(network.output_buckets) * 2 * global.hidden,
+      0);
+  network.concepts.push_back(std::move(global));
+  return network;
 }
 
 }  // namespace scent

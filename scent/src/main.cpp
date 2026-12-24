@@ -45,7 +45,7 @@ void print_usage(std::ostream& out) {
       << "  --net-b FILE      second network for diff\n"
       << "  --out FILE        output path for init\n"
       << "  --hidden-percent N  percent of template hidden width for init (1..200)\n"
-      << "  --layout v1|v2    template layout for init (default v1)\n"
+      << "  --layout v1|v2|v3    template layout for init (default v1)\n"
       << "  --input FILE      dataset input for anchors\n"
       << "  --data FILE       FEN dataset for diff\n"
       << "  --top N           number of largest-change positions to print\n"
@@ -73,8 +73,8 @@ int command_init(const std::vector<std::string>& args) {
       out_path = args[++index];
     } else if (args[index] == "--layout" && index + 1 < args.size()) {
       layout = args[++index];
-      if (layout != "v1" && layout != "v2") {
-        std::cerr << "init --layout expects v1 or v2\n";
+      if (layout != "v1" && layout != "v2" && layout != "v3") {
+        std::cerr << "init --layout expects v1, v2, or v3\n";
         return 2;
       }
     } else if (args[index] == "--hidden-percent" && index + 1 < args.size()) {
@@ -99,9 +99,11 @@ int command_init(const std::vector<std::string>& args) {
     std::cerr << "init requires --out FILE\n";
     return 2;
   }
-  const scent::Network network = layout == "v2"
-                                     ? scent::make_v2_network(hidden_percent)
-                                     : scent::make_default_network(hidden_percent);
+  const scent::Network network =
+      layout == "v3"
+          ? scent::make_v3_global_network(hidden_percent)
+          : (layout == "v2" ? scent::make_v2_network(hidden_percent)
+                            : scent::make_default_network(hidden_percent));
   const scent::ValidationReport report = scent::validate(network);
   if (!report.valid) {
     std::cerr << "default network invalid: " << report.error << '\n';

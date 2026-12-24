@@ -109,6 +109,7 @@ std::optional<Network> load(std::string_view path, std::string* error = nullptr)
 // the handcrafted evaluator.
 Network make_default_network(int hidden_percent = 100);
 Network make_v2_network(int hidden_percent = 100);
+Network make_v3_global_network(int hidden_percent = 100);
 
 std::uint32_t fnv1a(std::span<const std::uint8_t> bytes) noexcept;
 

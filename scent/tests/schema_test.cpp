@@ -78,6 +78,15 @@ int main() {
               actual.residual_bound_cp[0] == expected.bound,
           "v2 concept bound matches schema");
   }
+  const Network v3 = make_v3_global_network();
+  const ValidationReport v3_report = validate(v3);
+  check(v3_report.valid, "v3 network validates");
+  check(v3.concepts.size() == 9, "v3 network has nine concepts");
+  check(v3.concepts.back().name_view() == "global" &&
+            v3.concepts.back().hidden == 512 &&
+            v3.concepts.back().feature_row_count == 901,
+        "v3 global concept layout matches");
+  check(v3.input_count == schema::kInputCount, "v3 input count matches schema");
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
