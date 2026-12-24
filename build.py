@@ -76,12 +76,12 @@ def main() -> int:
             do_clean = True
         elif arg == "net":
             do_net = True
-        elif arg in ("ratsbane", "arsenic", "datagen", "axcp"):
+        elif arg in ("ratsbane", "arsenic", "datagen", "axcp", "scent"):
             targets.append(arg)
         else:
             print(
                 "usage: build.py [--release] [--sanitizers] [--native] [--pgo] "
-                "[--check] [test] [arsenic|ratsbane|datagen|axcp] [-jN|--jobs=N] "
+                "[--check] [test] [arsenic|ratsbane|datagen|axcp|scent] [-jN|--jobs=N] "
                 "[clean] [net]",
                 file=sys.stderr,
             )
@@ -188,6 +188,7 @@ rule run
             ROOT / "engines" / "sub-build.py",
             ROOT / "tools" / "datagen" / "sub-build.py",
             ROOT / "axcp" / "sub-build.py",
+            ROOT / "scent" / "sub-build.py",
         ):
             result = subprocess.run(
                 [sys.executable, str(script)],
@@ -206,10 +207,10 @@ rule run
             text += result.stdout
 
         text += (
-            "\nbuild all: phony libtrioxide arsenic ratsbane datagen axcp\n"
-            "build tests: phony libtrioxide-test engines-test datagen-test axcp-test\n"
+            "\nbuild all: phony libtrioxide arsenic ratsbane datagen axcp scent\n"
+            "build tests: phony libtrioxide-test engines-test datagen-test axcp-test scent-test\n"
             "build syntax-check: phony libtrioxide-syntax-check "
-            "engines-syntax-check datagen-syntax-check axcp-syntax-check\n"
+            "engines-syntax-check datagen-syntax-check axcp-syntax-check scent-syntax-check\n"
             "default all\n"
         )
         ninja_file.write_text(text, encoding="utf-8")
