@@ -7,11 +7,13 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 ### Added
 
 - ARSP schema 4 adds AXCP (Arithmetic eXtended Continuation Pack), a single-stream arithmetic codec where each frame starts with an anchor position and later records encode legal-move links of one to four canonical plies, predicted score residuals, chained results, and adaptive mode models. It beats Stockfish binpack on the same data at 1.06M sequential positions (1.494 against 2.386 bytes per position), quiet-filtered and deduplicated positions (2.31 against 11.46), shuffled positions (11.32 against 34.00), and a half-sequential half-shuffled mix (6.40 against 18.09), and holds 1.494 bytes per position with 30 to 38 MB peak RSS on a 5.32M position stream. `arsp/models/default-v4.arspm` is 96,598 bytes, schema 4 becomes the default for new datasets and datagen output, and frame decoding stays independent (`a0a7f9b`).
+- `arsenic-bullet` decodes schema 4 AXCP datasets directly through its native loader, including castling, en passant, promotions, and legal-move links. Its output matches `arsp bullet` on sequential, filtered, shuffled, and legacy datasets, and schema 1 to 3 decoding is unchanged (`9423e9d`).
 - `tools/tactics.py` is a loss-derived NNUE regression gate. It adds the three Rudim head-to-head loss positions and six Stockfish-vs-Arsenic evaluation-disagreement positions with allowed and forbidden move sets, supports `--option NAME=VALUE` and `--eval-file PATH`, prints a `Gate: PASS/FAIL` summary with exit codes 0, 1, and 2, and documents and tests the gate for network promotion (`f42462a`).
 - NNUE network promotion requires the tactics gate alongside match evidence. `tools/nnue/teacher_loop.py` runs `tools/tactics.py --eval-file` before the match gate and records the command, log, verdict, and failed positions in `iteration.json`; Trioxide Test's admin promotion form and service require separate match and tactics confirmations and record both in the manifest and audit log (`ec59777`).
 
 ### Changed
 
+- Trioxide Test reuses the model already published in `arsp/manifest.json` when it appends self-play shards, so an existing schema 2 dataset keeps accepting batches while new datasets start on schema 4 (`43e14bd`).
 - Rebuilt `tools/arsenic_book.bin` from the curated opening tree at Stockfish depth 18 with a 10 cp margin: 1687 entries in 26992 bytes, top-weight mean loss 1.34 cp and worst offered move 23 cp over the 59-line sample, against 14657 entries and 110 moves at or above 50 cp loss in the old Komodo book. `tools/gen_book.py` adds `--openings-limit`, uses the stronger defaults, and makes `--verify` reject banned trap entries (`e808862`).
 
 ### Measured
