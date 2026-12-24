@@ -67,6 +67,16 @@ def main() -> int:
             print(f"build run-scent-{name}: run {test_binary}")
             check_objs.append(chk)
             test_deps.append(f"run-scent-{name}")
+        parity_script = tests_root / "schema_parity.py"
+        if parity_script.is_file():
+            print("rule scent_schema_parity")
+            print("  command = $python \"$in\"")
+            print("  description = RUN $in")
+            print(
+                f"build run-scent-schema_parity: scent_schema_parity "
+                f"{parity_script.as_posix()} | {binary}"
+            )
+            test_deps.append("run-scent-schema_parity")
 
     if not test_deps:
         test_deps = [binary]

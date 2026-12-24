@@ -34,6 +34,16 @@ from pathlib import Path
 
 import numpy as np
 
+_ROOT = Path(__file__).resolve().parents[2]
+_SCENT_DIR = str(_ROOT / "scent")
+if _SCENT_DIR not in sys.path:
+    sys.path.insert(0, _SCENT_DIR)
+from scent_schema import (  # noqa: E402
+    MAX_ACTIVE_ROWS,
+    OUTPUT_DENOMINATOR,
+    active_rows as schema_active_rows,
+)
+
 from labels import (
     BULLET_SCORE_CLIP,
     clipped_label_count,
@@ -44,6 +54,14 @@ MAGIC = b"TROXNNUE"
 INPUTS = 768
 QB = 64
 ACT_LIMIT = 255
+
+
+def _fnv1a(data: bytes) -> int:
+    value = 2166136261
+    for byte in data:
+        value ^= byte
+        value = (value * 16777619) & 0xFFFFFFFF
+    return value
 
 PIECE_INDEX = {
     "P": 0, "N": 1, "B": 2, "R": 3, "Q": 4, "K": 5,
@@ -198,31 +216,7 @@ def scent_parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
 def scent_active_rows(
     pieces: list[tuple[int, str]], perspective_white: bool
 ) -> list[int]:
-    rows: list[int] = []
-    counts = [0] * 12
-    for square, piece in pieces:
-        white = piece.isupper()
-        kind = SCENT_PIECE_TYPE[piece.lower()]
-        own = white == perspective_white
-        relative_square = square if perspective_white else square ^ 56
-        if kind == 0:
-            base = 0 + (0 if own else 64)
-        elif kind == 1:
-            base = 128 + (0 if own else 64)
-        elif kind == 2:
-            base = 128 + (128 if own else 192)
-        elif kind == 3:
-            base = 384 + (0 if own else 64)
-        elif kind == 4:
-            base = 384 + (128 if own else 192)
-        else:
-            base = 640 + (0 if own else 64)
-        rows.append(base + relative_square)
-        counts[kind + (0 if own else 6)] += 1
-    for relative_type, count in enumerate(counts):
-        rows.append(768 + relative_type * 11 + min(count, 10))
-    rows.append(900)
-    return rows
+    return schema_active_rows(pieces, perspective_white)
 
 
 def scent_output_bucket(pieces_count: int, buckets: int) -> int:
@@ -263,8 +257,13 @@ class ScentNetwork:
             concept_count,
             interaction_count,
         ) = struct.unpack_from("<10I", raw, 8)
+        if self.format_version != 2:
+            raise SystemExit(
+                f"{path}: unsupported SCENT format version {self.format_version}"
+            )
         if interaction_count != 0 or calibration_count != 0:
             raise SystemExit(f"{path}: unsupported SCENT interactions or calibration")
+        self.template_hash = _fnv1a(raw)
         self.eval_scale = self.eval_scale_q8 / 256.0
         self.hidden = 0
         self.buckets = self.output_buckets
@@ -321,8 +320,21 @@ class ScentNetwork:
                 }
             )
             self.hidden += hidden
-        self.eval_scale_permille = struct.unpack_from("<i", raw, offset + 4000)[0]
+        self.data_end = offset
+        if len(raw) < self.data_end + 12:
+            raise SystemExit(f"{path}: truncated anchor snapshot metadata")
+        eval_scale_offset, self.anchor_snapshot_size = struct.unpack_from(
+            "<II", raw, len(raw) - 12
+        )
+        if self.data_end + self.anchor_snapshot_size != len(raw) - 12:
+            raise SystemExit(f"{path}: anchor snapshot size mismatch")
+        if eval_scale_offset > self.anchor_snapshot_size or self.anchor_snapshot_size - eval_scale_offset < 4:
+            raise SystemExit(f"{path}: anchor scale offset out of range")
+        self.eval_scale_permille = struct.unpack_from(
+            "<i", raw, self.data_end + eval_scale_offset
+        )[0]
         self.anchors_enabled = bool(self.flags & 1)
+        self.kpk_override_enabled = bool(self.flags & 2)
 
     def evaluate(
         self, fens: list[str], anchors: np.ndarray, kpk: np.ndarray
@@ -392,20 +404,25 @@ class ScentNetwork:
                 total = _trunc_div(total.astype(np.int64), 255)
                 total = total + concept["output_bias"][bucket_batch]
                 total = total * self.eval_scale_q8
-                total = _trunc_div(total, 255 * 64 * 256)
+                total = _trunc_div(total, OUTPUT_DENOMINATOR)
                 bounds = concept["bounds"][bucket_batch].astype(np.int64)
                 total = np.clip(total, -bounds, bounds)
                 active = ((concept["active_buckets"] >> bucket_batch) & 1).astype(np.int64)
                 total = total * active
-                total = np.where(kpk_batch, 0, total)
+                if self.kpk_override_enabled:
+                    total = np.where(kpk_batch, 0, total)
                 residual_stm = total.astype(np.float64)
                 residual_white = residual_stm * sign_batch
                 residual_terms.setdefault(concept["name"], np.zeros(count))[start:stop] = residual_white
                 residual_total[start:stop] += residual_white
         pre_scale_white = anchor_total + residual_total
-        if self.eval_scale_permille not in (0, 1000):
+        if self.anchors_enabled and self.eval_scale_permille not in (0, 1000):
             scaled = np.trunc(pre_scale_white * self.eval_scale_permille / 1000.0)
-            score = np.where(kpk, pre_scale_white, scaled)
+            score = (
+                np.where(kpk, pre_scale_white, scaled)
+                if self.kpk_override_enabled
+                else scaled
+            )
         else:
             score = pre_scale_white
         return {
@@ -420,14 +437,18 @@ class ScentNetwork:
         }
 
     def score_from_pre(self, pre_scale: np.ndarray, kpk: np.ndarray) -> np.ndarray:
-        if self.eval_scale_permille not in (0, 1000):
+        if self.anchors_enabled and self.eval_scale_permille not in (0, 1000):
             scaled = np.trunc(pre_scale * self.eval_scale_permille / 1000.0)
-            return np.where(kpk, pre_scale, scaled)
+            return (
+                np.where(kpk, pre_scale, scaled)
+                if self.kpk_override_enabled
+                else scaled
+            )
         return pre_scale
 
 
 def scent_anchors_for_data(
-    net_path: Path, fens: list[str], scent_cli: Path
+    net_path: Path, fens: list[str], scent_cli: Path, network: ScentNetwork | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
     with tempfile.TemporaryDirectory() as temporary:
         temp = Path(temporary)
@@ -451,12 +472,37 @@ def scent_anchors_for_data(
             )
         anchors = []
         kpk = []
+        header_seen = False
         for line in output_path.read_text(encoding="utf-8").splitlines():
-            if "\t" not in line:
+            if line.startswith("# SCENT_ANCHORS"):
+                fields = line.split()
+                if len(fields) < 3 or fields[1] != "SCENT_ANCHORS" or fields[2] != "1":
+                    raise SystemExit("scent anchors returned an unsupported header")
+                values = {}
+                for field in fields[3:]:
+                    if "=" in field:
+                        key, value = field.split("=", 1)
+                        values[key] = value
+                try:
+                    header_hash = int(values["template"])
+                    header_flags = int(values["flags"], 0)
+                    header_schema = int(values["anchor_schema"], 0)
+                except (KeyError, ValueError) as error:
+                    raise SystemExit("scent anchors returned a malformed header") from error
+                if network is not None:
+                    if header_hash != network.template_hash:
+                        raise SystemExit("scent anchors used a different template")
+                    if header_flags != network.flags or header_schema != network.anchor_schema_version:
+                        raise SystemExit("scent anchors flags or schema do not match the network")
+                header_seen = True
                 continue
-            values = [int(value) for value in line.rsplit("\t", 1)[1].split(",")]
+            if "	" not in line:
+                continue
+            values = [int(value) for value in line.rsplit("	", 1)[1].split(",")]
             anchors.append(values[:8])
             kpk.append(bool(values[8]))
+        if not header_seen:
+            raise SystemExit("scent anchors returned no identity header")
         if len(anchors) != len(fens):
             raise SystemExit("scent anchors returned a different position count")
         return np.asarray(anchors, dtype=np.int64), np.asarray(kpk, dtype=bool)
@@ -550,7 +596,7 @@ def run_scent_validation(args, mate_threshold: int) -> None:
         raise SystemExit(
             f"SCENT validation needs the scent CLI at {scent_cli}; build it with python3 build.py scent or pass --scent-cli"
         )
-    anchors, kpk = scent_anchors_for_data(args.net, fens, scent_cli)
+    anchors, kpk = scent_anchors_for_data(args.net, fens, scent_cli, network)
     evaluated = network.evaluate(fens, anchors, kpk)
     predictions = evaluated["score"].astype(np.float64)
     blend = np.full(len(fens), args.wdl)

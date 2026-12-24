@@ -35,10 +35,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 MAGIC = b"SCENTNN\0"
-QA = 255
-QB = 64
-OUTPUT_DENOMINATOR = 255 * 64 * 256
-PIECE_TYPE = {"p": 0, "n": 1, "b": 2, "r": 3, "q": 4, "k": 5}
+from scent_schema import (                     
+    INPUT_COUNT,                               
+    MAX_ACTIVE_ROWS,                           
+    OUTPUT_DENOMINATOR,                        
+    PIECE_TYPE,                                
+    QA,                                        
+    QB,                                        
+    active_rows as schema_active_rows,         
+    piece_square_row,                          
+)                                              
 
 
 def fnv1a(data: bytes | bytearray) -> int:
@@ -54,7 +60,8 @@ class Template:
         self.path = path
         self.raw = bytearray(path.read_bytes())
         if len(self.raw) < 52 or bytes(self.raw[:8]) != MAGIC:
-            raise SystemExit(f"{path}: not a SCENT v1 network")
+            raise SystemExit(f"{path}: not a SCENT v2 network")
+        self.template_hash = fnv1a(bytes(self.raw))
         self.header = struct.unpack_from("<10I", self.raw, 8)
         (
             self.format_version,
@@ -68,7 +75,7 @@ class Template:
             self.concept_count,
             self.interaction_count,
         ) = self.header
-        if self.format_version != 1:
+        if self.format_version != 2:
             raise SystemExit(f"{path}: unsupported format version {self.format_version}")
         if self.interaction_count != 0 or self.calibration_count != 0:
             raise SystemExit(f"{path}: prototype trainer expects no interactions or calibration")
@@ -147,10 +154,17 @@ class Template:
                 }
             )
         self.data_end = offset
-        # The anchor snapshot starts at data_end with write_parameters order.
-        # eval_scale_permille sits at a fixed 4000-byte offset into it.
+        if len(self.raw) < self.data_end + 12:
+            raise SystemExit(f"{path}: truncated anchor snapshot metadata")
+        eval_scale_offset, self.anchor_snapshot_size = struct.unpack_from(
+            "<II", self.raw, len(self.raw) - 12
+        )
+        if self.data_end + self.anchor_snapshot_size != len(self.raw) - 12:
+            raise SystemExit(f"{path}: anchor snapshot size mismatch")
+        if eval_scale_offset > self.anchor_snapshot_size or self.anchor_snapshot_size - eval_scale_offset < 4:
+            raise SystemExit(f"{path}: anchor scale offset out of range")
         self.anchor_eval_scale_permille = struct.unpack_from(
-            "<i", self.raw, self.data_end + 4000
+            "<i", self.raw, self.data_end + eval_scale_offset
         )[0]
         self.total_hidden = sum(block["hidden"] for block in self.concepts)
         self.hidden_offsets = []
@@ -291,31 +305,7 @@ def parse_fen(fen: str) -> tuple[list[tuple[int, str]], bool]:
 
 
 def active_rows(pieces: list[tuple[int, str]], perspective_white: bool) -> list[int]:
-    rows: list[int] = []
-    counts = [0] * 12
-    for square, piece in pieces:
-        white = piece.isupper()
-        kind = PIECE_TYPE[piece.lower()]
-        own = white == perspective_white
-        relative_square = square if perspective_white else square ^ 56
-        if kind == 0:
-            base = 0 + (0 if own else 64)
-        elif kind == 1:
-            base = 128 + (0 if own else 64)
-        elif kind == 2:
-            base = 128 + (128 if own else 192)
-        elif kind == 3:
-            base = 384 + (0 if own else 64)
-        elif kind == 4:
-            base = 384 + (128 if own else 192)
-        else:
-            base = 640 + (0 if own else 64)
-        rows.append(base + relative_square)
-        counts[kind + (0 if own else 6)] += 1
-    for relative_type, count in enumerate(counts):
-        rows.append(768 + relative_type * 11 + min(count, 10))
-    rows.append(900)
-    return rows
+    return schema_active_rows(pieces, perspective_white)
 
 
 def output_bucket(pieces_count: int, buckets: int) -> int:
@@ -361,7 +351,30 @@ class Dataset:
         with path.open("r", encoding="utf-8") as handle:
             for line_number, raw_line in enumerate(handle, start=1):
                 line = raw_line.rstrip("\n")
-                if not line.strip() or line.lstrip().startswith("#"):
+                if not line.strip():
+                    continue
+                stripped = line.lstrip()
+                if stripped.startswith("# SCENT_ANCHORS"):
+                    fields = stripped.split()
+                    if len(fields) < 3 or fields[1] != "SCENT_ANCHORS" or fields[2] != "1":
+                        raise SystemExit(f"{path}:{line_number}: unsupported anchor header version")
+                    values = {}
+                    for field in fields[3:]:
+                        if "=" in field:
+                            key, value = field.split("=", 1)
+                            values[key] = value
+                    try:
+                        header_hash = int(values["template"])
+                        header_flags = int(values["flags"], 0)
+                        header_schema = int(values["anchor_schema"], 0)
+                    except (KeyError, ValueError) as error:
+                        raise SystemExit(f"{path}:{line_number}: malformed anchor header") from error
+                    if header_hash != template.template_hash:
+                        raise SystemExit(f"{path}:{line_number}: anchors were generated for a different template")
+                    if header_flags != template.flags or header_schema != template.anchor_schema_version:
+                        raise SystemExit(f"{path}:{line_number}: anchors flags or schema do not match template")
+                    continue
+                if stripped.startswith("#"):
                     continue
                 if limit is not None and len(self.fens) >= limit:
                     break
@@ -393,7 +406,7 @@ class Dataset:
                     raise SystemExit(f"{path}:{line_number}: {error}") from error
                 rows_stm = active_rows(pieces, white_to_move)
                 rows_ntm = active_rows(pieces, not white_to_move)
-                if len(rows_stm) > 64 or len(rows_ntm) > 64:
+                if len(rows_stm) > MAX_ACTIVE_ROWS or len(rows_ntm) > MAX_ACTIVE_ROWS:
                     skipped_bad += 1
                     continue
                 self.fens.append(fen)
@@ -468,7 +481,7 @@ class TacticalDataset:
                 return None
             rows_stm = active_rows(pieces, white_to_move)
             rows_ntm = active_rows(pieces, not white_to_move)
-            if len(rows_stm) > 64 or len(rows_ntm) > 64:
+            if len(rows_stm) > MAX_ACTIVE_ROWS or len(rows_ntm) > MAX_ACTIVE_ROWS:
                 return None
             return (
                 rows_stm,
@@ -477,6 +490,7 @@ class TacticalDataset:
                 1.0 if white_to_move else -1.0,
                 output_bucket(len(pieces), template.output_buckets),
                 bool(values[8]),
+                white_to_move,
             )
 
         with path.open("r", encoding="utf-8") as handle:
@@ -501,6 +515,14 @@ class TacticalDataset:
                 other = encode(other_fen.strip(), other_anchor.strip())
                 if best is None or other is None or abs(margin) >= mate_threshold:
                     continue
+                if best[6] != other[6]:
+                    raise SystemExit(
+                        f"{path}:{line_number}: tactical children must share a side to move"
+                    )
+                if root_sign not in (1.0, -1.0) or root_sign != -best[3]:
+                    raise SystemExit(
+                        f"{path}:{line_number}: tactical root sign does not match child side"
+                    )
                 best_stm.append(best[0])
                 best_ntm.append(best[1])
                 best_anchors.append(best[2])
@@ -882,6 +904,9 @@ def main() -> int:
                         help="optional tactical pair file for hinge loss")
     parser.add_argument("--tactics-weight", type=float, default=0.0,
                         help="weight of tactical hinge loss")
+    parser.add_argument("--checkpoint-metric", choices=("auto", "mae", "hinge"),
+                        default="auto",
+                        help="validation metric used to keep the best checkpoint")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -1003,9 +1028,72 @@ def main() -> int:
         total = len(indices)
         return sum(losses) / total, sum(maes) / total
 
+    def evaluate_tactical() -> tuple[float, float]:
+        if tactical_tensors is None or tactical.count == 0:
+            return 0.0, 0.0
+        model.eval()
+        total_hinge = 0.0
+        total_margin = 0.0
+        total = 0
+        limit = min(tactical.count, 512)
+        with torch.no_grad():
+            for start in range(0, limit, args.batch_size):
+                batch_indices = np.arange(start, min(start + args.batch_size, limit))
+                (
+                    best_stm,
+                    best_ntm,
+                    best_anchors,
+                    best_signs,
+                    best_buckets,
+                    best_kpk,
+                    other_stm,
+                    other_ntm,
+                    other_anchors,
+                    other_signs,
+                    other_buckets,
+                    other_kpk,
+                    margins,
+                    root_signs,
+                ) = tactical_batch(batch_indices)
+                pred_best, _ = model(
+                    best_stm, best_ntm, best_anchors, best_signs,
+                    best_buckets, best_kpk,
+                )
+                pred_other, _ = model(
+                    other_stm, other_ntm, other_anchors, other_signs,
+                    other_buckets, other_kpk,
+                )
+                desired = root_signs * (pred_best - pred_other)
+                total_hinge += torch.clamp(margins - desired, min=0.0).sum().item()
+                total_margin += desired.sum().item()
+                total += len(batch_indices)
+        if total == 0:
+            return 0.0, 0.0
+        return total_hinge / total, total_margin / total
+
     initial_loss, initial_mae = evaluate(val_indices)
-    print(f"initial validation loss={initial_loss:.6f} cp_mae={initial_mae:.2f}")
+    checkpoint_metric = args.checkpoint_metric
+    if checkpoint_metric == "auto":
+        checkpoint_metric = (
+            "hinge" if tactical_tensors is not None and tactical.count > 0 else "mae"
+        )
+    if checkpoint_metric == "hinge" and (tactical_tensors is None or tactical.count == 0):
+        print("checkpoint metric hinge requested without tactics; using mae")
+        checkpoint_metric = "mae"
+    initial_hinge, initial_margin = (
+        evaluate_tactical() if checkpoint_metric == "hinge" else (0.0, 0.0)
+    )
+    print(
+        f"initial validation loss={initial_loss:.6f} cp_mae={initial_mae:.2f}"
+        + (
+            f" hinge={initial_hinge:.2f} margin={initial_margin:.2f}"
+            if checkpoint_metric == "hinge"
+            else ""
+        )
+    )
     best_mae = initial_mae
+    best_hinge = initial_hinge
+    best_key = best_hinge if checkpoint_metric == "hinge" else best_mae
     best_state = {name: parameter.detach().cpu().clone() for name, parameter in model.named_parameters()}
     metrics = {
         "template": str(args.template),
@@ -1015,6 +1103,8 @@ def main() -> int:
         "validation_positions": len(val_indices),
         "initial_validation_loss": initial_loss,
         "initial_validation_cp_mae": initial_mae,
+        "initial_validation_hinge": initial_hinge,
+        "checkpoint_metric": checkpoint_metric,
         "epochs": [],
         "quantization_drift": {},
     }
@@ -1085,6 +1175,9 @@ def main() -> int:
             total_hinge += hinge_value
             batches += 1
         val_loss, val_mae = evaluate(val_indices)
+        val_hinge, val_margin = (
+            evaluate_tactical() if checkpoint_metric == "hinge" else (0.0, 0.0)
+        )
         elapsed = time.time() - started
         print(
             f"epoch {epoch + 1}/{args.epochs}: train_loss={total_loss / max(batches, 1):.6f} "
@@ -1094,18 +1187,29 @@ def main() -> int:
                 if tactical_tensors is not None
                 else ""
             )
+            + (
+                f" val_hinge={val_hinge:.2f} val_margin={val_margin:.2f}"
+                if checkpoint_metric == "hinge"
+                else ""
+            )
         )
         metrics["epochs"].append(
             {
                 "epoch": epoch + 1,
                 "train_loss": total_loss / max(batches, 1),
+                "train_hinge": total_hinge / max(batches, 1),
                 "validation_loss": val_loss,
                 "validation_cp_mae": val_mae,
+                "validation_hinge": val_hinge,
+                "validation_margin": val_margin,
                 "elapsed_s": elapsed,
             }
         )
-        if val_mae < best_mae:
+        key = val_hinge if checkpoint_metric == "hinge" else val_mae
+        if key < best_key:
+            best_key = key
             best_mae = val_mae
+            best_hinge = val_hinge
             best_state = {
                 name: parameter.detach().cpu().clone()
                 for name, parameter in model.named_parameters()
@@ -1127,7 +1231,12 @@ def main() -> int:
     template.verify_export(model, args.out)
     metrics["output"] = str(args.out)
     metrics["best_validation_cp_mae"] = best_mae
-    print(f"wrote {args.out} (readback verified)")
+    metrics["best_validation_hinge"] = best_hinge
+    metrics["best_checkpoint_metric"] = best_key
+    print(
+        f"wrote {args.out} (readback verified) "
+        f"best_cp_mae={best_mae:.2f} best_hinge={best_hinge:.2f}"
+    )
     if args.metrics is not None:
         args.metrics.write_text(json.dumps(metrics, indent=2))
     return 0
