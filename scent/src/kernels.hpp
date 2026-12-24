@@ -26,4 +26,9 @@ void subtract_row(std::int32_t* dst, const std::int16_t* weights,
 
 const char* active_kernel_name() noexcept;
 
+// Test-only: force a specific kernel implementation for the current process.
+// Pass nullptr to restore dispatch. Returns false when the named kernel is
+// not built for this target.
+bool set_test_isa(const char* name) noexcept;
+
 }  // namespace scent::kernels

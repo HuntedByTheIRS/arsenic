@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 #include "trioxide/simd.hpp"
 
@@ -156,7 +157,12 @@ __attribute__((target("sse4.1"))) std::int32_t dual_output_sse41(
     const std::int16_t* weights, int hidden, std::int32_t output_bias,
     std::uint32_t eval_scale_q8, std::int32_t bound,
     bool weights_fit_int8) noexcept {
-  if (weights_fit_int8) {
+  // The fast path sums pair products in four int32 lanes. With int8 weights
+  // at +-127 and saturated activations, a lane grows by at most
+  // 2 * 2 * 127 * 255 * 255 = 33,020,700 per 8 hidden units, so hidden above
+  // 256 can exceed INT32_MAX. Larger blocks use the int64 general path.
+  constexpr int kSse41FastMaxHidden = 256;
+  if (weights_fit_int8 && hidden <= kSse41FastMaxHidden) {
     return finish_output(
         dual_output_sse41_fast(stm, ntm, weights, hidden), output_bias,
         eval_scale_q8, bound);
@@ -277,7 +283,10 @@ __attribute__((target("avx2"))) std::int32_t dual_output_avx2(
     const std::int16_t* weights, int hidden, std::int32_t output_bias,
     std::uint32_t eval_scale_q8, std::int32_t bound,
     bool weights_fit_int8) noexcept {
-  if (weights_fit_int8) {
+  // Same int32-lane bound as SSE4.1, spread over eight lanes. Hidden above
+  // 512 leaves too little margin below INT32_MAX, so use the int64 path.
+  constexpr int kAvx2FastMaxHidden = 512;
+  if (weights_fit_int8 && hidden <= kAvx2FastMaxHidden) {
     const std::int64_t fast_total = dual_output_avx2_fast(
         stm, ntm, weights, hidden);
     return finish_output(fast_total, output_bias, eval_scale_q8, bound);
@@ -436,7 +445,12 @@ const KernelSet& kernels_for(trioxide::simd::Isa isa) noexcept {
   return kScalar;
 }
 
+const KernelSet* test_override = nullptr;
+
 const KernelSet& active() noexcept {
+  if (test_override != nullptr) {
+    return *test_override;
+  }
   static const KernelSet* kernels = &kernels_for(trioxide::simd::active_isa());
   return *kernels;
 }
@@ -462,5 +476,23 @@ void subtract_row(std::int32_t* dst, const std::int16_t* weights,
 }
 
 const char* active_kernel_name() noexcept { return active().name; }
+
+bool set_test_isa(const char* name) noexcept {
+  if (name == nullptr) {
+    test_override = nullptr;
+    return true;
+  }
+  const trioxide::simd::Isa candidates[] = {
+      trioxide::simd::Isa::Scalar, trioxide::simd::Isa::Sse41,
+      trioxide::simd::Isa::Avx2, trioxide::simd::Isa::Neon};
+  for (const trioxide::simd::Isa isa : candidates) {
+    const KernelSet& set = kernels_for(isa);
+    if (std::strcmp(set.name, name) == 0) {
+      test_override = &set;
+      return true;
+    }
+  }
+  return false;
+}
 
 }  // namespace scent::kernels

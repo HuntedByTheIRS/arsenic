@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -49,7 +50,7 @@ std::uint32_t next_random(std::uint32_t& state) {
 
 }  // namespace
 
-int main() {
+void run_checks() {
   using namespace scent::kernels;
   const std::vector<int> hidden_sizes = {1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 48, 64, 65, 96, 128};
   const std::vector<std::int32_t> scales = {0, 400 * 256, 271 * 256 + 128};
@@ -114,10 +115,43 @@ int main() {
     }
     check(dst == expected, "subtract_row matches scalar reference");
   }
+  // Saturated activations at the int8 weight limit: catches int32 lane
+  // overflow in the fast kernels at large hidden widths.
+  const std::vector<int> stress_hidden = {256, 257, 512, 513, 768, 1024};
+  for (const int hidden : stress_hidden) {
+    std::vector<std::int32_t> stm(static_cast<std::size_t>(hidden), 255);
+    std::vector<std::int32_t> ntm(static_cast<std::size_t>(hidden), 255);
+    std::vector<std::int16_t> weights(static_cast<std::size_t>(2) * hidden, 127);
+    const std::int32_t expected = reference_dual_output(
+        stm.data(), ntm.data(), weights.data(), hidden, 0, 400u * 256u,
+        10000000);
+    const std::int32_t actual = dual_output(
+        stm.data(), ntm.data(), weights.data(), hidden, 0, 400u * 256u,
+        10000000, true);
+    check(actual == expected,
+          "saturated narrow weights match scalar reference");
+  }
+}
+
+int main() {
+  using namespace scent::kernels;
+  const char* const isas[] = {"scalar", "sse41", "avx2", "neon"};
+  std::string tested;
+  for (const char* isa : isas) {
+    if (!set_test_isa(isa)) {
+      continue;
+    }
+    run_checks();
+    if (!tested.empty()) {
+      tested += ",";
+    }
+    tested += isa;
+  }
+  set_test_isa(nullptr);
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;
   }
-  std::cout << "scent kernel_test passed (" << active_kernel_name() << ")\n";
+  std::cout << "scent kernel_test passed (" << tested << ")\n";
   return 0;
 }
