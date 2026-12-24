@@ -11,9 +11,14 @@ namespace {
 
 constexpr trioxide::uci::StringOption kStringOptions[] = {
     {"EvalFile", trioxide::nnue::kEmbeddedNetwork},
+    {"EvalConceptMask", "<empty>"},
 };
 
 void on_string_option(std::string_view name, std::string_view value) {
+  if (name == "EvalConceptMask") {
+    arsenic::eval::set_concept_mask(value);
+    return;
+  }
   if (name != "EvalFile") {
     return;
   }
@@ -38,6 +43,9 @@ int main() {
   info.evaluator.pop = arsenic::eval::pop_node;
   info.string_options = kStringOptions;
   info.on_string_option = on_string_option;
+  info.on_eval_trace = [](const trioxide::position::Position& position) {
+    return arsenic::eval::eval_trace(position);
+  };
   trioxide::uci::run(info, std::cin, std::cout, arsenic::eval::evaluate);
   return 0;
 }

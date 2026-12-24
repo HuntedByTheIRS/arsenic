@@ -1,8 +1,16 @@
 #include "ratsbane/eval.hpp"
 
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <fstream>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 
+#include "scent/eval.hpp"
+#include "scent/format.hpp"
 #include "trioxide/evaluation.hpp"
 #include "trioxide/types.hpp"
 
@@ -218,14 +226,200 @@ Parameters build_parameters(const ExperimentSettings& current) noexcept {
 
 Parameters active_parameters = build_parameters(settings);
 
+std::string trim(std::string_view text) {
+  std::size_t begin = 0;
+  std::size_t end = text.size();
+  while (begin < end &&
+         (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\n' ||
+          text[begin] == '\r')) {
+    ++begin;
+  }
+  while (end > begin &&
+         (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+          text[end - 1] == '\n' || text[end - 1] == '\r')) {
+    --end;
+  }
+  return std::string(text.substr(begin, end - begin));
+}
+
+std::unique_ptr<scent::Network> active_scent;
+std::atomic<std::uint64_t> active_scent_generation{0};
+std::atomic<std::uint32_t> active_concept_mask{0};
+std::string concept_mask_names;
+
+struct ScentThreadState {
+  scent::IncrementalEvaluator evaluator;
+  std::uint64_t seen_generation = 0;
+};
+
+ScentThreadState& scent_thread_state() noexcept {
+  thread_local ScentThreadState state;
+  return state;
+}
+
+void bind_scent(ScentThreadState& state) noexcept {
+  const std::uint64_t generation =
+      active_scent_generation.load(std::memory_order_acquire);
+  if (active_scent && state.seen_generation != generation) {
+    state.evaluator.bind(*active_scent);
+    state.seen_generation = generation;
+  }
+}
+
+bool has_scent_magic(std::string_view path) {
+  std::ifstream input{std::string(path), std::ios::binary};
+  if (!input) {
+    return false;
+  }
+  std::array<char, scent::kMagicSize> bytes{};
+  input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  if (!input) {
+    return false;
+  }
+  for (std::size_t index = 0; index < bytes.size(); ++index) {
+    if (static_cast<std::uint8_t>(bytes[index]) != scent::kMagic[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::uint32_t parse_concept_mask(const scent::Network& network,
+                                 std::string_view names) {
+  const std::string text = trim(names);
+  if (text.empty() || text == "<empty>") {
+    return 0;
+  }
+  std::uint32_t mask = 0;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    std::size_t end = start;
+    while (end < text.size() && text[end] != ',' && text[end] != ' ' &&
+           text[end] != '\t') {
+      ++end;
+    }
+    const std::string_view name(text.data() + start, end - start);
+    if (!name.empty() && name != "<empty>") {
+      for (std::size_t index = 0; index < network.concepts.size(); ++index) {
+        if (network.concepts[index].name_view() == name) {
+          mask |= 1u << index;
+          break;
+        }
+      }
+    }
+    start = end;
+    while (start < text.size() && (text[start] == ',' || text[start] == ' ' ||
+                                   text[start] == '\t')) {
+      ++start;
+    }
+  }
+  return mask;
+}
+
 }  // namespace
 
 Score evaluate(const trioxide::position::Position& position) noexcept {
+  if (active_scent) {
+    ScentThreadState& state = scent_thread_state();
+    bind_scent(state);
+    const std::uint32_t mask =
+        active_concept_mask.load(std::memory_order_relaxed);
+    return static_cast<Score>(
+        state.evaluator.evaluate(*active_scent, position, mask));
+  }
   return trioxide::evaluation::evaluate(position, active_parameters);
 }
 
 Score evaluate_skeleton(const trioxide::position::Position& position) noexcept {
   return trioxide::evaluation::evaluate_skeleton(position, active_parameters);
+}
+
+void push_node(const trioxide::position::Position& position) noexcept {
+  if (!active_scent) {
+    return;
+  }
+  ScentThreadState& state = scent_thread_state();
+  bind_scent(state);
+  state.evaluator.push_child(*active_scent, position);
+}
+
+void pop_node() noexcept {
+  if (!active_scent) {
+    return;
+  }
+  scent_thread_state().evaluator.pop();
+}
+
+bool load_network(std::string_view path) {
+  if (path.empty() || path == "<empty>") {
+    clear_network();
+    return true;
+  }
+  if (!has_scent_magic(path)) {
+    return false;
+  }
+  std::string error;
+  auto network = scent::load(path, &error);
+  if (!network.has_value()) {
+    return false;
+  }
+  active_scent = std::make_unique<scent::Network>(std::move(*network));
+  active_scent_generation.fetch_add(1, std::memory_order_release);
+  active_concept_mask.store(
+      parse_concept_mask(*active_scent, concept_mask_names),
+      std::memory_order_relaxed);
+  return true;
+}
+
+void clear_network() noexcept {
+  active_scent.reset();
+  active_concept_mask.store(0, std::memory_order_relaxed);
+  active_scent_generation.fetch_add(1, std::memory_order_release);
+}
+
+bool has_network() noexcept { return active_scent != nullptr; }
+
+void set_concept_mask(std::string_view names) {
+  concept_mask_names = trim(names);
+  if (concept_mask_names == "<empty>") {
+    concept_mask_names.clear();
+  }
+  if (active_scent) {
+    active_concept_mask.store(
+        parse_concept_mask(*active_scent, concept_mask_names),
+        std::memory_order_relaxed);
+  }
+}
+
+std::string eval_trace(const trioxide::position::Position& position) {
+  if (active_scent) {
+    ScentThreadState& state = scent_thread_state();
+    bind_scent(state);
+    const std::uint32_t mask =
+        active_concept_mask.load(std::memory_order_relaxed);
+    const scent::EvaluationTrace trace =
+        state.evaluator.trace(*active_scent, position, mask);
+    return scent::format_trace(*active_scent, trace);
+  }
+  const trioxide::evaluation::ConceptBreakdown breakdown =
+      trioxide::evaluation::evaluate_breakdown(position, active_parameters);
+  std::ostringstream out;
+  out << "SCENT trace: handcrafted anchors (no SCENT network loaded)\n"
+      << "concept      anchor\n";
+  Score total = 0;
+  for (int index = 0; index < trioxide::evaluation::kConceptCount; ++index) {
+    const Score value = breakdown.values[static_cast<std::size_t>(index)];
+    total += value;
+    char line[64];
+    std::snprintf(line, sizeof(line), "%-12s %7d\n",
+                  trioxide::evaluation::kConceptNames
+                      [static_cast<std::size_t>(index)],
+                  value);
+    out << line;
+  }
+  out << "pre_scale_total " << total << '\n'
+      << "score " << evaluate(position) << '\n';
+  return out.str();
 }
 
 void set_experiment_option(std::string_view name, int value) {

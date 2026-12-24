@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
 #include "trioxide/position.hpp"
@@ -19,10 +20,19 @@ trioxide::types::Score evaluate_skeleton(
 void push_node(const trioxide::position::Position& position) noexcept;
 void pop_node() noexcept;
 
-// Loads a quantized network for evaluate. An empty path or "<empty>" clears
-// the active network. Call only while no search is running.
+// Loads a TROXNNUE or SCENT file for evaluate. An empty path or "<empty>"
+// clears the active network. Call only while no search is running.
 bool load_nnue(std::string_view path);
 void clear_nnue() noexcept;
 bool has_nnue() noexcept;
+
+// Sets the EvalConceptMask option. Names disable SCENT concepts, separated by
+// commas or spaces. "<empty>" or an empty value clears the mask.
+void set_concept_mask(std::string_view names);
+
+// Returns the evaluation ledger for the current position. With a SCENT
+// network loaded the text is the full SCENT trace; otherwise it lists the
+// handcrafted concept anchors.
+std::string eval_trace(const trioxide::position::Position& position);
 
 }  // namespace arsenic::eval

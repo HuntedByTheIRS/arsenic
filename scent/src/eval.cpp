@@ -540,28 +540,29 @@ void IncrementalEvaluator::pop() {
 }
 
 std::int32_t IncrementalEvaluator::evaluate(
-    const Network& network, const trioxide::position::Position& position) {
+    const Network& network, const trioxide::position::Position& position,
+    std::uint32_t disabled_mask) {
   const bool anchors_enabled = (network.flags & kFlagAnchorsEnabled) != 0;
   const bool kpk_override_enabled = (network.flags & kFlagKpkOverride) != 0;
   const trioxide::evaluation::ConceptBreakdown breakdown =
       impl_->compute_breakdown(network, position, anchors_enabled);
   const int bucket = output_bucket(network, position);
   if (breakdown.endgame_override && kpk_override_enabled) {
-    return impl_->kpk_endgame_score(network, breakdown, 0);
+    return impl_->kpk_endgame_score(network, breakdown, disabled_mask);
   }
   if (impl_->depth > 0 && impl_->network == &network) {
     const std::int32_t* acc = impl_->slice(
         impl_->stack_acc.data(), impl_->depth - 1);
-    return impl_->score_from_acc(network, position, acc, 0, breakdown,
-                                 anchors_enabled, kpk_override_enabled,
-                                 bucket);
+    return impl_->score_from_acc(network, position, acc, disabled_mask,
+                                 breakdown, anchors_enabled,
+                                 kpk_override_enabled, bucket);
   }
   if (impl_->network != &network) {
     impl_->bind(network);
   }
   impl_->init_from_position(network, position, impl_->scratch_acc.data());
-  return impl_->score_from_acc(network, position, impl_->scratch_acc.data(), 0,
-                               breakdown, anchors_enabled,
+  return impl_->score_from_acc(network, position, impl_->scratch_acc.data(),
+                               disabled_mask, breakdown, anchors_enabled,
                                kpk_override_enabled, bucket);
 }
 
@@ -589,9 +590,10 @@ EvaluationTrace evaluate_trace(const Network& network,
 }
 
 std::int32_t evaluate(const Network& network,
-                      const trioxide::position::Position& position) {
+                      const trioxide::position::Position& position,
+                      std::uint32_t disabled_mask) {
   thread_local IncrementalEvaluator evaluator;
-  return evaluator.evaluate(network, position);
+  return evaluator.evaluate(network, position, disabled_mask);
 }
 
 std::string format_trace(const Network& network,

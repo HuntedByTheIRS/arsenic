@@ -31,6 +31,7 @@ using StringOptionHandler =
     std::function<void(std::string_view, std::string_view)>;
 using SearchHook = std::function<void(search::Limits&, const position::Position&,
                                       const time::Clock&)>;
+using TraceHandler = std::function<std::string(const position::Position&)>;
 
 struct EngineInfo {
   std::string_view name;
@@ -44,6 +45,7 @@ struct EngineInfo {
   search::Evaluator evaluator{};
   std::span<const StringOption> string_options{};
   StringOptionHandler on_string_option{};
+  TraceHandler on_eval_trace{};
 };
 
 std::string move_to_uci(const move::Move& move);

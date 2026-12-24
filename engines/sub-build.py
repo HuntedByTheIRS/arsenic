@@ -17,6 +17,7 @@ def main() -> int:
     engine_test_deps: list[str] = []
     engine_check_objs: list[str] = []
     lib = (build_dir / "libtrioxide" / "libtrioxide.a").as_posix()
+    scent_lib = (build_dir / "scent" / "libscent.a").as_posix()
 
     engine_dirs = sorted(
         (
@@ -33,7 +34,8 @@ def main() -> int:
         binary = (build_dir / name / f"{name}{EXE}").as_posix()
         extraflags = (
             f"-D{define} -I{(engine_dir / 'src').as_posix()} "
-            f"-I{(engine_dir / 'include').as_posix()}"
+            f"-I{(engine_dir / 'include').as_posix()} "
+            f"-I{(root / 'scent' / 'include').as_posix()}"
         )
         objs: list[str] = []
 
@@ -56,7 +58,7 @@ def main() -> int:
             print(f"build {chk}: cxxcheck {src.as_posix()}")
             print(f"  extraflags = {extraflags}")
 
-        print(f"build {binary}: link {' '.join(objs)} {lib}")
+        print(f"build {binary}: link {' '.join(objs)} {scent_lib} {lib}")
         print("  extraflags =")
         print(f"build {name}: phony {binary}")
 
@@ -82,7 +84,7 @@ def main() -> int:
                 print(f"build {tchk}: cxxcheck {src.as_posix()}")
                 print(f"  extraflags = {extraflags}")
                 print(
-                    f"build {tbin}: link {tobj} {' '.join(engine_test_objs)} {lib}"
+                    f"build {tbin}: link {tobj} {' '.join(engine_test_objs)} {scent_lib} {lib}"
                 )
                 print("  extraflags =")
                 print(f"build run-{name}-{tname}: run {tbin}")

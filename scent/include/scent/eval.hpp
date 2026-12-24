@@ -53,7 +53,8 @@ class IncrementalEvaluator {
   int depth() const noexcept;
 
   std::int32_t evaluate(const Network& network,
-                        const trioxide::position::Position& position);
+                        const trioxide::position::Position& position,
+                        std::uint32_t disabled_mask = 0);
   EvaluationTrace trace(const Network& network,
                         const trioxide::position::Position& position,
                         std::uint32_t disabled_mask = 0);
@@ -69,7 +70,8 @@ EvaluationTrace evaluate_trace(const Network& network,
                                std::uint32_t disabled_mask = 0);
 
 std::int32_t evaluate(const Network& network,
-                      const trioxide::position::Position& position);
+                      const trioxide::position::Position& position,
+                      std::uint32_t disabled_mask = 0);
 
 std::string format_trace(const Network& network,
                          const EvaluationTrace& trace);

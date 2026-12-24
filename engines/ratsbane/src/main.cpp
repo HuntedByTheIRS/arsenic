@@ -85,6 +85,23 @@ void set_ratsbane_option(std::string_view name, int value) {
   ratsbane::tuning::set_option(name, value);
 }
 
+constexpr trioxide::uci::StringOption kStringOptions[] = {
+    {"EvalFile", "<empty>"},
+    {"EvalConceptMask", "<empty>"},
+};
+
+void on_string_option(std::string_view name, std::string_view value) {
+  if (name == "EvalConceptMask") {
+    ratsbane::eval::set_concept_mask(value);
+    return;
+  }
+  if (name == "EvalFile") {
+    if (!ratsbane::eval::load_network(value)) {
+      std::cerr << "info string failed to load SCENT file: " << value << '\n';
+    }
+  }
+}
+
 void on_search_limits(trioxide::search::Limits& limits,
                       const trioxide::position::Position& position,
                       const trioxide::time::Clock& clock) {
@@ -110,6 +127,14 @@ int main() {
       set_ratsbane_option,
       on_search_limits};
   info.skeleton_eval = ratsbane::eval::evaluate_skeleton;
+  info.evaluator.evaluate = ratsbane::eval::evaluate;
+  info.evaluator.push = ratsbane::eval::push_node;
+  info.evaluator.pop = ratsbane::eval::pop_node;
+  info.string_options = kStringOptions;
+  info.on_string_option = on_string_option;
+  info.on_eval_trace = [](const trioxide::position::Position& position) {
+    return ratsbane::eval::eval_trace(position);
+  };
   trioxide::uci::run(info, std::cin, std::cout, ratsbane::eval::evaluate);
   return 0;
 }

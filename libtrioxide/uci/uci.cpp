@@ -857,6 +857,25 @@ void run(const EngineInfo& info, std::istream& input, std::ostream& output,
       setup_position(fields, position, position_history);
     } else if (command == "d") {
       emit("info string fen " + fen::to_fen(position));
+    } else if (command == "eval" && fields.size() >= 2 &&
+               iequals(fields[1], "trace")) {
+      if (!info.on_eval_trace) {
+        emit("info string eval trace is not supported by this engine");
+      } else {
+        const std::string text = info.on_eval_trace(position);
+        std::size_t start = 0;
+        while (start <= text.size()) {
+          const std::size_t end = text.find('\n', start);
+          const std::size_t stop = end == std::string::npos ? text.size() : end;
+          if (stop > start) {
+            emit("info string " + text.substr(start, stop - start));
+          }
+          if (end == std::string::npos) {
+            break;
+          }
+          start = end + 1;
+        }
+      }
     } else if (command == "bench") {
       stop_search();
       stop_requested.store(false, std::memory_order_relaxed);
