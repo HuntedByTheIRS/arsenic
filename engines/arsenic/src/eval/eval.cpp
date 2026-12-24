@@ -173,13 +173,13 @@ bool has_scent_magic(std::string_view path) {
   return true;
 }
 
-std::uint32_t parse_concept_mask(const scent::Network& network,
-                                 std::string_view names) {
+bool parse_concept_mask(const scent::Network& network, std::string_view names,
+                        std::uint32_t& mask) {
+  mask = 0;
   const std::string text = trim(names);
   if (text.empty() || text == "<empty>") {
-    return 0;
+    return true;
   }
-  std::uint32_t mask = 0;
   std::size_t start = 0;
   while (start < text.size()) {
     std::size_t end = start;
@@ -189,11 +189,16 @@ std::uint32_t parse_concept_mask(const scent::Network& network,
     }
     const std::string_view name(text.data() + start, end - start);
     if (!name.empty() && name != "<empty>") {
+      bool found = false;
       for (std::size_t index = 0; index < network.concepts.size(); ++index) {
         if (network.concepts[index].name_view() == name) {
           mask |= 1u << index;
+          found = true;
           break;
         }
+      }
+      if (!found) {
+        return false;
       }
     }
     start = end;
@@ -202,7 +207,7 @@ std::uint32_t parse_concept_mask(const scent::Network& network,
       ++start;
     }
   }
-  return mask;
+  return true;
 }
 
 std::string handcrafted_trace(const trioxide::position::Position& position) {
@@ -304,13 +309,15 @@ bool load_nnue(std::string_view path) {
     if (!network.has_value()) {
       return false;
     }
+    std::uint32_t parsed_mask = 0;
+    if (!parse_concept_mask(*network, concept_mask_names, parsed_mask)) {
+      return false;
+    }
     active_scent = std::make_unique<scent::Network>(std::move(*network));
     active_nnue.reset();
     active_nnue_generation.fetch_add(1, std::memory_order_release);
     active_scent_generation.fetch_add(1, std::memory_order_release);
-    active_concept_mask.store(
-        parse_concept_mask(*active_scent, concept_mask_names),
-        std::memory_order_relaxed);
+    active_concept_mask.store(parsed_mask, std::memory_order_relaxed);
     return true;
   }
   auto network = trioxide::nnue::load(path);
@@ -344,9 +351,13 @@ void set_concept_mask(std::string_view names) {
     concept_mask_names.clear();
   }
   if (active_scent) {
-    active_concept_mask.store(
-        parse_concept_mask(*active_scent, concept_mask_names),
-        std::memory_order_relaxed);
+    std::uint32_t parsed_mask = 0;
+    if (parse_concept_mask(*active_scent, concept_mask_names, parsed_mask)) {
+      active_concept_mask.store(parsed_mask, std::memory_order_relaxed);
+    } else {
+      std::fprintf(stderr, "EvalConceptMask: unknown concept name in '%s'\n",
+                   concept_mask_names.c_str());
+    }
   }
 }
 
