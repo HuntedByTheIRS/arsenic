@@ -134,6 +134,7 @@ struct ThreadEvaluator {
   std::uint64_t seen_generation = 0;
   scent::IncrementalEvaluator scent_evaluator;
   std::uint64_t seen_scent_generation = 0;
+  scent::AnchorProvider scent_anchor_provider{16384};
 };
 
 ThreadEvaluator& thread_evaluator() noexcept {
@@ -151,6 +152,7 @@ void ensure_bound(ThreadEvaluator& state) noexcept {
   const std::uint64_t scent_generation =
       active_scent_generation.load(std::memory_order_acquire);
   if (active_scent && state.seen_scent_generation != scent_generation) {
+    state.scent_evaluator.use_anchor_provider(&state.scent_anchor_provider);
     state.scent_evaluator.bind(*active_scent);
     state.seen_scent_generation = scent_generation;
   }

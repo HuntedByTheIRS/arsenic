@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "scent/anchor_provider.hpp"
 #include "scent/format.hpp"
 #include "trioxide/position.hpp"
 
@@ -46,6 +47,8 @@ class IncrementalEvaluator {
 
   void bind(const Network& network);
   void reset();
+  void use_anchor_provider(AnchorProvider* provider) noexcept;
+  AnchorProvider* anchor_provider() const noexcept;
 
   void push_root(const Network& network,
                  const trioxide::position::Position& position);

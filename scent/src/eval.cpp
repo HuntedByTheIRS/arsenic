@@ -193,16 +193,8 @@ struct IncrementalEvaluator::Impl {
   std::vector<std::int16_t> stack16_acc;
   int capacity16 = 0;
 
-  static constexpr std::size_t kAnchorCacheSize = 1024;
-  struct AnchorCacheEntry {
-    std::uint64_t signature_a = 0;
-    std::uint64_t signature_b = 0;
-    std::array<std::int32_t, trioxide::evaluation::kConceptCount> values{};
-    bool endgame_override = false;
-    bool valid = false;
-  };
-  using AnchorCache = std::array<AnchorCacheEntry, kAnchorCacheSize>;
-  mutable std::unique_ptr<AnchorCache> anchor_cache;
+  AnchorProvider* external_anchor_provider = nullptr;
+  mutable std::unique_ptr<AnchorProvider> internal_anchor_provider;
 
   static std::array<std::uint64_t, 8> board_words(
       const trioxide::position::Position& position) noexcept {
@@ -247,34 +239,6 @@ struct IncrementalEvaluator::Impl {
     return count;
   }
 
-  struct StateSignature {
-    std::uint64_t a = 0;
-    std::uint64_t b = 0;
-  };
-
-  static StateSignature state_signature(
-      const trioxide::position::Position& position) noexcept {
-    const auto words = board_words(position);
-    std::uint64_t a = 1469598103934665603ULL;
-    std::uint64_t b = 0x9E3779B97F4A7C15ULL;
-    for (const std::uint64_t word : words) {
-      a = (a ^ word) * 1099511628211ULL;
-      b ^= word + 0x9E3779B97F4A7C15ULL + (b << 6) + (b >> 2);
-    }
-    const std::uint64_t extra =
-        static_cast<std::uint64_t>(
-            static_cast<unsigned>(position.side_to_move())) |
-        (static_cast<std::uint64_t>(
-             static_cast<unsigned>(position.castling_rights()))
-         << 8) |
-        (static_cast<std::uint64_t>(
-             static_cast<unsigned>(position.ep_square()))
-         << 20);
-    a = (a ^ extra) * 1099511628211ULL;
-    b ^= extra + 0x9E3779B97F4A7C15ULL + (b << 6) + (b >> 2);
-    return {a, b};
-  }
-
   bool stack_top_matches(
       const trioxide::position::Position& position) const noexcept {
     if (depth <= 0) {
@@ -295,7 +259,7 @@ struct IncrementalEvaluator::Impl {
 
   void bind(const Network& net) {
     network = &net;
-    anchor_cache.reset();
+    internal_anchor_provider.reset();
     row_owner.assign(net.input_count, -1);
     row_local.assign(net.input_count, 0);
     concept_offset.clear();
@@ -765,30 +729,14 @@ struct IncrementalEvaluator::Impl {
     if (!anchors_enabled) {
       return {};
     }
-    if (!anchor_cache) {
-      anchor_cache = std::make_unique<AnchorCache>();
+    AnchorProvider* provider = external_anchor_provider;
+    if (provider == nullptr) {
+      if (!internal_anchor_provider) {
+        internal_anchor_provider = std::make_unique<AnchorProvider>(1024);
+      }
+      provider = internal_anchor_provider.get();
     }
-    const StateSignature signature = state_signature(position);
-    const std::size_t slot =
-        static_cast<std::size_t>(signature.a ^ signature.b) &
-        (kAnchorCacheSize - 1);
-    AnchorCacheEntry& entry = (*anchor_cache)[slot];
-    if (entry.valid && entry.signature_a == signature.a &&
-        entry.signature_b == signature.b) {
-      trioxide::evaluation::ConceptBreakdown cached;
-      cached.values = entry.values;
-      cached.endgame_override = entry.endgame_override;
-      return cached;
-    }
-    const trioxide::evaluation::ConceptBreakdown breakdown =
-        trioxide::evaluation::evaluate_breakdown(position,
-                                                 net.anchor_parameters);
-    entry.signature_a = signature.a;
-    entry.signature_b = signature.b;
-    entry.values = breakdown.values;
-    entry.endgame_override = breakdown.endgame_override;
-    entry.valid = true;
-    return breakdown;
+    return provider->get(position, net.anchor_parameters);
   }
 
   EvaluationTrace build_trace(const Network& net,
@@ -907,6 +855,15 @@ void IncrementalEvaluator::bind(const Network& network) {
 }
 
 void IncrementalEvaluator::reset() { impl_ = std::make_unique<Impl>(); }
+
+void IncrementalEvaluator::use_anchor_provider(
+    AnchorProvider* provider) noexcept {
+  impl_->external_anchor_provider = provider;
+}
+
+AnchorProvider* IncrementalEvaluator::anchor_provider() const noexcept {
+  return impl_->external_anchor_provider;
+}
 
 bool IncrementalEvaluator::stack_active() const noexcept {
   return impl_->depth > 0;

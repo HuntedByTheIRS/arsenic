@@ -251,6 +251,7 @@ std::string concept_mask_names;
 struct ScentThreadState {
   scent::IncrementalEvaluator evaluator;
   std::uint64_t seen_generation = 0;
+  scent::AnchorProvider anchor_provider{16384};
 };
 
 ScentThreadState& scent_thread_state() noexcept {
@@ -262,6 +263,7 @@ void bind_scent(ScentThreadState& state) noexcept {
   const std::uint64_t generation =
       active_scent_generation.load(std::memory_order_acquire);
   if (active_scent && state.seen_generation != generation) {
+    state.evaluator.use_anchor_provider(&state.anchor_provider);
     state.evaluator.bind(*active_scent);
     state.seen_generation = generation;
   }
