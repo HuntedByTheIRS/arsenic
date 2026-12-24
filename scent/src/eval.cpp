@@ -1,3 +1,5 @@
+#include "kernels.hpp"
+
 #include "scent/eval.hpp"
 
 #include <algorithm>
@@ -114,6 +116,7 @@ struct IncrementalEvaluator::Impl {
   std::vector<int> concept_offset;
   std::vector<int> concept_hidden;
   std::vector<int> anchor_slot;
+  std::vector<std::uint8_t> output_fits_int8;
   int total_hidden = 0;
   int material_owner = -1;
 
@@ -130,6 +133,7 @@ struct IncrementalEvaluator::Impl {
     concept_offset.clear();
     concept_hidden.clear();
     anchor_slot.clear();
+    output_fits_int8.clear();
     total_hidden = 0;
     material_owner = -1;
     for (std::size_t index = 0; index < net.concepts.size(); ++index) {
@@ -155,6 +159,20 @@ struct IncrementalEvaluator::Impl {
             material_owner = static_cast<int>(index);
           }
         }
+      }
+      for (std::uint32_t bucket = 0; bucket < net.output_buckets; ++bucket) {
+        bool fits = true;
+        const std::int16_t* weights =
+            block.output_weights.data() +
+            static_cast<std::size_t>(bucket) * 2 * block.hidden;
+        const std::size_t count = static_cast<std::size_t>(2) * block.hidden;
+        for (std::size_t offset = 0; offset < count; ++offset) {
+          if (weights[offset] < -127 || weights[offset] > 127) {
+            fits = false;
+            break;
+          }
+        }
+        output_fits_int8.push_back(fits ? 1 : 0);
       }
       total_hidden += static_cast<int>(block.hidden);
     }
@@ -194,8 +212,10 @@ struct IncrementalEvaluator::Impl {
     std::int32_t* dst =
         acc + static_cast<std::size_t>(perspective) * total_hidden +
         concept_offset[static_cast<std::size_t>(owner)];
-    for (int index = 0; index < hidden; ++index) {
-      dst[index] += sign * static_cast<std::int32_t>(weights[index]);
+    if (sign >= 0) {
+      kernels::add_row(dst, weights, hidden);
+    } else {
+      kernels::subtract_row(dst, weights, hidden);
     }
   }
 
@@ -293,25 +313,15 @@ struct IncrementalEvaluator::Impl {
     const std::int16_t* outputs =
         block.output_weights.data() +
         static_cast<std::size_t>(bucket) * 2 * static_cast<std::size_t>(hidden);
-    std::int64_t total = 0;
-    for (int unit = 0; unit < hidden; ++unit) {
-      const auto activate = [](std::int32_t value) {
-        const std::int32_t clamped = std::clamp(value, 0, 255);
-        return static_cast<std::int64_t>(clamped) * clamped;
-      };
-      total += activate(stm[offset + unit]) * outputs[unit];
-      total += activate(ntm[offset + unit]) * outputs[hidden + unit];
-    }
-    total /= 255;
-    total += block.output_bias[static_cast<std::size_t>(bucket)];
-    total *= static_cast<std::int64_t>(net.eval_scale_q8);
-    total /= 255 * 64 * 256;
-    const std::int32_t bound =
-        block.residual_bound_cp[static_cast<std::size_t>(bucket)];
-    const std::int64_t clamped =
-        std::clamp(total, -static_cast<std::int64_t>(bound),
-                   static_cast<std::int64_t>(bound));
-    return static_cast<std::int32_t>(clamped);
+    const std::size_t fit_index =
+        concept_index * static_cast<std::size_t>(net.output_buckets) +
+        static_cast<std::size_t>(bucket);
+    const bool fits_int8 =
+        fit_index < output_fits_int8.size() && output_fits_int8[fit_index] != 0;
+    return kernels::dual_output(
+        stm + offset, ntm + offset, outputs, hidden,
+        block.output_bias[static_cast<std::size_t>(bucket)], net.eval_scale_q8,
+        block.residual_bound_cp[static_cast<std::size_t>(bucket)], fits_int8);
   }
 
   trioxide::evaluation::ConceptBreakdown compute_breakdown(
