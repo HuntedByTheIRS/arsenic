@@ -104,18 +104,18 @@ A scalar label has no concept decomposition, so per-concept error needs defined 
 
 ## Debugging
 
-Concept invariants are specified as tests for the architecture. The invariant suite and `scent audit` are not implemented yet; the hard set is planned for export and promotion, and differentiable members are planned as training regularizers. Concept terms are compared in a fixed white-relative convention with the side to move accounted for.
+Concept invariants are checked by `scent audit`, which runs the material, symmetry, king shield, passed-pawn, tempo, and KPK invariants and prints pass or fail per concept. Differentiable members as training regularizers remain planned. Concept terms are compared in a fixed white-relative convention with the side to move accounted for.
 
 - material: capturing a free queen raises the material concept term by at least the anchor material gain minus `2 R_material`. Other concepts can change the total score and are out of this check.
-- symmetry: each learned residual term is intended to mirror horizontally at integer precision. The current trainer enforces neither mirror augmentation nor weight tying, and there is no export symmetrization; this is a target for v2 and for the planned invariant suite. The anchors are exempt in v1 because the handcrafted tables are not mirror symmetric: `kQueenView` differs by 5 cp across some mirror pairs.
+- symmetry: each learned residual term is intended to mirror horizontally at integer precision. `scent audit` checks this at tolerance zero, while the current trainer enforces neither mirror augmentation nor weight tying and there is no export symmetrization; a trained network fails the audit until symmetrization or a training regularizer is added. The anchors are exempt in v1 because the handcrafted tables are not mirror symmetric: `kQueenView` differs by 5 cp across some mirror pairs.
 - kings: removing the pawn shield around a castled king does not raise the king concept term by more than `2 R_king`.
 - passed pawns: each passed-pawn anchor bonus table is nondecreasing across ranks 1 through 6 at fixed phase. The whole pawns concept term is not claimed monotone, because pawn piece-square values move in the opposite direction on some ranks.
 - tempo: the tempo residual stays inside `[-R_tempo, +R_tempo]`. The tempo anchor is a stored parameter that is printed, not bounded.
 - endgame: on a resolved KPK position the trace shows only the endgame anchor, the score equals that anchor, and all residual terms are zero.
 
-The prototype trainer reports per-concept float-to-quantized residual drift on a validation sample. Output weight clamp reporting, int32 accumulator fit checks, and a named per-block error report are still to build. Reducing quantization error with per-concept scales, quantization-aware training, compensation, and an export drift gate is a v2 goal. `validate.py` concept metrics are planned and not implemented.
+The prototype trainer reports per-concept float-to-quantized residual drift on a validation sample. Output weight clamp reporting, int32 accumulator fit checks, and a named per-block error report are still to build. Reducing quantization error with per-concept scales, quantization-aware training, compensation, and an export drift gate is a v2 goal. `validate.py` reports concept residual statistics, residual and term ablation deltas, phase slices, and an endgame slice; truth-set slices remain planned.
 
-The diff tools are planned at concept level. `eval diff <net-a> <net-b> --data val.txt` will print per-concept residual and term deltas and the positions with the largest change. `scent audit <net>` will run the invariant suite and print pass or fail per concept. Concept masking through `EvalConceptMask` is implemented today. If a candidate regresses, the planned concept diff and ablation report should say which term moved before a match is spent.
+The concept diff tools are implemented: `scent diff --net-a FILE --net-b FILE --data FILE` prints per-concept residual and term deltas and the positions with the largest score change, and `scent audit --net FILE` runs the invariant suite and prints pass or fail per concept. Concept masking through `EvalConceptMask` is also implemented. Commit-level bisection remains planned.
 
 ## Training data dependency
 
@@ -177,7 +177,7 @@ Every handcrafted term is assigned to exactly one concept. The feature groups ar
 
 The implemented v1 feature row layout groups piece-square rows by concept rather than by TROXNNUE's piece index order: rows 0 to 127 are own and enemy pawns, 128 to 383 are own and enemy knights and bishops, 384 to 639 are own and enemy rooks and queens, 640 to 767 are own and enemy kings, 768 to 899 are the twelve relative piece-count one-hots times 11 count buckets, and 900 is the side-to-move constant. Rows are indexed from each perspective with ranks mirrored for Black, matching the color-relative convention in TROXNNUE.
 
-v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in `scent/`, the breakdown function with the KPK rule, export and trace tooling, `EvalConceptMask`, runtime SIMD kernels, the `scent anchors` dataset helper, and a prototype PyTorch trainer for block masks, bounded residual heads, zero output initialization, zero output biases, and per-concept drift reporting. Still to build: `validate.py` concept metrics, the invariant suite and its differentiable regularizers, phase and endgame slices, and the leaf-cost gate measurement. `EvalFile` magic detection accepts the SCENT magic in both engines; centralizing the detection in libtrioxide is still open. The first cost measurement was run before the engine path and is recorded in `scent/README.md`.
+v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in `scent/`, the breakdown function with the KPK rule, export, trace, audit, and diff tooling, `EvalConceptMask`, runtime SIMD kernels, the `scent anchors` dataset helper, the prototype PyTorch trainer (block masks, bounded residual heads, zero output initialization, zero output biases, anchor `eval_scale_permille`, and drift reporting), and `validate.py` concept metrics with phase and endgame slices. Still to build: invariant training regularizers, anchor caching or batched row accumulation for the NPS gate, and Trioxide Test SCENT validation and promotion support. Shared eval-file detection lives in `trioxide::eval_file`; datagen now loads SCENT networks as well.
 
 v1 gates:
 
@@ -188,7 +188,7 @@ v1 gates:
 - holdout cp MAE within 1.5 cp of the v4 512 control at equal labels;
 - match result against the v4 512 control at matched nodes and short time control; the embedded v5 network is a separate benchmark, not a v1 gate;
 - tactics gate passes;
-- endgame slice metrics reported per concept by phase and not worse than the v4 control (slice tooling still to build).
+- endgame slice metrics reported per concept by phase and not worse than the v4 control;
 
 If a matched match at 1600 games or an SPRT against the v4 control shows a loss with a 95 percent confidence interval excluding zero, add named interaction pairs before starting v2. The loss of expressiveness is the price of exact attribution, and it must be measured and paid for explicitly.
 

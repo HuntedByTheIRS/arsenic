@@ -6,7 +6,7 @@ Arsenic's NNUE pipeline has these parts:
 - `tools/nnue/bullet_data.py` converts text data to Bullet text and curates 32-byte BulletFormat `.data` records with board-key deduplication, clipped mate-label filtering, horizontal mirror augmentation, deterministic shuffling, and JSON statistics.
 - `tools/nnue/arsenic_nnue.py` is the Python helper for generating self-play data, inspecting a network, and submitting a finished network to Trioxide Test.
 - `tools/nnue/recipe.py` computes `--superbatches` and `--batches-per-superbatch` from an AXCP manifest or BulletFormat `.data` position count and a target total training positions. It also provides a measured `--profile low-data` target for small pools. The trainer accepts `--target-positions N` for the same calculation.
-- `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly, and reports nonmate losses alongside the all-position losses.
+- `tools/nnue/validate.py` computes validation loss and centipawn error for a v4 or v5 network on text data. It runs the same integer inference as libtrioxide, so its scores match `trioxide::nnue` exactly, and reports nonmate losses alongside the all-position losses. For SCENT files it reproduces integer inference with anchors from the `scent` CLI and reports per-concept residual statistics, residual and term ablation deltas, phase slices, and an endgame slice.
 
 `scent/SPEC.md` describes the proposed sum-of-concepts evaluator with named concept blocks, bounded residuals over handcrafted anchors, and an exact evaluation trace.
 
