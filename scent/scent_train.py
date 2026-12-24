@@ -35,16 +35,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 MAGIC = b"SCENTNN\0"
-from scent_schema import (                     
-    INPUT_COUNT,                               
-    MAX_ACTIVE_ROWS,                           
-    OUTPUT_DENOMINATOR,                        
-    PIECE_TYPE,                                
-    QA,                                        
-    QB,                                        
-    active_rows as schema_active_rows,         
-    piece_square_row,                          
-)                                              
+from scent_schema import (                                                           
+    INPUT_COUNT,                                                                     
+    MAX_ACTIVE_ROWS,                                                                 
+    OUTPUT_DENOMINATOR,                                                              
+    PIECE_TYPE,                                                                      
+    QA,                                                                              
+    QB,                                                                              
+    active_rows as schema_active_rows,                                               
+    piece_square_row,                                                                
+)                                                                                    
+from scent_drift import drift_gate_violations                                     
 
 
 def fnv1a(data: bytes | bytearray) -> int:
@@ -871,13 +872,25 @@ def quantized_drift(
             quant = quant * (~kpk).to(torch.float32)
         float_value = float_terms[block["name"]].detach().cpu()
         drift = quant - float_value
+        bound_values = torch.tensor(block["bounds"], dtype=torch.float32)[bucket]
+        saturated = float_value.abs() >= bound_values - 1e-3
+        per_bucket = {}
+        for value in sorted({int(item) for item in bucket.tolist()}):
+            mask = bucket == value
+            if not bool(mask.any()):
+                continue
+            bucket_drift = drift[mask]
+            per_bucket[str(value)] = {
+                "count": int(mask.sum().item()),
+                "mean_signed_cp": round(float(bucket_drift.mean().item()), 4),
+                "max_abs_cp": round(float(bucket_drift.abs().max().item()), 4),
+                "saturated_fraction": round(float(saturated[mask].float().mean().item()), 4),
+            }
         report[block["name"]] = {
             "mean_signed_cp": round(float(drift.mean().item()), 4),
             "max_abs_cp": round(float(drift.abs().max().item()), 4),
-            "saturated_fraction": round(
-                float((float_value.abs() >= torch.tensor(block["bounds"])[bucket].float() - 1e-3).float().mean().item()),
-                4,
-            ),
+            "saturated_fraction": round(float(saturated.float().mean().item()), 4),
+            "buckets": per_bucket,
         }
     return report
 
@@ -899,6 +912,11 @@ def main() -> int:
     parser.add_argument("--mate-threshold", type=float, default=29000.0)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--drift-samples", type=int, default=512)
+    parser.add_argument("--drift-gate", action="store_true",
+                        help="refuse to export when per-concept drift exceeds thresholds")
+    parser.add_argument("--drift-gate-mean-cp", type=float, default=2.0)
+    parser.add_argument("--drift-gate-max-cp", type=float, default=20.0)
+    parser.add_argument("--drift-gate-saturated", type=float, default=0.1)
     parser.add_argument("--metrics", type=Path, default=None)
     parser.add_argument("--tactics", type=Path, default=None,
                         help="optional tactical pair file for hinge loss")
@@ -1218,6 +1236,16 @@ def main() -> int:
         parameter.data.copy_(best_state[name].to(device))
     model.eval()
     drift = quantized_drift(template, model, dataset, val_indices, args.drift_samples)
+    drift_gate = {
+        "enabled": bool(args.drift_gate),
+        "thresholds": {
+            "mean_cp": args.drift_gate_mean_cp,
+            "max_cp": args.drift_gate_max_cp,
+            "saturated_fraction": args.drift_gate_saturated,
+        },
+        "passed": None,
+        "violations": [],
+    }
     if drift:
         print("quantization drift on validation sample:")
         for name, values in drift.items():
@@ -1227,6 +1255,39 @@ def main() -> int:
                 f"saturated={values['saturated_fraction']:.3f}"
             )
         metrics["quantization_drift"] = drift
+    if args.drift_gate:
+        if not drift:
+            violations = [{
+                "concept": "all",
+                "metric": "validation_sample",
+                "value": 0,
+                "threshold": args.drift_samples,
+            }]
+        else:
+            violations = drift_gate_violations(
+                drift,
+                args.drift_gate_mean_cp,
+                args.drift_gate_max_cp,
+                args.drift_gate_saturated,
+            )
+        drift_gate["passed"] = not violations
+        drift_gate["violations"] = violations
+        if violations:
+            print("quantization drift gate failed; export rejected:")
+            for violation in violations:
+                print(
+                    f"  {violation['concept']} {violation['metric']}="
+                    f"{violation['value']:.4f} exceeds {violation['threshold']:.4f}"
+                )
+            metrics["drift_gate"] = drift_gate
+            metrics["best_validation_cp_mae"] = best_mae
+            metrics["best_validation_hinge"] = best_hinge
+            metrics["best_checkpoint_metric"] = best_key
+            if args.metrics is not None:
+                args.metrics.write_text(json.dumps(metrics, indent=2))
+            return 1
+        print("quantization drift gate passed")
+    metrics["drift_gate"] = drift_gate
     template.export(model, args.out)
     template.verify_export(model, args.out)
     metrics["output"] = str(args.out)

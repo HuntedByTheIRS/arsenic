@@ -77,6 +77,16 @@ def main() -> int:
                 f"{parity_script.as_posix()} | {binary}"
             )
             test_deps.append("run-scent-schema_parity")
+        drift_test = tests_root / "drift_gate_test.py"
+        if drift_test.is_file():
+            print("rule scent_drift_gate_test")
+            print("  command = $python \"$in\"")
+            print("  description = RUN $in")
+            print(
+                f"build run-scent-drift_gate_test: scent_drift_gate_test "
+                f"{drift_test.as_posix()}"
+            )
+            test_deps.append("run-scent-drift_gate_test")
 
     if not test_deps:
         test_deps = [binary]
