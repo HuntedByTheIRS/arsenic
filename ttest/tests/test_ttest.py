@@ -2239,7 +2239,7 @@ class TTestCase(unittest.TestCase):
             200,
         )
         self.assertEqual(manifest["arsp_format"], "arsp")
-        self.assertEqual(manifest["arsp_schema_id"], 2)
+        self.assertEqual(manifest["arsp_schema_id"], 4)
         self.assertEqual(manifest["arsp_positions"], 3)
         self.assertEqual(manifest["arsp_shards_count"], 2)
         self.assertEqual(

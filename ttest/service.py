@@ -2539,8 +2539,27 @@ class TTestService:
             shutil.rmtree(temporary)
         try:
             payload = ("\n".join(lines) + "\n").encode("utf-8")
+            command = [str(binary), "pack", "--input", "-", "--dataset", str(temporary)]
+            existing_manifest = self._selfplay_arsp_manifest()
+            if existing_manifest is not None:
+                models = existing_manifest.get("models")
+                if isinstance(models, list):
+                    for entry in models:
+                        if not isinstance(entry, dict):
+                            continue
+                        relative = str(entry.get("file") or "")
+                        if (
+                            not relative
+                            or relative.startswith("/")
+                            or ".." in Path(relative).parts
+                        ):
+                            continue
+                        model_path = arsp_root / relative
+                        if model_path.is_file():
+                            command.extend(["--model", str(model_path)])
+                            break
             result = subprocess.run(
-                [str(binary), "pack", "--input", "-", "--dataset", str(temporary)],
+                command,
                 input=payload,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
