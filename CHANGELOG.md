@@ -2,6 +2,17 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.13
+
+### Added
+
+- SCENT v3 global concept layout (`7b8d578`): `scent init --layout v3` adds a trailing `global` concept that owns all 901 piece-square and count rows with 512 hidden units (up to 1024 with `--hidden-percent`) and a 4000 cp residual bound, while the eight anchor concepts keep zero hidden width. The incremental evaluator now updates count rows by owner delta instead of rebuilding the material block, so a global block mixing board and count rows stays on the accumulator stack. Format tests cover the weighted v3 layout through captures and promotions, and the schema test checks the nine-concept layout.
+- SCENT trainer scaling controls and paired symmetric export (`ce492e0`): cosine learning-rate decay with `--final-lr`, `--weight-decay`, `--mirror-augment`, `--train-output-bias`, `--piece-square-only`, `--no-symmetrize`, and `--paired-template`/`--paired-out`. Paired export copies each hidden unit with mirror-flipped feature rows into a doubled-hidden global concept and shares one quantized output weight per pair, so the folded network is mirror symmetric at integer precision.
+
+### Measured
+
+- On 1M handcrafted depth-6 labels, the v3 512-hidden global candidate reached 75.02 nonmate cp MAE against 70.69 for the equal-label v4 NNUE control and lost 100 depth-6 games by -81.4 Elo. Mirror augmentation, weight decay 0.5, and paired symmetric export into 1024 hidden units reached 68.18 cp MAE with `scent audit` passing at zero mirror delta. That folded candidate scored +50.7 Elo over 400 depth-6 games (95% CI +16.4 to +85.1) and +7.5 Elo over 1200 depth-8 games (95% CI -12.1 to +27.2) against the v4 control. The depth-8 result is not significant, so the ledger rows record the earlier run as FAIL and the folded candidate as PENDING. A 64-epoch candidate that kept count and tempo rows lowered cp MAE to 67.89 but did not improve fixed-depth match results. At 2+0.02 the folded 1024-hidden candidate lost 100 games by -200.2 Elo (95% CI -279.3 to -121.2), so the NPS and short-time-control goal remains open.
+
 ## 0.5.12
 
 ### Measured
