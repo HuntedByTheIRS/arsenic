@@ -39,6 +39,18 @@ int main() {
   }
   check(baseline.concepts.size() == 8, "default network has eight concepts");
   check(baseline.input_count == 901, "default input count is 901");
+  for (const int percent : {25, 50, 150, 200}) {
+    const Network scaled = make_default_network(percent);
+    check(validate(scaled).valid, "scaled-width network validates");
+    const int expected = (512 * percent + 50) / 100;
+    int total = 0;
+    for (const auto& block : scaled.concepts) {
+      total += static_cast<int>(block.hidden);
+    }
+    check(total == expected, "scaled-width network has expected total hidden");
+    check(scaled.concepts[5].hidden == 0 && scaled.concepts[7].hidden == 0,
+          "scaled-width network keeps zero-width concepts zero");
+  }
 
   const std::vector<std::uint8_t> bytes = serialize(baseline);
   check(!bytes.empty(), "default network serializes");

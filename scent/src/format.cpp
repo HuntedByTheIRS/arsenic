@@ -714,7 +714,7 @@ std::optional<Network> load(std::string_view path, std::string* error) {
   return deserialize(bytes, error);
 }
 
-Network make_default_network() {
+Network make_default_network(int hidden_percent) {
   Network network;
   network.format_version = kFormatVersion;
   network.flags = kFlagAnchorsEnabled | kFlagKpkOverride;
@@ -754,7 +754,14 @@ Network make_default_network() {
     Concept block;
     std::memcpy(block.name.data(), layout.name,
                 std::strlen(layout.name));
-    block.hidden = layout.hidden;
+    if (layout.hidden > 0 && hidden_percent > 0) {
+      block.hidden =
+          static_cast<std::uint32_t>((layout.hidden * hidden_percent + 50) /
+                                     100);
+      block.hidden = std::max<std::uint32_t>(block.hidden, 1);
+    } else {
+      block.hidden = layout.hidden;
+    }
     block.feature_row_offset = layout.row_offset;
     block.feature_row_count = layout.row_count;
     block.active_buckets = active_buckets;

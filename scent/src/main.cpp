@@ -56,9 +56,23 @@ std::string fen_from_args(const std::vector<std::string>& args,
 
 int command_init(const std::vector<std::string>& args) {
   std::string out_path;
+  int hidden_percent = 100;
   for (std::size_t index = 0; index < args.size(); ++index) {
     if (args[index] == "--out" && index + 1 < args.size()) {
       out_path = args[++index];
+    } else if (args[index] == "--hidden-percent" && index + 1 < args.size()) {
+      try {
+        hidden_percent = std::stoi(args[++index]);
+      } catch (const std::exception&) {
+        std::cerr << "init --hidden-percent expects an integer"
+                  << '\n';
+        return 2;
+      }
+      if (hidden_percent < 1 || hidden_percent > 200) {
+        std::cerr << "init --hidden-percent must be between 1 and 200"
+                  << '\n';
+        return 2;
+      }
     } else {
       std::cerr << "unknown init argument: " << args[index] << '\n';
       return 2;
@@ -68,7 +82,7 @@ int command_init(const std::vector<std::string>& args) {
     std::cerr << "init requires --out FILE\n";
     return 2;
   }
-  const scent::Network network = scent::make_default_network();
+  const scent::Network network = scent::make_default_network(hidden_percent);
   const scent::ValidationReport report = scent::validate(network);
   if (!report.valid) {
     std::cerr << "default network invalid: " << report.error << '\n';

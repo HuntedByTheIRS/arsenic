@@ -100,7 +100,7 @@ std::optional<Network> load(std::string_view path, std::string* error = nullptr)
 // Builds the v1 default concept table from the handcrafted defaults with zero
 // residual weights and biases. With anchors enabled this evaluates exactly as
 // the handcrafted evaluator.
-Network make_default_network();
+Network make_default_network(int hidden_percent = 100);
 
 std::uint32_t fnv1a(std::span<const std::uint8_t> bytes) noexcept;
 
