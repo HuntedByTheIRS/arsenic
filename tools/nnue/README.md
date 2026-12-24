@@ -79,7 +79,7 @@ build/arsp/arsp bullet --dataset build/nnue/selfplay.arsp \
   --output build/nnue/selfplay.data --shuffle-seed 1
 ```
 
-`arsp bullet` writes the same 32-byte records as `bullet_data.py` followed by `arsenic-bullet convert`, handles two-column records with the same WDL-scale rule, and shuffles frame order and records within each frame in constant memory. Shards keep the dataset at about 11 bytes per position until this training cache is built.
+`arsp bullet` writes the same 32-byte records as `bullet_data.py` followed by `arsenic-bullet convert`, handles two-column records with the same WDL-scale rule, and shuffles frame order and records within each frame in constant memory. AXCP shards store sequential self-play near 1.5 bytes per position and independent positions up to about 11 bytes per position until this training cache is built.
 
 ### Curating a BulletFormat training set
 
@@ -285,7 +285,7 @@ python3 build.py net
 build/arsp/arsp verify --dataset build/nnue/public-selfplay.arsp
 ```
 
-The manifest lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP stores about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. Rerunning fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. An interrupted download is retried or removed, never trusted. Train directly from the dataset:
+The manifest lists `arsp_manifest_url`, per-batch `.arsp` shards, and the shared model file. ARSP AXCP stores sequential self-play near 1.5 bytes per position and independent positions up to about 11 bytes per position, keeps shards compressed and immutable, and never expands a text mirror. Rerunning fetches only new shards and model files, verifies each SHA-256, writes the local dataset manifest, and skips files already recorded in `OUT.state.json`. An interrupted download is retried or removed, never trusted. Train directly from the dataset:
 
 ```bash
 tools/nnue/bullet/target/release/arsenic-bullet \

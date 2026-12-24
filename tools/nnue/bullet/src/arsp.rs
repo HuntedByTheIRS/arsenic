@@ -37,6 +37,12 @@ const EP_SYMBOLS: usize = 9;
 const RESULT_SYMBOLS: usize = 4;
 const PIECE_CAPS: [u32; 6] = [8, 10, 10, 10, 9, 1];
 const MISSING_SCORE_SYMBOL: u32 = 34;
+const SEQUENCE_OCC_CONTEXTS: usize = 64 * N_SYMBOLS * 4;
+const SEQUENCE_OCC_SYMBOLS: usize = 2;
+const SEQUENCE_SCORE_CONTEXTS: usize = 1 + 4 * 8;
+const SEQUENCE_SCORE_SYMBOLS: usize = 35;
+const SEQUENCE_MODE_SYMBOLS: usize = 5;
+const SEQUENCE_RESULT_FLAG_SYMBOLS: usize = 2;
 // ChessBoard.score is i16 and the fast kernel expects bounded scores. Raw
 // ARSP mate scores near +/-30000 are clamped to this value; validation of
 // BulletFormat-derived text must treat abs(score) >= 10000 as a mate label.
@@ -103,8 +109,12 @@ struct Model {
     n_freq: Vec<u16>,
     occ_freq: Vec<u16>,
     piece_freq: Vec<u16>,
+    castling_freq: Vec<u16>,
+    ep_freq: Vec<u16>,
     score_freq: Vec<u16>,
     result_freq: Vec<u16>,
+    mode_freq: Vec<u16>,
+    result_flag_freq: Vec<u16>,
 }
 
 impl Model {
@@ -118,19 +128,58 @@ impl Model {
         &self.occ_freq[start..start + OCC_SYMBOLS]
     }
 
+    fn occ_context_row(
+        &self,
+        square: u32,
+        remaining: u32,
+        left: bool,
+        down: bool,
+    ) -> &[u16] {
+        let context = (square as usize * N_SYMBOLS + remaining as usize) * 4
+            + usize::from(left) * 2
+            + usize::from(down);
+        let start = context * SEQUENCE_OCC_SYMBOLS;
+        &self.occ_freq[start..start + SEQUENCE_OCC_SYMBOLS]
+    }
+
     fn piece_row(&self, square: usize, pieces: u32) -> &[u16] {
         let row = square * N_SYMBOLS + pieces as usize;
         let start = row * PIECE_SYMBOLS;
         &self.piece_freq[start..start + PIECE_SYMBOLS]
     }
 
+    fn castling_row(&self, feasible: u32) -> &[u16] {
+        let start = feasible as usize * CASTLING_SYMBOLS;
+        &self.castling_freq[start..start + CASTLING_SYMBOLS]
+    }
+
+    fn ep_row(&self, mask: u32) -> &[u16] {
+        let start = mask as usize * EP_SYMBOLS;
+        &self.ep_freq[start..start + EP_SYMBOLS]
+    }
+
     fn score_row(&self) -> &[u16] {
         &self.score_freq
+    }
+
+    fn score_row_at(&self, context: u32) -> &[u16] {
+        let start = context as usize * SEQUENCE_SCORE_SYMBOLS;
+        &self.score_freq[start..start + SEQUENCE_SCORE_SYMBOLS]
     }
 
     fn result_row(&self, context: u32) -> &[u16] {
         let start = context as usize * RESULT_SYMBOLS;
         &self.result_freq[start..start + RESULT_SYMBOLS]
+    }
+
+    fn mode_row(&self, previous_mode: u32) -> &[u16] {
+        let start = previous_mode as usize * SEQUENCE_MODE_SYMBOLS;
+        &self.mode_freq[start..start + SEQUENCE_MODE_SYMBOLS]
+    }
+
+    fn result_flag_row(&self, mode: u32) -> &[u16] {
+        let start = mode as usize * SEQUENCE_RESULT_FLAG_SYMBOLS;
+        &self.result_flag_freq[start..start + SEQUENCE_RESULT_FLAG_SYMBOLS]
     }
 
     fn score_symbols(&self) -> u32 {
@@ -238,6 +287,7 @@ fn parse_model_file(path: &Path) -> Result<Model, String> {
         1 => 1,
         2 => 2,
         3 => 3,
+        4 => 4,
         _ => return Err(format!("{}: unsupported model schema {schema_id}", path.display())),
     };
     if version != expected_version {
@@ -255,7 +305,12 @@ fn parse_model_file(path: &Path) -> Result<Model, String> {
     }
     let table_entries = read_u32(&bytes, 24)? as usize;
     let reserved = read_u32(&bytes, 28)?;
-    let expected_entries = if schema_id == 1 { 97_667 } else { 97_800 };
+    let expected_entries = match schema_id {
+        1 => 97_667,
+        2 | 3 => 97_800,
+        4 => 48_267,
+        _ => unreachable!(),
+    };
     if table_entries != expected_entries || reserved != 0 {
         return Err(format!("{}: invalid model table metadata", path.display()));
     }
@@ -292,14 +347,38 @@ fn parse_model_file(path: &Path) -> Result<Model, String> {
         Ok(table)
     };
     let n_freq = read_table(1, N_SYMBOLS, "N")?;
-    let occ_freq = read_table(8 * N_SYMBOLS, OCC_SYMBOLS, "occupancy")?;
+    let (occ_rows, occ_symbols) = if schema_id == 4 {
+        (SEQUENCE_OCC_CONTEXTS, SEQUENCE_OCC_SYMBOLS)
+    } else {
+        (8 * N_SYMBOLS, OCC_SYMBOLS)
+    };
+    let occ_freq = read_table(occ_rows, occ_symbols, "occupancy")?;
     let piece_freq = read_table(64 * N_SYMBOLS, PIECE_SYMBOLS, "pieces")?;
-    let _ = read_table(16, CASTLING_SYMBOLS, "castling")?;
-    let _ = read_table(256, EP_SYMBOLS, "en passant")?;
+    let castling_freq = read_table(16, CASTLING_SYMBOLS, "castling")?;
+    let ep_freq = read_table(256, EP_SYMBOLS, "en passant")?;
     let score_symbols = if schema_id == 1 { 34 } else { 35 };
-    let score_freq = read_table(1, score_symbols, "score")?;
+    let (score_rows, score_alphabet) = if schema_id == 4 {
+        (SEQUENCE_SCORE_CONTEXTS, SEQUENCE_SCORE_SYMBOLS)
+    } else {
+        (1, score_symbols)
+    };
+    let score_freq = read_table(score_rows, score_alphabet, "score")?;
     let result_contexts = if schema_id == 1 { 33 * 16 } else { 33 * 17 };
     let result_freq = read_table(result_contexts, RESULT_SYMBOLS, "result")?;
+    let mode_freq = if schema_id == 4 {
+        read_table(SEQUENCE_MODE_SYMBOLS, SEQUENCE_MODE_SYMBOLS, "mode")?
+    } else {
+        Vec::new()
+    };
+    let result_flag_freq = if schema_id == 4 {
+        read_table(
+            SEQUENCE_MODE_SYMBOLS,
+            SEQUENCE_RESULT_FLAG_SYMBOLS,
+            "result flag",
+        )?
+    } else {
+        Vec::new()
+    };
     if offset != bytes.len() {
         return Err(format!("{}: trailing model bytes", path.display()));
     }
@@ -309,8 +388,12 @@ fn parse_model_file(path: &Path) -> Result<Model, String> {
         n_freq,
         occ_freq,
         piece_freq,
+        castling_freq,
+        ep_freq,
         score_freq,
         result_freq,
+        mode_freq,
+        result_flag_freq,
     })
 }
 
@@ -416,12 +499,16 @@ fn scan_shard(
     let mut frames = Vec::with_capacity(frame_count as usize);
     let mut expected_offset = SHARD_HEADER_BYTES as u64;
     let mut record_total = 0u64;
+    let minimum_frame_bytes = if schema_id == 4 { 20 } else { FRAME_HEADER_BYTES };
     for index in 0..frame_count as usize {
         let base = index * 16;
         let offset = read_u64(&directory, base)?;
         let bytes = read_u32(&directory, base + 8)?;
         let record_count = read_u32(&directory, base + 12)?;
-        if record_count == 0 || bytes < FRAME_HEADER_BYTES as u32 || offset != expected_offset {
+        if record_count == 0
+            || bytes < minimum_frame_bytes as u32
+            || offset != expected_offset
+        {
             return Err(format!("{}: invalid frame directory entry {index}", path.display()));
         }
         if offset.checked_add(bytes as u64).is_none_or(|end| end > directory_offset) {
@@ -443,7 +530,7 @@ fn scan_dataset(dataset: &Path) -> Result<Dataset, String> {
         .get("schema_id")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| "ARSP manifest is missing schema_id".to_string())? as u16;
-    if !matches!(schema_id, 1 | 2 | 3) {
+    if !matches!(schema_id, 1 | 2 | 3 | 4) {
         return Err(format!("ARSP manifest has unsupported schema {schema_id}"));
     }
     let raw_models = manifest
@@ -769,7 +856,757 @@ fn encode_bullet_record(
     })
 }
 
+const MOVE_CAPTURE: u8 = 1;
+const MOVE_EN_PASSANT: u8 = 2;
+const MOVE_CASTLE: u8 = 4;
+const MOVE_DOUBLE_PUSH: u8 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CanonMove {
+    from: u8,
+    to: u8,
+    promo: u8,
+    flags: u8,
+}
+
+impl CanonMove {
+    fn raw(self) -> u32 {
+        self.from as u32
+            | (self.to as u32) << 6
+            | (self.promo as u32) << 12
+            | (self.flags as u32) << 16
+    }
+}
+
+fn swap_color_code(code: u8) -> u8 {
+    if code == 0 {
+        0
+    } else if code <= 6 {
+        code + 6
+    } else {
+        code - 6
+    }
+}
+
+fn feasible_castling_mask(board: &[u8; 64]) -> u8 {
+    let mut mask = 0u8;
+    if board[4] == 6 && board[7] == 4 {
+        mask |= 1;
+    }
+    if board[4] == 6 && board[0] == 4 {
+        mask |= 2;
+    }
+    if board[60] == 12 && board[63] == 10 {
+        mask |= 4;
+    }
+    if board[60] == 12 && board[56] == 10 {
+        mask |= 8;
+    }
+    mask
+}
+
+fn ep_candidate_mask(board: &[u8; 64]) -> u8 {
+    let mut mask = 0u8;
+    for file in 0..8usize {
+        if board[4 * 8 + file] != 7 || board[5 * 8 + file] != 0 {
+            continue;
+        }
+        let left = file > 0 && board[4 * 8 + file - 1] == 1;
+        let right = file < 7 && board[4 * 8 + file + 1] == 1;
+        if left || right {
+            mask |= 1 << file;
+        }
+    }
+    mask
+}
+
+fn expand_castling_symbol(symbol: u8, feasible: u8) -> u8 {
+    let mut actual = 0u8;
+    let mut index = 0u8;
+    for bit in 0..4u8 {
+        if (feasible & (1 << bit)) == 0 {
+            continue;
+        }
+        if (symbol & (1 << index)) != 0 {
+            actual |= 1 << bit;
+        }
+        index += 1;
+    }
+    actual
+}
+
+fn is_attacked_by_black(board: &[u8; 64], square: usize) -> bool {
+    let rank = (square / 8) as i32;
+    let file = (square % 8) as i32;
+    if rank < 7 {
+        for df in [-1i32, 1] {
+            let pf = file + df;
+            if (0..8).contains(&pf) && board[((rank + 1) * 8 + pf) as usize] == 7 {
+                return true;
+            }
+        }
+    }
+    for (dr, df) in [
+        (-2i32, -1i32),
+        (-2, 1),
+        (-1, -2),
+        (-1, 2),
+        (1, -2),
+        (1, 2),
+        (2, -1),
+        (2, 1),
+    ] {
+        let r = rank + dr;
+        let f = file + df;
+        if (0..8).contains(&r)
+            && (0..8).contains(&f)
+            && board[(r * 8 + f) as usize] == 8
+        {
+            return true;
+        }
+    }
+    for dr in -1i32..=1 {
+        for df in -1i32..=1 {
+            if dr == 0 && df == 0 {
+                continue;
+            }
+            let r = rank + dr;
+            let f = file + df;
+            if (0..8).contains(&r)
+                && (0..8).contains(&f)
+                && board[(r * 8 + f) as usize] == 12
+            {
+                return true;
+            }
+        }
+    }
+    for (dr, df) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+        let mut r = rank + dr;
+        let mut f = file + df;
+        while (0..8).contains(&r) && (0..8).contains(&f) {
+            let code = board[(r * 8 + f) as usize];
+            if code != 0 {
+                if code == 10 || code == 11 {
+                    return true;
+                }
+                break;
+            }
+            r += dr;
+            f += df;
+        }
+    }
+    for (dr, df) in [(1i32, 1i32), (1, -1), (-1, 1), (-1, -1)] {
+        let mut r = rank + dr;
+        let mut f = file + df;
+        while (0..8).contains(&r) && (0..8).contains(&f) {
+            let code = board[(r * 8 + f) as usize];
+            if code != 0 {
+                if code == 9 || code == 11 {
+                    return true;
+                }
+                break;
+            }
+            r += dr;
+            f += df;
+        }
+    }
+    false
+}
+
+fn apply_white_raw(board: &[u8; 64], mv: CanonMove) -> [u8; 64] {
+    let mut out = *board;
+    let moved = board[mv.from as usize];
+    if (mv.flags & MOVE_EN_PASSANT) != 0 {
+        let captured_square = mv.to as i32 - 8;
+        if captured_square >= 0 {
+            out[captured_square as usize] = 0;
+        }
+    }
+    if (mv.flags & MOVE_CASTLE) != 0 {
+        if mv.to == 6 {
+            out[7] = 0;
+            out[5] = 4;
+        } else if mv.to == 2 {
+            out[0] = 0;
+            out[3] = 4;
+        }
+    }
+    out[mv.from as usize] = 0;
+    let placed = if mv.promo != 0 { mv.promo + 1 } else { moved };
+    out[mv.to as usize] = placed;
+    out
+}
+
+fn canonical_after_white_move(
+    board: &[u8; 64],
+    castling: u8,
+    mv: CanonMove,
+) -> ([u8; 64], u8, i8) {
+    let moved = board[mv.from as usize];
+    let captured = board[mv.to as usize];
+    let after = apply_white_raw(board, mv);
+    let mut rights = castling;
+    if moved == 6 {
+        rights &= !0b0011;
+    } else if moved == 4 {
+        if mv.from == 0 {
+            rights &= !0b0010;
+        } else if mv.from == 7 {
+            rights &= !0b0001;
+        }
+    }
+    if captured == 10 {
+        if mv.to == 56 {
+            rights &= !0b1000;
+        } else if mv.to == 63 {
+            rights &= !0b0100;
+        }
+    }
+    let mut next = [0u8; 64];
+    for square in 0..64usize {
+        next[square] = swap_color_code(after[square ^ 56]);
+    }
+    let swapped = ((rights & 0b0011) << 2) | ((rights & 0b1100) >> 2);
+    let next_castling = swapped & feasible_castling_mask(&next);
+    let mut next_ep = -1i8;
+    if moved == 1 {
+        let from_rank = (mv.from / 8) as i32;
+        let to_rank = (mv.to / 8) as i32;
+        if (to_rank - from_rank).abs() == 2 {
+            let file = mv.to % 8;
+            let mask = ep_candidate_mask(&next);
+            if (mask & (1 << file)) != 0 {
+                next_ep = file as i8;
+            }
+        }
+    }
+    (next, next_castling, next_ep)
+}
+
+fn push_pseudo(board: &[u8; 64], moves: &mut Vec<CanonMove>, from: usize, to: usize, promo: u8) {
+    let target = board[to];
+    if target != 0 && target <= 6 {
+        return;
+    }
+    let flags = if target >= 7 { MOVE_CAPTURE } else { 0 };
+    moves.push(CanonMove {
+        from: from as u8,
+        to: to as u8,
+        promo,
+        flags,
+    });
+}
+
+fn push_pawn_move(board: &[u8; 64], moves: &mut Vec<CanonMove>, from: usize, to: usize, promo: u8, flags: u8) {
+    let _ = board;
+    moves.push(CanonMove {
+        from: from as u8,
+        to: to as u8,
+        promo,
+        flags,
+    });
+}
+
+fn generate_legal_moves(board: &[u8; 64], castling: u8, ep_file: i8) -> Vec<CanonMove> {
+    let mut moves = Vec::with_capacity(48);
+    let ep_square = if ep_file >= 0 {
+        Some(5 * 8 + ep_file as usize)
+    } else {
+        None
+    };
+    for square in 0..64usize {
+        let code = board[square];
+        let rank = (square / 8) as i32;
+        let file = (square % 8) as i32;
+        match code {
+            1 => {
+                let one = square + 8;
+                if one < 64 && board[one] == 0 {
+                    if rank == 6 {
+                        for promo in 1..=4u8 {
+                            push_pawn_move(board, &mut moves, square, one, promo, 0);
+                        }
+                    } else {
+                        push_pawn_move(board, &mut moves, square, one, 0, 0);
+                        if rank == 1 {
+                            let two = square + 16;
+                            if board[two] == 0 {
+                                push_pawn_move(
+                                    board,
+                                    &mut moves,
+                                    square,
+                                    two,
+                                    0,
+                                    MOVE_DOUBLE_PUSH,
+                                );
+                            }
+                        }
+                    }
+                }
+                for df in [-1i32, 1] {
+                    let nf = file + df;
+                    if !(0..8).contains(&nf) || rank >= 7 {
+                        continue;
+                    }
+                    let to = ((rank + 1) * 8 + nf) as usize;
+                    let target = board[to];
+                    if target >= 7 {
+                        if rank == 6 {
+                            for promo in 1..=4u8 {
+                                push_pawn_move(
+                                    board,
+                                    &mut moves,
+                                    square,
+                                    to,
+                                    promo,
+                                    MOVE_CAPTURE,
+                                );
+                            }
+                        } else {
+                            push_pawn_move(
+                                board,
+                                &mut moves,
+                                square,
+                                to,
+                                0,
+                                MOVE_CAPTURE,
+                            );
+                        }
+                    } else if target == 0 && Some(to) == ep_square {
+                        push_pawn_move(
+                            board,
+                            &mut moves,
+                            square,
+                            to,
+                            0,
+                            MOVE_CAPTURE | MOVE_EN_PASSANT,
+                        );
+                    }
+                }
+            }
+            2 => {
+                for (dr, df) in [
+                    (-2i32, -1i32),
+                    (-2, 1),
+                    (-1, -2),
+                    (-1, 2),
+                    (1, -2),
+                    (1, 2),
+                    (2, -1),
+                    (2, 1),
+                ] {
+                    let r = rank + dr;
+                    let f = file + df;
+                    if (0..8).contains(&r) && (0..8).contains(&f) {
+                        push_pseudo(board, &mut moves, square, (r * 8 + f) as usize, 0);
+                    }
+                }
+            }
+            3 | 4 | 5 => {
+                let directions: &[(i32, i32)] = match code {
+                    3 => &[(1, 1), (1, -1), (-1, 1), (-1, -1)],
+                    4 => &[(1, 0), (-1, 0), (0, 1), (0, -1)],
+                    _ => &[
+                        (1, 1),
+                        (1, -1),
+                        (-1, 1),
+                        (-1, -1),
+                        (1, 0),
+                        (-1, 0),
+                        (0, 1),
+                        (0, -1),
+                    ],
+                };
+                for &(dr, df) in directions {
+                    let mut r = rank + dr;
+                    let mut f = file + df;
+                    while (0..8).contains(&r) && (0..8).contains(&f) {
+                        let to = (r * 8 + f) as usize;
+                        let target = board[to];
+                        if target == 0 {
+                            push_pseudo(board, &mut moves, square, to, 0);
+                        } else {
+                            if target >= 7 {
+                                push_pseudo(board, &mut moves, square, to, 0);
+                            }
+                            break;
+                        }
+                        r += dr;
+                        f += df;
+                    }
+                }
+            }
+            6 => {
+                for dr in -1i32..=1 {
+                    for df in -1i32..=1 {
+                        if dr == 0 && df == 0 {
+                            continue;
+                        }
+                        let r = rank + dr;
+                        let f = file + df;
+                        if (0..8).contains(&r) && (0..8).contains(&f) {
+                            push_pseudo(board, &mut moves, square, (r * 8 + f) as usize, 0);
+                        }
+                    }
+                }
+                if square == 4 {
+                    if (castling & 1) != 0
+                        && board[7] == 4
+                        && board[5] == 0
+                        && board[6] == 0
+                        && !is_attacked_by_black(board, 4)
+                        && !is_attacked_by_black(board, 5)
+                        && !is_attacked_by_black(board, 6)
+                    {
+                        moves.push(CanonMove {
+                            from: 4,
+                            to: 6,
+                            promo: 0,
+                            flags: MOVE_CASTLE,
+                        });
+                    }
+                    if (castling & 2) != 0
+                        && board[0] == 4
+                        && board[1] == 0
+                        && board[2] == 0
+                        && board[3] == 0
+                        && !is_attacked_by_black(board, 4)
+                        && !is_attacked_by_black(board, 3)
+                        && !is_attacked_by_black(board, 2)
+                    {
+                        moves.push(CanonMove {
+                            from: 4,
+                            to: 2,
+                            promo: 0,
+                            flags: MOVE_CASTLE,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut legal = Vec::with_capacity(moves.len());
+    for mv in moves {
+        let after = apply_white_raw(board, mv);
+        let king = after.iter().position(|&code| code == 6);
+        if let Some(king) = king {
+            if !is_attacked_by_black(&after, king) {
+                legal.push(mv);
+            }
+        }
+    }
+    legal.sort_unstable_by_key(|mv| mv.raw());
+    legal
+}
+
+fn decode_uniform(decoder: &mut ArithmeticDecoder<'_>, alphabet: u32) -> u32 {
+    if alphabet <= 1 {
+        return 0;
+    }
+    let symbol = decoder.decode_target(alphabet);
+    decoder.consume(symbol, symbol + 1, alphabet);
+    symbol
+}
+
+fn adaptive_symbol_counts(frequencies: &[u16]) -> Vec<u32> {
+    frequencies
+        .iter()
+        .map(|&value| (value as u32 / 256).max(1))
+        .collect()
+}
+
+fn decode_adaptive_symbol(
+    decoder: &mut ArithmeticDecoder<'_>,
+    counts: &mut [u32],
+) -> Result<u32, String> {
+    let total: u32 = counts.iter().sum();
+    let target = decoder.decode_target(total);
+    let mut cumulative = 0u32;
+    for (index, &count) in counts.iter().enumerate() {
+        let next = cumulative + count;
+        if target < next {
+            decoder.consume(cumulative, next, total);
+            counts[index] += 1;
+            if counts.iter().sum::<u32>() > 8192 {
+                for count in counts.iter_mut() {
+                    *count = (*count / 2).max(1);
+                }
+            }
+            return Ok(index as u32);
+        }
+        cumulative = next;
+    }
+    Err("adaptive arithmetic target exceeded symbol total".to_string())
+}
+
+fn decode_sequence_anchor(
+    decoder: &mut ArithmeticDecoder<'_>,
+    model: &Model,
+    board: &mut [u8; 64],
+    castling: &mut u8,
+    ep_file: &mut i8,
+) -> Result<(), String> {
+    let pieces = decode_symbol(decoder, model.n_row(), |_| true)?;
+    if pieces > 32 {
+        return Err("decoded piece count is too large".to_string());
+    }
+    let mut occupancy = 0u64;
+    let mut remaining = pieces;
+    for square in 0..64u32 {
+        if remaining == 0 {
+            break;
+        }
+        let squares_left = 64 - square;
+        if remaining > squares_left {
+            return Err("decoded occupancy exceeds board size".to_string());
+        }
+        if remaining == squares_left {
+            occupancy |= (!0u64) << square;
+            remaining = 0;
+            break;
+        }
+        let left = square % 8 != 0 && ((occupancy >> (square - 1)) & 1) != 0;
+        let down = square >= 8 && ((occupancy >> (square - 8)) & 1) != 0;
+        let bit = decode_symbol(
+            decoder,
+            model.occ_context_row(square, remaining, left, down),
+            |_| true,
+        )?;
+        if bit > 1 {
+            return Err("decoded occupancy bit is out of range".to_string());
+        }
+        if bit == 1 {
+            occupancy |= 1u64 << square;
+            remaining -= 1;
+        }
+    }
+    if remaining != 0 || occupancy.count_ones() != pieces {
+        return Err("decoded occupancy does not match the piece count".to_string());
+    }
+    board.fill(0);
+    let mut used = [0u32; PIECE_SYMBOLS];
+    for square in 0..64usize {
+        if (occupancy & (1u64 << square)) == 0 {
+            continue;
+        }
+        let symbol = decode_symbol(decoder, model.piece_row(square, pieces), |candidate| {
+            used[candidate] < PIECE_CAPS[candidate % 6]
+        })?;
+        used[symbol as usize] += 1;
+        board[square] = symbol as u8 + 1;
+    }
+    let feasible = feasible_castling_mask(board) as u32;
+    *castling = 0;
+    if feasible != 0 {
+        let bits = feasible.count_ones();
+        let allowed_count = 1u32 << bits;
+        let symbol = decode_symbol(decoder, model.castling_row(feasible), |candidate| {
+            candidate < allowed_count as usize
+        })?;
+        *castling = expand_castling_symbol(symbol as u8, feasible as u8);
+    }
+    let ep_mask = ep_candidate_mask(board) as u32;
+    *ep_file = -1;
+    if ep_mask != 0 {
+        let symbol = decode_symbol(decoder, model.ep_row(ep_mask), |candidate| {
+            candidate == 0
+                || (candidate >= 1
+                    && candidate <= 8
+                    && (ep_mask & (1u32 << (candidate - 1))) != 0)
+        })?;
+        if symbol != 0 {
+            *ep_file = (symbol - 1) as i8;
+        }
+    }
+    Ok(())
+}
+
+fn sequence_score_row(mode: u8, has_score: bool, score: i32) -> Result<u32, String> {
+    if mode == 0 || !has_score {
+        return Ok(0);
+    }
+    let magnitude = (score as i64).unsigned_abs();
+    let bucket = (magnitude / 256).min(7) as u32;
+    Ok(1 + (mode as u32 - 1) * 8 + bucket)
+}
+
+fn decode_sequence_full_result(
+    decoder: &mut ArithmeticDecoder<'_>,
+    model: &Model,
+    pieces: u32,
+    has_score: bool,
+    score: i32,
+) -> Result<u16, String> {
+    let bucket = if has_score { score_bucket(score) } else { 16 };
+    let context = pieces * model.result_buckets() + bucket;
+    let symbol = decode_symbol(decoder, model.result_row(context), |_| true)?;
+    match symbol {
+        0 => Ok(0),
+        1 => Ok(5000),
+        2 => Ok(10000),
+        3 => {
+            let basis = decoder.decode_bits(16);
+            if basis == 0 || basis == 5000 || basis == 10000 || basis > 10000 {
+                return Err("decoded probability result is out of range".to_string());
+            }
+            Ok(basis as u16)
+        }
+        _ => Err("decoded result symbol is out of range".to_string()),
+    }
+}
+
+fn decode_sequence_frame(bytes: &[u8], model: &Model) -> Result<Vec<ChessBoard>, String> {
+    if bytes.len() < 20 {
+        return Err("sequence frame header is truncated".to_string());
+    }
+    let frame_bytes = read_u32(bytes, 0)? as usize;
+    let record_count = read_u32(bytes, 4)? as usize;
+    let column_count = read_u16(bytes, 8)?;
+    let flags = read_u16(bytes, 10)?;
+    if frame_bytes != bytes.len()
+        || record_count == 0
+        || column_count != 1
+        || flags != 0
+    {
+        return Err("invalid sequence frame header".to_string());
+    }
+    let column_id = bytes[12];
+    let codec = bytes[13];
+    let reserved = read_u16(bytes, 14)?;
+    let stored = read_u32(bytes, 16)? as usize;
+    if column_id != 1
+        || codec != 3
+        || reserved != 0
+        || 20 + stored != bytes.len()
+    {
+        return Err("invalid sequence frame column descriptor".to_string());
+    }
+    let mut decoder = ArithmeticDecoder::new(&bytes[20..20 + stored]);
+    let mut mode_counts: Vec<Vec<u32>> = (0..SEQUENCE_MODE_SYMBOLS as u32)
+        .map(|mode| adaptive_symbol_counts(model.mode_row(mode)))
+        .collect();
+    let mut previous_board = [0u8; 64];
+    let mut previous_castling = 0u8;
+    let mut previous_ep = -1i8;
+    let mut previous_has_score = false;
+    let mut previous_score = 0i32;
+    let mut previous_basis = 5000u16;
+    let mut previous_mode = 0u8;
+    let mut has_previous = false;
+    let mut output = Vec::with_capacity(record_count);
+    for _ in 0..record_count {
+        let mode = if has_previous {
+            let symbol = decode_adaptive_symbol(
+                &mut decoder,
+                &mut mode_counts[previous_mode as usize],
+            )?;
+            if symbol > 4 {
+                return Err("decoded sequence mode is out of range".to_string());
+            }
+            symbol as u8
+        } else {
+            0
+        };
+        let mut board = [0u8; 64];
+        let mut castling = 0u8;
+        let mut ep_file = -1i8;
+        if mode == 0 {
+            decode_sequence_anchor(
+                &mut decoder,
+                model,
+                &mut board,
+                &mut castling,
+                &mut ep_file,
+            )?;
+        } else {
+            let mut walk_board = previous_board;
+            let mut walk_castling = previous_castling;
+            let mut walk_ep = previous_ep;
+            for _ in 0..mode {
+                let moves = generate_legal_moves(&walk_board, walk_castling, walk_ep);
+                if moves.is_empty() {
+                    return Err("decoded link has no legal moves".to_string());
+                }
+                let choice = decode_uniform(&mut decoder, moves.len() as u32) as usize;
+                if choice >= moves.len() {
+                    return Err("decoded move index is out of range".to_string());
+                }
+                let (next_board, next_castling, next_ep) =
+                    canonical_after_white_move(&walk_board, walk_castling, moves[choice]);
+                walk_board = next_board;
+                walk_castling = next_castling;
+                walk_ep = next_ep;
+            }
+            board = walk_board;
+            castling = walk_castling;
+            ep_file = walk_ep;
+        }
+        let row = sequence_score_row(mode, previous_has_score, previous_score)?;
+        let symbol = decode_symbol(&mut decoder, model.score_row_at(row), |_| true)?;
+        let (has_score, score) = if symbol == MISSING_SCORE_SYMBOL {
+            (false, 0i32)
+        } else {
+            if symbol > 33 {
+                return Err("decoded score bit length is out of range".to_string());
+            }
+            let value = if symbol > 0 {
+                let low = decoder.decode_bits(symbol - 1);
+                (1u64 << (symbol - 1)) | low
+            } else {
+                0
+            };
+            let residual = unzigzag_value(value);
+            let prediction = if mode == 0 || !previous_has_score {
+                material_balance(&board, model.material)
+            } else if (mode & 1) != 0 {
+                -(previous_score as i64)
+            } else {
+                previous_score as i64
+            };
+            let score = residual + prediction;
+            if score < i32::MIN as i64 || score > i32::MAX as i64 {
+                return Err("decoded score is outside int32".to_string());
+            }
+            (true, score as i32)
+        };
+        let pieces = board.iter().filter(|&&code| code != 0).count() as u32;
+        let basis = if mode == 0 {
+            decode_sequence_full_result(&mut decoder, model, pieces, has_score, score)?
+        } else {
+            let predicted = if (mode & 1) != 0 {
+                10000u16 - previous_basis
+            } else {
+                previous_basis
+            };
+            let flag = decode_symbol(
+                &mut decoder,
+                model.result_flag_row(mode as u32),
+                |_| true,
+            )?;
+            if flag == 0 {
+                predicted
+            } else {
+                decode_sequence_full_result(&mut decoder, model, pieces, has_score, score)?
+            }
+        };
+        output.push(encode_bullet_record(&board, has_score, score, basis)?);
+        previous_board = board;
+        previous_castling = castling;
+        previous_ep = ep_file;
+        previous_has_score = has_score;
+        previous_score = score;
+        previous_basis = basis;
+        previous_mode = mode;
+        has_previous = true;
+    }
+    Ok(output)
+}
+
 fn decode_frame(bytes: &[u8], model: &Model) -> Result<Vec<ChessBoard>, String> {
+    if model.schema_id == 4 {
+        return decode_sequence_frame(bytes, model);
+    }
     if bytes.len() < 12 {
         return Err("frame header is truncated".to_string());
     }
