@@ -13,7 +13,7 @@
 
 - All builds go through `python3 build.py` (use `python` on Windows). Do not add CMake or Meson.
 - Project version is the `VERSION` variable at the top of `build.py`. It reaches C++ as `TRIOXIDE_VERSION` and is shown at the top of `README.md`.
-- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `axcp`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
+- CLI surface: `--release`, `--sanitizers`, `--native`, `--check`, `test`, `arsenic`, `ratsbane`, `datagen`, `axcp`, `scent`, `net`, `-jN`, `--jobs=N`, `clean`. Debug is the default mode. Flags combine.
 - `--check` is syntax/warning checking only (`-Werror -fsyntax-only`, builds nothing). `test` builds and runs tests; `--check test` does both.
 - `-jN` / `--jobs=N` sets the Ninja job count through `buildstd/jobs.py`.
 - Sub-builders discover `*.cpp` files automatically, so new source files need no registration.

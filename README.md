@@ -140,6 +140,7 @@ python3 build.py arsenic        # build only arsenic (and libtrioxide)
 python3 build.py ratsbane       # build only ratsbane (and libtrioxide)
 python3 build.py datagen        # build the native NNUE self-play datagen tool
 python3 build.py axcp           # build the AXCP position storage tool
+python3 build.py scent          # build the SCENT evaluator CLI and library
 python3 build.py net            # download the public self-play dataset for NNUE training
 python3 build.py --check        # syntax and warning check only, builds nothing
 python3 build.py test           # build and run tests

@@ -43,8 +43,14 @@ Cost has two parts. At equal total hidden, the residual blocks cost about the sa
 Anchors make initialization exact. Each handcrafted term in `trioxide::evaluation` is assigned to one concept, and `anchor_c(P)` is the sum of that concept's assigned terms from a single new function:
 
 ```
-std::array<Score, kConceptCount> evaluate_breakdown(const Position&, const Parameters&);
+struct ConceptBreakdown {
+  std::array<Score, kConceptCount> values{};
+  bool endgame_override = false;
+};
+ConceptBreakdown evaluate_breakdown(const Position&, const Parameters&);
 ```
+
+`endgame_override` marks a resolved KPK position, including a drawn lookup with value zero, so a caller can skip residuals and scaling without inferring the override from the score.
 
 The breakdown follows the handcrafted evaluator's control flow:
 
@@ -169,6 +175,8 @@ Concepts and owned features:
 
 Every handcrafted term is assigned to exactly one concept. The feature groups are: `ps768` (the 768 piece-square rows), `piece_count` (12 piece types times 11 count buckets, count 0 through 10, one-hot), and `side_to_move` (one constant row). The total input row count is declared in the header along with a feature group table, so the loader checks that concept row ranges form a complete disjoint cover. The `activity` and `endgame` blocks have zero width in v1 because they have no owned feature group yet; they still appear in the trace through their anchors. The default total hidden stays around 512, split across blocks by the manifest.
 
+The implemented v1 feature row layout groups piece-square rows by concept rather than by TROXNNUE's piece index order: rows 0 to 127 are own and enemy pawns, 128 to 383 are own and enemy knights and bishops, 384 to 639 are own and enemy rooks and queens, 640 to 767 are own and enemy kings, 768 to 899 are the twelve relative piece-count one-hots times 11 count buckets, and 900 is the side-to-move constant. Rows are indexed from each perspective with ranks mirrored for Black, matching the color-relative convention in TROXNNUE.
+
 v1 work: the `SCENT` file format, the block-diagonal accumulator and eval path in libtrioxide, the breakdown function with the KPK rule, export and trace tooling, `EvalConceptMask`, `validate.py` concept metrics, the invariant suite and its differentiable training regularizers, and the trainer changes for block masks, bounded residual heads, zero output initialization, and concept logging. `EvalFile` detection must accept the new magic. The first cost measurement runs before the engine path is built out.
 
 v1 gates:
@@ -218,7 +226,9 @@ Interaction record: `concept_a`, `concept_b`, `rank`, `bound_cp`, projection wei
 
 Loader validation also checks: nonzero per-bucket bounds, nonzero `active_buckets`, hidden widths within the existing cap (zero allowed only for anchor-only concepts), total hidden within the configured sum cap, anchor snapshot schema and size, calibration map schema and size when present, `eval_scale_q8` nonzero, and KPK override consistency with the anchor snapshot.
 
-The anchor snapshot stores the assigned parameter subset, the term assignment mask, `eval_scale_permille`, and `enable_kpk_bitbase`, with its own schema version.
+The prototype currently writes `interaction_count = 0` and `calibration_count = 0`; interaction records and calibration maps stay reserved until their fixed layouts are specified.
+
+The anchor snapshot stores the assigned parameter subset, the term assignment mask, `eval_scale_permille`, and `enable_kpk_bitbase`, with its own schema version. In the prototype each concept's `anchor_mask` is either zero for an anchorless concept or a single bit selecting one of the eight `evaluation::Concept` slots.
 
 ## Implementation order
 
