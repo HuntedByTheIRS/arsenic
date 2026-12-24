@@ -149,6 +149,14 @@ struct IncrementalEvaluator::Impl {
   std::vector<std::int16_t> stack16_acc;
   int capacity16 = 0;
 
+  static constexpr std::size_t kAnchorCacheSize = 4096;
+  struct AnchorCacheEntry {
+    std::uint64_t key = 0;
+    std::array<std::int32_t, trioxide::evaluation::kConceptCount> values{};
+    bool endgame_override = false;
+  };
+  mutable std::array<AnchorCacheEntry, kAnchorCacheSize> anchor_cache{};
+
   static std::array<std::uint64_t, 8> board_words(
       const trioxide::position::Position& position) noexcept {
     std::array<std::uint64_t, 8> words{};
@@ -266,6 +274,10 @@ struct IncrementalEvaluator::Impl {
     capacity16 = 0;
     stack16.clear();
     stack16_acc.clear();
+    for (auto& entry : anchor_cache) {
+      entry.key = 0;
+      entry.endgame_override = false;
+    }
   }
 
   const std::int32_t* slice(const std::int32_t* base, int index) const {
@@ -638,8 +650,24 @@ struct IncrementalEvaluator::Impl {
     if (!anchors_enabled) {
       return {};
     }
-    return trioxide::evaluation::evaluate_breakdown(
-        position, net.anchor_parameters);
+    const std::uint64_t key = static_cast<std::uint64_t>(position.key());
+    const std::size_t slot =
+        static_cast<std::size_t>(key) & (kAnchorCacheSize - 1);
+    if (key != 0 && anchor_cache[slot].key == key) {
+      trioxide::evaluation::ConceptBreakdown cached;
+      cached.values = anchor_cache[slot].values;
+      cached.endgame_override = anchor_cache[slot].endgame_override;
+      return cached;
+    }
+    const trioxide::evaluation::ConceptBreakdown breakdown =
+        trioxide::evaluation::evaluate_breakdown(position,
+                                                 net.anchor_parameters);
+    if (key != 0) {
+      anchor_cache[slot].key = key;
+      anchor_cache[slot].values = breakdown.values;
+      anchor_cache[slot].endgame_override = breakdown.endgame_override;
+    }
+    return breakdown;
   }
 
   EvaluationTrace build_trace(const Network& net,
@@ -888,6 +916,9 @@ void IncrementalEvaluator::pop() {
 std::int32_t IncrementalEvaluator::evaluate(
     const Network& network, const trioxide::position::Position& position,
     std::uint32_t disabled_mask) {
+  if (impl_->network != &network) {
+    impl_->bind(network);
+  }
   const bool anchors_enabled = (network.flags & kFlagAnchorsEnabled) != 0;
   const bool kpk_override_enabled = (network.flags & kFlagKpkOverride) != 0;
   const trioxide::evaluation::ConceptBreakdown breakdown =
@@ -920,7 +951,6 @@ std::int32_t IncrementalEvaluator::evaluate(
                                disabled_mask, breakdown, anchors_enabled,
                                kpk_override_enabled, bucket);
 }
-
 EvaluationTrace IncrementalEvaluator::trace(
     const Network& network, const trioxide::position::Position& position,
     std::uint32_t disabled_mask) {
