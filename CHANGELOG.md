@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.11
+
+### Added
+
+- The SCENT anchor provider (`70c88df`) moves handcrafted anchor breakdown caching into a reusable `AnchorProvider` keyed on two full state signatures and the anchor parameter tag. The provider supports configurable power-of-two capacity, clear, stats, and parameter invalidation; `IncrementalEvaluator` accepts an external provider, and Arsenic and Ratsbane keep a 16384-entry provider per search worker thread across searches. `scent/tests/anchor_provider_test.cpp` covers misses, hits, clear, parameter-tag invalidation, and evaluator integration. A release `--native` `bench 8` run with `default.scent` measured 4,046,878 NPS.
+
 ## 0.5.10
 
 ### Added
