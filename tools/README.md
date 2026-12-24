@@ -276,11 +276,14 @@ is the highest scoring point actually evaluated.
 ## Opening book
 
 `tools/arsenic_book.bin` is a compact Polyglot opening book for Arsenic. It
-holds 14657 entries in Polyglot format (234512 bytes). The moves
-come from a Stockfish analysis of a curated opening tree from the start
-position (1.e4, 1.d4, 1.Nf3, and 1.c4) and the 400 bench positions from
-`tools/openings_random.txt`, taking only the top scoring moves at each node.
-The Four Knights trap continuation after 5.Bc4 Bc5 6.Nxe5 is excluded.
+holds 1687 entries in Polyglot format (26992 bytes). The moves come from a
+Stockfish depth 18 analysis of a curated opening tree from the start position
+(1.e4, 1.d4, 1.Nf3, and 1.c4), keeping only moves within 10 cp of the best
+move and branching two deep. The 400-position random-opening coverage tree is
+skipped when the book is generated with `--openings none`, which keeps the
+checked-in book small and the worst offered move loss at 23 cp on the 59-line
+Stockfish sample. The Four Knights trap continuation after 5.Bc4 Bc5 6.Nxe5 is
+excluded, and `--verify` rejects any book entry that matches a banned trap move.
 
 Enable the book in UCI with the options the engine already advertises:
 
@@ -304,22 +307,24 @@ tools/fastchess_ab.py --candidate build/arsenic/arsenic \
 
 `tools/gen_book.py` regenerates the binary. Generation needs Stockfish and the
 Python standard library; verification and probing only read the binary.
-`--depth` sets the Stockfish analysis depth (default 14), `--jobs` sets the
+`--depth` sets the Stockfish analysis depth (default 18), `--jobs` sets the
 analysis worker count, `--openings` sets the coverage opening file, or
-`none` to skip the coverage tree, and `--cover-depth`, `--curated-depth`,
-`--branch`, and `--margin` control the coverage tree. Matching Stockfish
-version and depth reproduces the same entries.
+`none` to skip the coverage tree, `--openings-limit` caps that file (default
+400, 0 uses every line), and `--cover-depth`, `--curated-depth`, `--branch`,
+and `--margin` control the coverage tree and curated search. Matching
+Stockfish version and depth reproduces the same entries.
 
 ```bash
-tools/gen_book.py --stockfish /usr/local/bin/stockfish --jobs 16
+tools/gen_book.py --stockfish /usr/local/bin/stockfish --openings none --jobs 12
 tools/gen_book.py --verify tools/arsenic_book.bin
 tools/gen_book.py --probe e2e4 e7e5 g1f3 b8c6
 ```
 
 `--verify FILE` checks entry count, size, key ordering, duplicate keys, zero
-weights, and start-position moves. `--probe MOVE ...` plays a UCI line from the
-start position and prints the book moves available at each position before the
-move is played, or `miss` when the position is outside the book.
+weights, banned trap moves, and start-position moves. `--probe MOVE ...` plays
+a UCI line from the start position and prints the book moves available at each
+position before the move is played, or `miss` when the position is outside the
+book.
 
 Polyglot books such as Komodo's `.bin` file work directly with the UCI
 `BookFile` option. Datagen also accepts them through `--openings` and samples
