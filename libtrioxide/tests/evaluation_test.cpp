@@ -503,7 +503,7 @@ int main() {
     return static_cast<std::size_t>(concept_index);
   };
 
-  const std::array<std::string_view, 12> breakdown_fens = {
+  const std::array<std::string_view, 13> breakdown_fens = {
       fen::kStartFen,
       "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
       "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2",
@@ -516,6 +516,7 @@ int main() {
       "8/8/8/4k3/4P3/4K3/8/8 w - - 0 1",
       "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
       "3k4/8/8/8/8/8/8/3KQ3 w - - 0 1",
+      "4k3/8/8/8/8/8/8/3KQQ2 w - - 0 1",
   };
   for (const std::string_view line : breakdown_fens) {
     const auto parsed = fen::parse_fen(line);

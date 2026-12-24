@@ -22,6 +22,8 @@ using trioxide::types::PieceType;
 
 constexpr int kMaterialOffset = 768;
 constexpr int kTempoRow = 900;
+// The v1 manifest is fixed by validate(); the maximum is 32 piece rows plus
+// 12 count rows plus the tempo row. A v2 manifest needs a dynamic buffer.
 constexpr int kMaxActiveRows = 64;
 
 struct ActiveRows {

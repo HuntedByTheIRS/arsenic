@@ -33,7 +33,8 @@ int output_bucket(const Network& network,
 
 // Block-diagonal incremental evaluator. Bind once, then either evaluate
 // statelessly or maintain a search-aligned accumulator stack with push_root,
-// push_child, and pop.
+// push_child, and pop. When depth() is nonzero, evaluate() and trace() use the
+// top stack entry and require the supplied position to match that entry.
 class IncrementalEvaluator {
  public:
   IncrementalEvaluator();
