@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.5.10
+
+### Added
+
+- SCENT v2 format extension (`7a2ce71`): the feature group table validates against shared v1 and v2 layout registries, and extractor 4 version 1 adds eight `activity_motifs` rows over semi-open file counts and rook activity flags. `scent init --layout v2` builds a 909-row, 576-hidden template whose `activity` concept owns those rows with 64 hidden units, while the v1 default stays at 901 rows and 512 hidden. The C++ evaluator and Python trainer and validator extract the same rows, `scent schema` prints both layouts and `schema_parity.py` checks both, and motif networks fall back to stateless evaluation so accumulator updates stay exact. Format tests cover the v2 layout, round trip, handcrafted parity, and active motif scoring; a one-epoch trainer smoke run and `validate.py` run on the v2 template both completed.
+
 ## 0.5.9
 
 ### Added
@@ -12,7 +18,7 @@ All notable changes to Arsenic are recorded here. Entries follow the version at 
 
 ### Changed
 
-- SCENT v2 work begins with quantization drift control and the residual analyzer; the motif feature bank, concept ledger, dynamic feature records, anchor provider, and endgame pipeline remain next.
+- SCENT v2 work begins with quantization drift control, the residual analyzer, and the activity motif feature group; the remaining motif feature bank rows, dynamic feature records, anchor provider, and endgame pipeline remain next.
 
 ## 0.5.8
 
