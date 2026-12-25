@@ -273,10 +273,6 @@ constexpr bool is_positive_ray(int dir) noexcept {
          (kRayDeltas[dir][1] == 0 && kRayDeltas[dir][0] > 0);
 }
 
-constexpr bool is_diagonal_ray(int dir) noexcept {
-  return kRayDeltas[dir][0] != 0 && kRayDeltas[dir][1] != 0;
-}
-
 constexpr std::array<Bitboard, 64 * 8> make_rays() noexcept {
   std::array<Bitboard, 64 * 8> rays{};
   for (int square = 0; square < 64; ++square) {

@@ -22,8 +22,6 @@ namespace axcp {
 
 namespace {
 
-constexpr std::uint32_t kAllSymbols = 0xFFFFFFFFu;
-
 bool always_allowed(std::uint32_t) { return true; }
 
 class BitWriter {

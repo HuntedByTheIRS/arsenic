@@ -22,9 +22,6 @@ using types::Square;
 
 constexpr std::size_t kHeaderSize = kMagicSize + 3 * sizeof(std::uint32_t);
 constexpr std::size_t kDualHeaderSize = kHeaderSize + 2 * sizeof(std::uint32_t);
-constexpr std::size_t kV5HeaderSize =
-    kDualHeaderSize + sizeof(std::uint32_t) +
-    static_cast<std::size_t>(kKingBucketLayoutSize);
 // A 16-bucket 1024-wide network is about 25 MB; the cap leaves room for
 // future versions while keeping a hostile length field from forcing a huge
 // allocation.

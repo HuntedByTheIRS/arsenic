@@ -48,7 +48,7 @@ def main() -> int:
     extra_ldflags = os.environ.get("EXTRA_LDFLAGS", "")
 
     jobs = jobs_module.JobsOptions()
-    pgo = pgo_module.PgoOptions()
+    pgo = pgo_module.PgoOptions(clang="clang" in first_line)
     use_sanitizers = False
     use_native = False
     check_only = False

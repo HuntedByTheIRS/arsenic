@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -2490,12 +2491,15 @@ Result run_deepening(const position::Position& position, const Limits& limits,
                      const InfoCallback& info, bool report_info,
                      std::atomic<std::uint64_t>* shared_nodes = nullptr,
                      Stats* stats = nullptr) {
-  Searcher searcher(eval, limits.max_nodes, limits.max_time_ms,
-                    limits.stop_flag, limits.ponderhit_flag,
-                    limits.search_moves, limits.history_keys, shared_stop,
-                    variant, shared_nodes,                    limits.root_bonus_moves,
-                    limits.root_ordering_bonus, limits.root_extended_moves,
-                    limits.tuning, limits.plan, limits.skeleton_eval, stats);
+  // The searcher holds several hundred kilobytes of caches. Keeping it on the
+  // heap avoids overflowing worker thread stacks, which default to 512 KiB on
+  // macOS.
+  auto searcher = std::make_unique<Searcher>(
+      eval, limits.max_nodes, limits.max_time_ms, limits.stop_flag,
+      limits.ponderhit_flag, limits.search_moves, limits.history_keys,
+      shared_stop, variant, shared_nodes, limits.root_bonus_moves,
+      limits.root_ordering_bonus, limits.root_extended_moves, limits.tuning,
+      limits.plan, limits.skeleton_eval, stats);
   EvalNodeGuard root_guard(eval, position);
   Result result;
   result.best_move = fallback_best;
@@ -2515,7 +2519,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     Score score = 0;
     bool completed = false;
     if (depth == 1 || prev_score > kMateBound || prev_score < -kMateBound) {
-      completed = searcher.search_root(position, depth, -kInfinity, kInfinity,
+      completed = searcher->search_root(position, depth, -kInfinity, kInfinity,
                                        best, score);
     } else {
       const Score kInitialDelta =
@@ -2524,9 +2528,9 @@ Result run_deepening(const position::Position& position, const Limits& limits,
       Score alpha = std::max(-kInfinity, prev_score - delta);
       Score beta = std::min(kInfinity, prev_score + delta);
       for (int attempt = 0;; ++attempt) {
-        completed = searcher.search_root(position, depth, alpha, beta, best,
+        completed = searcher->search_root(position, depth, alpha, beta, best,
                                          score);
-        if (!completed || searcher.stopped()) {
+        if (!completed || searcher->stopped()) {
           break;
         }
         const bool fail_low = score <= alpha && alpha > -kInfinity;
@@ -2549,16 +2553,16 @@ Result run_deepening(const position::Position& position, const Limits& limits,
         beta = kInfinity;
       }
     }
-    if (searcher.stopped() || !completed || best.is_null()) {
+    if (searcher->stopped() || !completed || best.is_null()) {
       break;
     }
     result.best_move = best;
     result.score = score;
     result.depth = depth;
-    result.seldepth = searcher.seldepth();
-    result.nodes = searcher.total_nodes();
-    result.nps = searcher.nps();
-    result.pv = searcher.pv();
+    result.seldepth = searcher->seldepth();
+    result.nodes = searcher->total_nodes();
+    result.nps = searcher->nps();
+    result.pv = searcher->pv();
     const bool same_best = have_previous && best == previous_best;
     if (same_best) {
       ++stable_iterations;
@@ -2567,7 +2571,7 @@ Result run_deepening(const position::Position& position, const Limits& limits,
     }
     const int soft_factor = soft_time_factor_permille(
         stable_iterations, have_previous, score, previous_score,
-        searcher.root_best_share_permille());
+        searcher->root_best_share_permille());
     const std::uint64_t soft_limit =
         limits.soft_time_ms * static_cast<std::uint64_t>(soft_factor) / 1000;
     if (report_info && info) {
@@ -2592,19 +2596,19 @@ Result run_deepening(const position::Position& position, const Limits& limits,
         break;
       }
     }
-    if (!searcher.is_pondering() && searcher.out_of_time()) {
+    if (!searcher->is_pondering() && searcher->out_of_time()) {
       break;
     }
-    if (!searcher.is_pondering() && limits.soft_time_ms > 0 &&
-        searcher.elapsed_ms() >= soft_limit) {
+    if (!searcher->is_pondering() && limits.soft_time_ms > 0 &&
+        searcher->elapsed_ms() >= soft_limit) {
       break;
     }
   }
-  if (searcher.is_pondering()) {
-    searcher.wait_for_ponderhit();
+  if (searcher->is_pondering()) {
+    searcher->wait_for_ponderhit();
   }
-  result.nodes = searcher.total_nodes();
-  result.nps = searcher.nps();
+  result.nodes = searcher->total_nodes();
+  result.nps = searcher->nps();
   return result;
 }
 
