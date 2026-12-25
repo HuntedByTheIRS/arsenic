@@ -27,6 +27,7 @@ The CLI is written to `build/tact/tact`.
 
 ```bash
 build/tact/tact init --out default.tact
+build/tact/tact init --out multi.tact --hidden 64 --heads 3
 build/tact/tact inspect --net default.tact
 build/tact/tact trace --net default.tact "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 build/tact/tact eval --net default.tact "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -37,6 +38,6 @@ A zero network evaluates to zero. Trained networks are written by the exporter p
 
 ## Status
 
-Implemented in v1: format v1 codec with structural validation, file size cap, and checksum, four v1 feature extractors, dual-perspective reference evaluation, exact additive head trace with folded runtime head, reference row-diff incremental stack, calibration table, CLI, C++ tests, CLI tests, and Python schema parity.
+Implemented in v1: format v1 codec with structural validation, a 2.92 MB file size cap, and checksum, four v1 feature extractors, dual-perspective reference evaluation with content-fingerprint rebinding, exact additive head trace with folded runtime head, reference row-diff incremental stack, calibration table with validation, CLI including multi-head `init`, C++ tests, CLI and golden-byte tests, and Python schema parity.
 
-Planned: trainer export, SIMD kernels and leaf benchmarks, extra feature groups, truth or endgame heads, regime experts, and engine integration.
+Planned: trainer export with measured quantization drift, SIMD kernels and leaf benchmarks, king-bucket input conditioning, extra feature groups, truth or endgame heads, regime experts, and engine integration. TACT v1 cannot load the embedded v5 TROXNNUE network and has no measured leaf speed or playing strength against it; it is a reference prototype, not a replacement yet.

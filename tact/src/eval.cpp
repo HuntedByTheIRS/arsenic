@@ -25,6 +25,78 @@ std::int32_t activate_accumulator(std::int32_t value) noexcept {
   return clamped * clamped;
 }
 
+std::uint32_t fnv1a_feed(std::uint32_t hash, const void* data,
+                         std::size_t size) noexcept {
+  const auto* bytes = static_cast<const std::uint8_t*>(data);
+  for (std::size_t index = 0; index < size; ++index) {
+    hash ^= bytes[index];
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
+std::uint32_t binding_fingerprint(const Network& network) noexcept {
+  std::uint32_t hash = 2166136261u;
+  const auto feed_scalar = [&hash](auto value) {
+    hash = fnv1a_feed(hash, &value, sizeof(value));
+  };
+  feed_scalar(network.format_version);
+  feed_scalar(network.flags);
+  feed_scalar(network.bucket_rule);
+  feed_scalar(network.eval_scale_q8);
+  feed_scalar(network.output_buckets);
+  feed_scalar(network.hidden);
+  feed_scalar(network.input_rows);
+  const auto feed_size = [&feed_scalar](std::size_t size) {
+    const std::uint64_t wide = static_cast<std::uint64_t>(size);
+    feed_scalar(wide);
+  };
+  feed_size(network.feature_groups.size());
+  feed_size(network.heads.size());
+  feed_size(network.calibration.size());
+  feed_size(network.feature_weights.size());
+  feed_size(network.feature_bias.size());
+  feed_size(network.output_weights.size());
+  feed_size(network.output_bias.size());
+  for (const FeatureGroup& group : network.feature_groups) {
+    feed_scalar(group.extractor_id);
+    feed_scalar(group.extractor_version);
+    feed_scalar(group.row_offset);
+    feed_scalar(group.row_count);
+  }
+  for (const Head& head : network.heads) {
+    hash = fnv1a_feed(hash, head.name.data(), head.name.size());
+    feed_scalar(head.flags);
+    feed_scalar(head.reserved);
+  }
+  for (const CalibrationPoint& point : network.calibration) {
+    feed_scalar(point.score_cp);
+    feed_scalar(point.win_permille);
+    feed_scalar(point.reserved);
+  }
+  if (!network.feature_weights.empty()) {
+    hash = fnv1a_feed(hash, network.feature_weights.data(),
+                      network.feature_weights.size() *
+                          sizeof(network.feature_weights.front()));
+  }
+  if (!network.feature_bias.empty()) {
+    hash = fnv1a_feed(hash, network.feature_bias.data(),
+                      network.feature_bias.size() *
+                          sizeof(network.feature_bias.front()));
+  }
+  if (!network.output_weights.empty()) {
+    hash = fnv1a_feed(hash, network.output_weights.data(),
+                      network.output_weights.size() *
+                          sizeof(network.output_weights.front()));
+  }
+  if (!network.output_bias.empty()) {
+    hash = fnv1a_feed(hash, network.output_bias.data(),
+                      network.output_bias.size() *
+                          sizeof(network.output_bias.front()));
+  }
+  return hash;
+}
+
 std::int32_t score_from_raw(std::int64_t raw_total,
                             std::uint32_t eval_scale_q8) noexcept {
   const std::int64_t denominator =
@@ -162,6 +234,8 @@ int output_bucket(const Network& network,
 struct IncrementalEvaluator::Impl {
   const Network* network = nullptr;
   bool valid = false;
+  bool has_fingerprint = false;
+  std::uint32_t fingerprint = 0;
   std::string error;
   std::vector<std::int32_t> folded_weights;
   std::vector<std::int64_t> folded_bias;
@@ -177,6 +251,8 @@ struct IncrementalEvaluator::Impl {
 
   void bind(const Network& net) {
     network = &net;
+    fingerprint = binding_fingerprint(net);
+    has_fingerprint = true;
     stack.clear();
     folded_weights.clear();
     folded_bias.clear();
@@ -212,7 +288,8 @@ struct IncrementalEvaluator::Impl {
   }
 
   void ensure_bound(const Network& net) {
-    if (network != &net) {
+    const std::uint32_t current = binding_fingerprint(net);
+    if (!has_fingerprint || network != &net || fingerprint != current) {
       bind(net);
     }
   }
@@ -220,12 +297,18 @@ struct IncrementalEvaluator::Impl {
   const std::int32_t* accumulator_for(
       const Network& net, const trioxide::position::Position& position) {
     ensure_bound(net);
+    if (!valid) {
+      return nullptr;
+    }
     if (!stack.empty() && same_position(stack.back().position, position)) {
+      error.clear();
       return stack.back().acc.data();
     }
     if (!compute_accumulator(net, position, scratch_acc.data())) {
+      error = "active row extraction failed";
       return nullptr;
     }
+    error.clear();
     return scratch_acc.data();
   }
 };
@@ -250,10 +333,12 @@ void IncrementalEvaluator::push_root(
     return;
   }
   impl_->stack.clear();
+  impl_->error.clear();
   Impl::Frame frame;
   frame.position = position;
   if (!extract_active_rows(network, position, true, frame.white_rows) ||
       !extract_active_rows(network, position, false, frame.black_rows)) {
+    impl_->error = "active row extraction failed";
     return;
   }
   const std::size_t hidden = network.hidden;
@@ -286,8 +371,10 @@ void IncrementalEvaluator::push_child(
   frame.position = position;
   if (!extract_active_rows(network, position, true, frame.white_rows) ||
       !extract_active_rows(network, position, false, frame.black_rows)) {
+    impl_->error = "active row extraction failed";
     return;
   }
+  impl_->error.clear();
   frame.acc = parent.acc;
   const std::size_t hidden = network.hidden;
   const std::array<const ActiveRows*, 2> old_rows = {&parent.white_rows,
@@ -421,8 +508,8 @@ std::string format_trace(const Network& network, const EvaluationTrace& trace) {
 }
 
 std::optional<std::int32_t> calibrate(const Network& network,
-                                      std::int32_t score_cp) noexcept {
-  if (network.calibration.empty()) {
+                                      std::int32_t score_cp) {
+  if (!validate(network).valid || network.calibration.empty()) {
     return std::nullopt;
   }
   const auto& points = network.calibration;

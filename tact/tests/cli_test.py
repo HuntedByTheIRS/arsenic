@@ -54,6 +54,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert "input_rows 909" in inspected and "hidden 64" in inspected, inspected
     assert "extractor 4 v1 rows 901..908" in inspected, inspected
 
+    multi = root / "multi.tact"
+    output = run("init", "--out", str(multi), "--hidden", "8", "--heads", "3")
+    assert "3 heads" in output, output
+    inspected = run("inspect", "--net", str(multi))
+    assert "hidden 8" in inspected and "  head2 flags=0" in inspected, inspected
+    trace = run("trace", "--net", str(multi), start)
+    assert "heads=3" in trace and "head0" in trace and "head2" in trace, trace
+    run("init", "--heads", "0", "--out", str(root / "bad_heads.tact"), expect=2)
+    run("init", "--heads", "64", "--out", str(root / "bad_heads2.tact"), expect=2)
+
     run(
         "init",
         "--out",

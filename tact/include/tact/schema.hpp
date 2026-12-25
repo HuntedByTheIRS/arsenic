@@ -50,7 +50,7 @@ inline constexpr std::uint32_t kMaxFeatureGroups = 64;
 inline constexpr std::uint32_t kMaxHeads = 32;
 inline constexpr std::uint32_t kMaxCalibrationPoints = 1024;
 inline constexpr std::uint32_t kMaxEvalScaleQ8 = 1'000'000;
-inline constexpr std::int32_t kMaxScoreCp = 32000;
+inline constexpr std::int32_t kMaxScoreCp = 28000;
 
 inline constexpr std::size_t kHeaderBytes = 64;
 inline constexpr std::size_t kFeatureGroupBytes = 16;
@@ -64,7 +64,7 @@ inline constexpr std::size_t kMaxFileBytes =
     static_cast<std::size_t>(kMaxHeads) * kHeadBytes +
     static_cast<std::size_t>(kMaxCalibrationPoints) *
         kCalibrationPointBytes +
-    static_cast<std::size_t>(kMaxInputRows) * kMaxHidden *
+    static_cast<std::size_t>(kActivityInputRows) * kMaxHidden *
         sizeof(std::int16_t) +
     static_cast<std::size_t>(kMaxHidden) * sizeof(std::int16_t) +
     static_cast<std::size_t>(kMaxHeads) * kMaxOutputBuckets * 2u *

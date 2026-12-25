@@ -33,6 +33,7 @@ void print_usage(std::ostream& out) {
       << "  --net FILE       network file for inspect, trace, eval, calibrate\n"
       << "  --out FILE       output path for init\n"
       << "  --hidden N       hidden width for init (default 512)\n"
+      << "  --heads N        output head count for init (default 1)\n"
       << "  --layout v1|v2   base layout or base plus activity motifs (default v1)\n"
       << "  --calibration LIST  score:permille pairs for init\n"
       << "  --score N        score in centipawns for calibrate\n";
@@ -131,6 +132,7 @@ std::string join_fen(const std::vector<std::string>& args) {
 int command_init(const std::vector<std::string>& args) {
   std::string output;
   std::uint32_t hidden = 512;
+  std::uint32_t heads = 1;
   std::string layout = "v1";
   std::vector<tact::CalibrationPoint> calibration;
   for (std::size_t index = 0; index < args.size(); ++index) {
@@ -144,6 +146,12 @@ int command_init(const std::vector<std::string>& args) {
       if (index + 1 >= args.size() || !parse_u32(args[++index], hidden) ||
           hidden == 0 || hidden > tact::schema::kMaxHidden) {
         std::cerr << "invalid hidden width\n";
+        return 2;
+      }
+    } else if (args[index] == "--heads") {
+      if (index + 1 >= args.size() || !parse_u32(args[++index], heads) ||
+          heads == 0 || heads > tact::schema::kMaxHeads) {
+        std::cerr << "invalid head count\n";
         return 2;
       }
     } else if (args[index] == "--layout") {
@@ -172,7 +180,7 @@ int command_init(const std::vector<std::string>& args) {
     return 2;
   }
   tact::Network network =
-      tact::make_default_network(hidden, layout == "v2", 1);
+      tact::make_default_network(hidden, layout == "v2", heads);
   network.calibration = calibration;
   const auto report = tact::validate(network);
   if (!report.valid) {
@@ -186,7 +194,8 @@ int command_init(const std::vector<std::string>& args) {
   std::cout << "wrote " << output << " ("
             << tact::serialized_size(network) << " bytes, "
             << network.feature_groups.size() << " feature groups, "
-            << network.input_rows << " rows, " << hidden << " hidden)\n";
+            << network.input_rows << " rows, " << hidden << " hidden, "
+            << network.heads.size() << " heads)\n";
   return 0;
 }
 

@@ -28,10 +28,10 @@ int output_bucket(const Network& network,
                   const trioxide::position::Position& position) noexcept;
 
 // Dual-perspective evaluator. The folded output head is cached on bind; the
-// weighted score is the exact sum of the named head terms in a trace. The
-// network must pass validate() and must not be mutated while bound; call bind
-// again after changing weights. One evaluator is not thread-safe; keep one per
-// search thread.
+// weighted score is the exact sum of the named head terms in a trace. Calls
+// recompute a content fingerprint and rebind when the network pointer or
+// contents change, clearing the stack on rebind. One evaluator is not
+// thread-safe; keep one per search thread.
 class IncrementalEvaluator {
  public:
   IncrementalEvaluator();
@@ -70,8 +70,8 @@ EvaluationTrace evaluate_trace(const Network& network,
 std::string format_trace(const Network& network, const EvaluationTrace& trace);
 
 // Piecewise-linear interpolated win probability in permille, or nullopt when
-// the network has no calibration table.
+// the network fails validation or has no calibration table.
 std::optional<std::int32_t> calibrate(const Network& network,
-                                      std::int32_t score_cp) noexcept;
+                                      std::int32_t score_cp);
 
 }  // namespace tact

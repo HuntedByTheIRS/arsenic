@@ -49,6 +49,14 @@ int main() {
   using namespace tact;
   std::string error;
 
+  const auto fnv_of = [](std::string_view text) {
+    return fnv1a(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+  };
+  check(fnv_of("") == 0x811c9dc5u, "FNV-1a empty vector");
+  check(fnv_of("a") == 0xe40c292cu, "FNV-1a single byte");
+  check(fnv_of("foobar") == 0xbf9cf968u, "FNV-1a foobar vector");
+
   const Network base = make_default_network();
   check(validate(base).valid, "default network validates");
   check(base.format_version == schema::kFormatVersion, "format version");
@@ -291,6 +299,19 @@ int main() {
   std::vector<std::uint8_t> too_large(schema::kMaxFileBytes + 1, 0);
   check(!deserialize(too_large, &error).has_value(),
         "oversized file rejected before parsing");
+  const std::filesystem::path oversized_path =
+      std::filesystem::temp_directory_path() /
+      ("tact_oversized_test_" + std::to_string(std::rand()) + ".tact");
+  {
+    std::ofstream oversized(oversized_path, std::ios::binary | std::ios::trunc);
+    oversized.write(reinterpret_cast<const char*>(too_large.data()),
+                    static_cast<std::streamsize>(too_large.size()));
+  }
+  error.clear();
+  check(!load(oversized_path.string(), &error).has_value() &&
+            error.find("exceeds") != std::string::npos,
+        "oversized file rejected by load before reading contents");
+  std::filesystem::remove(oversized_path);
 
   Network hidden_zero = make_default_network();
   hidden_zero.hidden = 0;

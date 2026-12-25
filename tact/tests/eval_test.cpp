@@ -441,6 +441,74 @@ int main() {
           "rebinding a valid network clears the error");
   }
 
+  {
+    ActiveRows rows;
+    bool ok = true;
+    for (std::uint32_t index = 0; index < schema::kMaxActiveRows; ++index) {
+      ok = rows.push(index) && ok;
+    }
+    check(ok && rows.count == schema::kMaxActiveRows,
+          "active rows fill to the limit");
+    check(!rows.push(schema::kMaxActiveRows) &&
+              rows.count == schema::kMaxActiveRows,
+          "active rows reject overflow without changing the count");
+  }
+
+  {
+    Network network = make_tiny(1, 1, 1);
+    network.feature_bias[0] = 255;
+    set_output(network, 0, 0, 0, 0, 64);
+    check(evaluate(network, *start) == 400, "binding test baseline");
+    IncrementalEvaluator evaluator;
+    evaluator.push_root(network, *start);
+    check(evaluator.depth() == 1 &&
+              evaluator.evaluate(network, *start) == 400,
+          "bound evaluation matches the baseline");
+    set_output(network, 0, 0, 0, 0, 0);
+    network.output_bias[0] = 1'040'400;
+    check(evaluate(network, *start) == 100,
+          "stateless evaluation reflects mutation");
+    check(evaluator.evaluate(network, *start) == 100,
+          "in-place mutation triggers a rebind");
+    check(evaluator.depth() == 0, "rebind clears the stale stack");
+    check(evaluator.valid(), "rebind after mutation stays valid");
+  }
+
+  {
+    Network reordered = make_default_network(2, false, 1);
+    reordered.feature_groups = {
+        {schema::kExtractorPieceCount, 1, 0, schema::kPieceCountRows},
+        {schema::kExtractorSideToMove, 1, 132, schema::kSideToMoveRows},
+        {schema::kExtractorPieceSquare, 1, 133, schema::kPieceSquareRows},
+    };
+    reordered.output_bias.assign(8, 1'040'400);
+    check(validate(reordered).valid, "reordered layout validates for eval");
+    check(evaluate(reordered, *start) == 100,
+          "reordered layout evaluates with table-driven dispatch");
+    const EvaluationTrace trace = evaluate_trace(reordered, *start);
+    check(trace.heads.size() == 1 && trace.score == 100,
+          "reordered layout trace works");
+  }
+
+  {
+    Network bad_calibration = make_default_network(4);
+    bad_calibration.calibration = {{0, 600, 0}, {100, 500, 0}};
+    check(!calibrate(bad_calibration, 50).has_value(),
+          "calibrate rejects a decreasing table");
+    Network short_weights = make_default_network(4);
+    short_weights.calibration = {{0, 500, 0}, {100, 600, 0}};
+    short_weights.feature_weights.pop_back();
+    check(!calibrate(short_weights, 50).has_value(),
+          "calibrate rejects an invalid network");
+    Network rounding = make_default_network(4);
+    rounding.calibration = {{-1000, 100, 0}, {0, 501, 0}};
+    check(calibrate(rounding, -500) == 301,
+          "calibration rounds half up");
+    rounding.calibration = {{-1000, 100, 0}, {-500, 200, 0}};
+    check(calibrate(rounding, -750) == 150,
+          "calibration interpolates negative scores");
+  }
+
   if (failures != 0) {
     std::cerr << failures << " check(s) failed\n";
     return 1;

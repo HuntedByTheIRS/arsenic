@@ -219,7 +219,9 @@ std::size_t serialized_size(const Network& network) noexcept {
   return static_cast<std::size_t>(total + schema::kChecksumBytes);
 }
 
-ValidationReport validate(const Network& network) {
+namespace {
+
+ValidationReport check_metadata(const Network& network) {
   ValidationReport report;
   auto invalid = [&](std::string message) {
     report.valid = false;
@@ -342,6 +344,22 @@ ValidationReport validate(const Network& network) {
       }
     }
   }
+  report.valid = true;
+  return report;
+}
+
+}  // namespace
+
+ValidationReport validate(const Network& network) {
+  ValidationReport report = check_metadata(network);
+  if (!report.valid) {
+    return report;
+  }
+  auto invalid = [&](std::string message) {
+    report.valid = false;
+    report.error = std::move(message);
+    return report;
+  };
   const std::uint64_t feature_count =
       static_cast<std::uint64_t>(network.input_rows) * network.hidden;
   const std::uint64_t output_count =
@@ -460,6 +478,19 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
     fail(error, "unsupported TACT format version");
     return std::nullopt;
   }
+  if (network.flags != 0) {
+    fail(error, "header flags must be zero");
+    return std::nullopt;
+  }
+  if (network.bucket_rule != schema::kBucketRulePieceCount) {
+    fail(error, "unsupported bucket rule");
+    return std::nullopt;
+  }
+  if (network.eval_scale_q8 == 0 ||
+      network.eval_scale_q8 > schema::kMaxEvalScaleQ8) {
+    fail(error, "eval scale out of range");
+    return std::nullopt;
+  }
   if (group_count == 0 || group_count > schema::kMaxFeatureGroups) {
     fail(error, "feature group count out of range");
     return std::nullopt;
@@ -483,9 +514,6 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
     fail(error, "output bucket count out of range");
     return std::nullopt;
   }
-  network.feature_groups.resize(group_count);
-  network.heads.resize(head_count);
-  network.calibration.resize(calibration_count);
   const std::uint64_t expected =
       static_cast<std::uint64_t>(schema::kHeaderBytes) +
       static_cast<std::uint64_t>(group_count) * schema::kFeatureGroupBytes +
@@ -512,6 +540,9 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
     fail(error, "TACT checksum mismatch");
     return std::nullopt;
   }
+  network.feature_groups.resize(group_count);
+  network.heads.resize(head_count);
+  network.calibration.resize(calibration_count);
   Reader reader(bytes.subspan(schema::kHeaderBytes,
                              bytes.size() - schema::kHeaderBytes - 4));
   bool parsed = true;
@@ -531,6 +562,11 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
   }
   if (!parsed) {
     fail(error, "truncated TACT metadata");
+    return std::nullopt;
+  }
+  const ValidationReport metadata = check_metadata(network);
+  if (!metadata.valid) {
+    fail(error, metadata.error);
     return std::nullopt;
   }
   const std::size_t feature_count =

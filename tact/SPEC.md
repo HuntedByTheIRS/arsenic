@@ -32,7 +32,7 @@ Constants:
 | `kQuantOutput` | 64 |
 | `kScoreDenominator` | 255 * 255 * 64 * 256 = 1,065,369,600 |
 | default `eval_scale_q8` | 400 * 256 = 102,400 |
-| maximum score | 32,000 cp absolute |
+| maximum score | 28,000 cp absolute |
 
 Given a position and a validated network:
 
@@ -47,7 +47,7 @@ Given a position and a validated network:
 
    All products and sums are exact integers. `output_bias` is stored in raw units.
 7. `raw_total = sum_h raw_h`.
-8. `score = clamp(trunc_toward_zero(raw_total * eval_scale_q8 / kScoreDenominator), -32000, 32000)`.
+8. `score = clamp(trunc_toward_zero(raw_total * eval_scale_q8 / kScoreDenominator), -28000, 28000)`.
 
 The default scale gives `score = raw_total / 10404` before clamping. `output_bias` is stored in raw units: a 1 cp contribution at the default scale is 10,404 raw units.
 
@@ -72,7 +72,7 @@ For a bucket `b`, the folded output weight is `sum_h W[h, b, p, i]` in a wider i
 
 ## Feature groups
 
-Feature groups are versioned extractors placed by the feature group table. Groups must be contiguous, start at row 0, and cover `input_rows` exactly. The table supplies each group's offset, so group order is free as long as validation rules pass; the default layouts use the order below. Each valid v1 layout contains exactly one piece-square group, one piece-count group, and one side-to-move group, and at most one activity-motifs group. Active row ids within one perspective must be unique. Supported extractor versions in v1:
+Feature groups are versioned extractors placed by the feature group table. Groups must be contiguous, start at row 0, and cover `input_rows` exactly. The table supplies each group's offset, so group order is free as long as validation rules pass; the default layouts use the order below. Active row ids within one perspective must be unique. Supported extractor versions in v1:
 
 | id | name | version | local rows | notes |
 | --- | --- | --- | --- | --- |
@@ -81,7 +81,7 @@ Feature groups are versioned extractors placed by the feature group table. Group
 | 3 | side-to-move | 1 | 1 | moving-perspective tempo row |
 | 4 | activity-motifs | 1 | 8 | semi-open file and rook semi-open rows |
 
-Every valid layout for v1 contains exactly one piece-square group, one piece-count group, and one side-to-move group, and may contain the activity-motifs group. A future extractor gets a new id and version in the group table. An old loader that does not know the id must reject the network with an unsupported extractor error. Adding an extractor also requires updating the C++ extractor dispatch, validation registry, schema JSON, and Python schema constants; it is versioned rather than hot-pluggable.
+Every valid layout for v1 contains exactly one piece-square group, one piece-count group, and one side-to-move group, and may contain the activity-motifs group, so the only valid v1 row counts are 901 and 909 even though the header field range is wider. A future extractor gets a new id and version in the group table. An old loader that does not know the id must reject the network with an unsupported extractor error. Adding an extractor also requires updating the C++ extractor dispatch, validation registry, schema JSON, and Python schema constants; it is versioned rather than hot-pluggable.
 
 ### Piece-square rows
 
@@ -114,7 +114,7 @@ One row at the group offset is active only in the perspective whose color is to 
 
 ### Activity motif rows
 
-For the own side and then the enemy side, count files with no pawn of that color. Let `bucket = min(semi_open_files, 2)`. Emit `local = side * 3 + bucket`. If that color has a rook on a semi-open file, emit `local = 6 + side`. The default offset is 901, so the group occupies rows 901..908. At most four rows are active from this group.
+For the own side and then the enemy side, count files with no pawn of that color. This includes fully open files; open and semi-open files are not distinguished. Let `bucket = min(semi_open_files, 2)`. Emit `local = side * 3 + bucket`. If that color has a rook on a semi-open file, emit `local = 6 + side`. The default offset is 901, so the group occupies rows 901..908. At most four rows are active from this group.
 
 The maximum active row count for one perspective across the v1 groups is 32 piece rows + 12 count rows + 1 side-to-move row + 4 activity rows = 49, below the fixed `kMaxActiveRows = 64`. A future extractor that can exceed the cap must be added with a new format version or an explicit budget change.
 
@@ -159,7 +159,7 @@ Given `score`:
   `left.win_permille + round((score - left.score_cp) * (right.win_permille - left.win_permille) / (right.score_cp - left.score_cp))`
   with nearest rounding, half up.
 
-The table maps centipawn scores to win probability in permille. It is fitted on held-out game outcomes and is not part of the raw score calculation. Networks without the flag carry an empty table.
+The table maps centipawn scores to win probability in permille. It is fitted on held-out game outcomes and is not part of the raw score calculation. A zero calibration count means no table.
 
 ## Binary file format v1
 
@@ -241,7 +241,7 @@ The expected file size is:
 
 ### Extension policy
 
-The v1 header reserves bytes 48..63 and requires `flags` to be zero. Adding a head, feature group, output bucket, or calibration point within the v1 limits needs no format version bump, provided the extractor registry and head flags stay compatible. Adding a new feature extractor uses a new extractor id or version in the group table; implementations that do not support it reject the file cleanly. Optional semantics that are not in v1, including head flags, truth or WDL heads, regime experts, and soft gates, require a format version bump.
+The v1 header reserves bytes 48..63 and requires `flags` to be zero. Adding a head, output bucket, or calibration point within the v1 limits needs no format version bump. Adding a feature group means adding a new extractor id or version in the group table, updating the v1 validation registry, and raising the input-row and active-row budgets if needed; readers that do not support the new extractor reject the file cleanly. Optional semantics that are not in v1, including head flags, truth or WDL heads, regime experts, and soft gates, require a format version bump. TACT v1 cannot encode king-bucket input conditioning or the embedded v5 NNUE layout; that requires a later format version and new extractors.
 
 ## Evaluator API
 
@@ -249,8 +249,9 @@ The v1 header reserves bytes 48..63 and requires `flags` to be zero. Adding a he
 
 `IncrementalEvaluator` binds a network, caches folded output weights and biases, and maintains a stack of position frames with per-perspective active rows and accumulators.
 
-- `bind` validates the network, builds the folded head, clears the stack, and records the validation error on failure. The network must not be mutated while bound; call `bind` again after changing weights.
-- `valid` reports whether the last bound network passed validation, and `error` holds the reason on failure.
+- `bind` validates the network, builds the folded head, clears the stack, and records the validation error on failure.
+- `valid` reports whether the last bound network passed validation, and `error` holds the last validation or extraction error.
+- Evaluator calls compute a content fingerprint and rebind when the network pointer or contents change; a rebind clears the stack, so in-place mutation is detected instead of using stale folded weights.
 - `push_root` clears the stack and appends a frame built from scratch.
 - `push_child` copies the top frame and applies row additions and removals for the changed position. It does not need a move and handles captures, promotions, castling, and en passant. It is a reference row-diff update with frame copies and board rescans, not a move-delta accumulator for search speed.
 - `pop` removes the top frame.
@@ -267,7 +268,7 @@ One evaluator is not thread-safe. Keep one per search thread. The stateless free
 
 `build/tact/tact` supports:
 
-- `init --out FILE [--hidden N] [--layout v1|v2] [--calibration LIST]`: write a zero network with the default layout and optional `score:permille` calibration points.
+- `init --out FILE [--hidden N] [--heads N] [--layout v1|v2] [--calibration LIST]`: write a zero network with the default layout, optional head count, and optional `score:permille` calibration points.
 - `inspect --net FILE`: print header fields, feature groups, heads, calibration points, and weight counts.
 - `trace --net FILE FEN`: print the additive head trace and, when present, the calibrated win probability.
 - `eval --net FILE FEN`: print the side-to-move score in centipawns.

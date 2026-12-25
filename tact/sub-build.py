@@ -87,6 +87,16 @@ def main() -> int:
                 f"{cli_script.as_posix()} | {binary}"
             )
             test_deps.append("run-tact-cli_test")
+        golden_script = tests_root / "golden_test.py"
+        if golden_script.is_file():
+            print("rule tact_golden_test")
+            print(f'  command = $python "$in" "{binary}"')
+            print("  description = RUN $in")
+            print(
+                f"build run-tact-golden_test: tact_golden_test "
+                f"{golden_script.as_posix()} | {binary}"
+            )
+            test_deps.append("run-tact-golden_test")
 
     if not test_deps:
         test_deps = [binary]
