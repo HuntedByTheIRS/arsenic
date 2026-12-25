@@ -34,10 +34,10 @@ build/tact/tact eval --net default.tact "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ
 build/tact/tact schema
 ```
 
-A zero network evaluates to zero. Trained networks are written by the exporter planned for a later change. Scores are from the side-to-move perspective.
+A zero network evaluates to zero. The reference PyTorch exporter and initial training results live in `tact/experiments/`; see `tact/experiments/TACT_RESULTS.md`. Scores are from the side-to-move perspective.
 
 ## Status
 
 Implemented in v1: format v1 codec with structural validation, a 2.92 MB file size cap, and checksum, four v1 feature extractors, dual-perspective reference evaluation with content-fingerprint rebinding, exact additive head trace with folded runtime head, reference row-diff incremental stack, calibration table with validation, CLI including multi-head `init`, C++ tests, CLI and golden-byte tests, and Python schema parity.
 
-Planned: trainer export with measured quantization drift, SIMD kernels and leaf benchmarks, king-bucket input conditioning, extra feature groups, truth or endgame heads, regime experts, and engine integration. TACT v1 cannot load the embedded v5 TROXNNUE network and has no measured leaf speed or playing strength against it; it is a reference prototype, not a replacement yet.
+Planned: engine-side export integration with a decided drift threshold, SIMD kernels and leaf benchmarks, king-bucket input conditioning, extra feature groups, truth or endgame heads, regime experts, and engine integration. A reference PyTorch exporter, QAT training harness, and initial results are in `tact/experiments/`. TACT v1 cannot load the embedded v5 TROXNNUE network and has no measured leaf speed or playing strength against it; it is a reference prototype, not a replacement yet.

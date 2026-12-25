@@ -2,7 +2,7 @@
 
 ## Status
 
-TACT v1 is a scalar reference evaluator library, CLI, and binary format. This document describes the v1 format and the reference evaluator that the `tact` CLI and tests implement. Training export, SIMD kernels, engine integration, additional feature extractors, truth heads, and regime experts are planned and are not part of the v1 file format yet. The scalar reference is not a leaf benchmark and does not claim dense NNUE node rate.
+TACT v1 is a scalar reference evaluator library, CLI, and binary format. This document describes the v1 format and the reference evaluator that the `tact` CLI and tests implement. A reference PyTorch exporter and training harness live under `tact/experiments/`; SIMD kernels, engine integration, additional feature extractors, truth heads, and regime experts are planned and are not part of the v1 file format yet. The scalar reference is not a leaf benchmark and does not claim dense NNUE node rate.
 
 `tact/trace_schema.py` mirrors the C++ schema constants. `tact/tests/schema_parity.py` checks the JSON printed by `tact schema` against that module, and the C++ tests cover the codec, validation, evaluation, trace, incremental update, calibration, and CLI paths.
 
@@ -55,7 +55,7 @@ The reference computes step 8 without overflow as `q * scale + (r * scale) / kSc
 
 ### Quantization contract
 
-The exporter is planned, so this section defines the conversion from the float trainer convention to stored integers. Float convention: `acc_float = bias_float + sum(active row weights_float)`, `activation_float = clamp(acc_float, 0, 1)^2`, and `score_float = (eval_scale_q8 / 256) * sum_head(dot(activation_float, output_float[perspective]) + output_bias_float)`. Rounding is to nearest integer with ties away from zero. Each result saturates to the storage type instead of wrapping.
+This section defines the conversion from the float trainer convention to stored integers. Float convention: `acc_float = bias_float + sum(active row weights_float)`, `activation_float = clamp(acc_float, 0, 1)^2`, and `score_float = (eval_scale_q8 / 256) * sum_head(dot(activation_float, output_float[perspective]) + output_bias_float)`. Rounding is to nearest integer with ties away from zero. Each result saturates to the storage type instead of wrapping.
 
 | stored field | conversion | storage |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ The exporter is planned, so this section defines the conversion from the float t
 | `output_weights` | `round(output_float * 64)` | int16 |
 | `output_bias` | `round(output_bias_float * 255 * 255 * 64)` | int32 |
 
-These scales follow from `kQuantActivation = 255` and `kQuantOutput = 64`: `255 * acc_float` reproduces the integer accumulator, the square reproduces the activation scale, and the stated scale factors reproduce `raw_total` and `score`. The exporter must measure quantization drift between the float and integer outputs before export; no drift thresholds or exporter are implemented in v1.
+These scales follow from `kQuantActivation = 255` and `kQuantOutput = 64`: `255 * acc_float` reproduces the integer accumulator, the square reproduces the activation scale, and the stated scale factors reproduce `raw_total` and `score`. The reference exporter in `tact/experiments/tact_export.py` implements this mapping and measures raw-weight and snapped-grid drift; a fixed drift threshold is not decided yet.
 
 ### Folding and trace exactness
 
@@ -279,11 +279,11 @@ One evaluator is not thread-safe. Keep one per search thread. The stateless free
 
 The experiments behind this design used the public AXCP selfplay dataset with depth-6 handcrafted search labels and the 901-row SCENT feature layout. Dense weight decay 0.5, cosine learning-rate decay, batch size 4096, and fresh-validation checkpoint selection were strong defaults. HCE concept pretraining followed by score fine-tuning recovered the low-label advantage of runtime anchors without putting anchors on the leaf path. Disjoint feature ownership, runtime anchors, and residual clamps are not part of TACT. Those experiments predate the TACT side-to-move change and are design evidence rather than a TACT training run.
 
-A planned export path will map a trained dense trunk and linear concept heads into this format using the quantization contract above, add a calibration table fitted on held-out outcomes, and write head names for the trace. That exporter is not implemented in v1. The experiment scripts and result summary are kept under `tact/experiments/`; raw data and intermediate numpy files are not committed.
+The reference exporter in `tact/experiments/tact_export.py` maps a trained dense trunk and linear concept heads into this format using the quantization contract above and writes head names for the trace. Calibration-table export is not wired into that script yet. The experiment scripts and result summary are kept under `tact/experiments/`; raw data and intermediate numpy files are not committed.
 
 ## Planned work
 
-- Export tooling from the Python trainer into TACT v1.
+- Reproducible export workflow with a decided quantization-drift threshold; a reference exporter already lives in `tact/experiments/tact_export.py`.
 - SIMD row update and dual-output kernels with scalar parity tests and a leaf benchmark.
 - Additional feature extractors for pawn structure, king safety, threats, and mobility.
 - Optional truth or endgame heads and regime experts as a later format version.

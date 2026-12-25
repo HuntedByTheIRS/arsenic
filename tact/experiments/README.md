@@ -52,3 +52,7 @@ Caveats: only the 100k comparisons have three seeds. The 250k, 900k, and 3.29M c
 ```
 
 Current output: teacher fixed logloss 0.3911 and Brier 0.1248, fitted slope 2.2220 with logloss 0.3463 and Brier 0.1136; anchor sum fixed logloss 0.4213 and Brier 0.1352, fitted slope 2.2717 with logloss 0.3733 and Brier 0.1235. The fixed scale 400 is under-confident on this set and the fitted slope depends on the split and draw filter.
+
+## TACT layout experiments
+
+`prep_tact.py`, `tact_exp.py`, `tact_export.py`, `eval_tactnet.py`, `check_tactnet.py`, and `quant_scale.py` train and export TACT v1 and v2 layouts and verify exported TACTNET files against the C++ evaluator. Initial results, including QAT versus naive export and the v1 versus v2 comparison, are in [TACT_RESULTS.md](TACT_RESULTS.md); selected run JSONs are in `tact_runs/`.
