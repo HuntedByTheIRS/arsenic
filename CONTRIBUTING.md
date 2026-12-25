@@ -22,6 +22,7 @@ python3 build.py --native       # optimize for the host CPU
 python3 build.py ratsbane       # build only ratsbane
 python3 build.py arsenic        # build only arsenic
 python3 build.py axcp           # build only the AXCP position storage tool
+python3 build.py tact           # build only the TACT evaluator CLI and library
 python3 build.py --check        # check for warnings/errors, build nothing
 python3 build.py test           # build and run tests
 python3 build.py --check test   # check code, then build and run tests
@@ -57,6 +58,7 @@ engines/
     include/ratsbane/    Ratsbane-specific headers
   sub-build.py           emits Ninja rules for every engine
 axcp/                    AXCP position storage spec, library, CLI, model, and tests
+tact/                    TACT evaluator spec, library, CLI, format, and tests
 tools/                   NNUE tooling, match harness, book and opening generators
 ttest/                   Trioxide Test Flask application, worker, CLI, and tests
 STYLEGUIDE.md            code and file conventions
