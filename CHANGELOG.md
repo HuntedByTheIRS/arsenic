@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.6.2
+
+### Fixed
+
+- TACT v1 hardening (`9e0c984`): replaced pointer-identity caching with a content fingerprint that rebinds on network mutation and clears the stack; `calibrate` now validates the network and returns nullopt for invalid tables; `deserialize` validates header fields and metadata before allocating weight arrays; `kMaxFileBytes` now matches the actual maximum v1 layout size (2,923,332 bytes); score clamp lowered to 28,000 cp so evaluation cannot collide with the UCI mate threshold at 29,000; `init --heads` writes multi-head networks; extraction failures report an error instead of only returning zero. Added FNV-1a known-vector checks, an independent golden-byte test for v1 and v2 layouts, a `load` oversize test, active-row overflow and reordered-layout evaluation tests, mutation-rebind tests, calibration validation and rounding tests, a tracked calibration script, and corrected the experiment result caveats and calibration numbers.
+
 ## 0.6.1
 
 ### Fixed
