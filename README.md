@@ -6,10 +6,10 @@
 
 **A post-modern competitive chess engine built on one shared C++23 core.**
 
-[![Version](https://img.shields.io/badge/version-0.5.13-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.6.0-b4e61d?style=for-the-badge&labelColor=111111)](CHANGELOG.md)
 [![Language](https://img.shields.io/badge/C%2B%2B-23-b4e61d?style=for-the-badge&labelColor=111111)](https://isocpp.org/)
 [![Build](https://img.shields.io/badge/build-ninja-b4e61d?style=for-the-badge&labelColor=111111)](build.py)
-[![Milestone](https://img.shields.io/badge/milestone-0.5%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
+[![Milestone](https://img.shields.io/badge/milestone-0.6%20in%20progress-b4e61d?style=for-the-badge&labelColor=111111)](ROADMAP.md)
 [![License](https://img.shields.io/badge/license-BSD-b4e61d?style=for-the-badge&labelColor=111111)](LICENSE)
 
 </div>
@@ -62,6 +62,7 @@ The same harness runs fixed depth, movetime, or full clock time controls between
 - Tapered evaluation with material, piece-square tables, separate endgame king table, pawn structure, rook files, knight and bishop outposts, king attack stacking, attacker-count penalties, and shield, pawn-safe mobility, bishop pair, passed pawn king support, hanging piece penalties, tempo, and optional pawn storm, blockade, pawn island, king front, tapered tempo, and scale terms, with Arsenic weights and Ratsbane's experimental scales. An exact king-and-pawn-versus-king lookup table covers those endings, and cached pawn and tapered piece-square tables keep evaluation fast.
 - Optional NNUE evaluation in Arsenic through the `EvalFile` string option. The quantized network format, feature extraction, dual-perspective SCReLU inference, and material output buckets live in libtrioxide. The v4 format supports hidden sizes up to 1024, search passes optional evaluator hooks so Arsenic keeps one accumulator state per ply, and the AVX2 dual output kernel uses the Lizard multiply form when output weights fit signed int8. Version 5 adds configurable mirrored king buckets with a per-bucket Finny accumulator cache for cheaper king bucket switches while keeping v4 load compatibility. `tools/nnue/bullet` is the Rust Bullet trainer for TROXNNUE v4 and v5 networks, `tools/nnue/bullet_export.py` exports its quantized checkpoint, and `tools/nnue/arsenic_nnue.py` generates self-play positions, downloads the public self-play dataset, inspects networks, and submits them to Trioxide Test for review. Official networks are served from `files.spectoria.dev/arsenic-nnue`; the build reads the expected SHA-256 from `manifest.json`, downloads `arsenic.nnue`, verifies it, and compiles it into Arsenic as the default evaluation. Training runs offline in contributor checkouts; Trioxide Test coordinates distributed self-play data collection for it.
 - Prototype SCENT evaluation in `scent/`: concept-partitioned accumulators over piece-square, piece-count, and side-to-move features; handcrafted anchors with exact zero-residual initialization and the KPK override; bounded residuals with per-bucket bounds and active-bucket masks; an exact evaluation trace; a 16-bit lazy incremental accumulator stack with scalar, SSE4.1, AVX2, and NEON kernels; scaled-width template init; and a prototype anchor-based PyTorch trainer with mirror symmetrization and per-concept quantization drift reporting. Both engines load SCENT files through `EvalFile` by magic bytes, accept `EvalConceptMask` to disable named concepts, and answer `eval trace` with the ledger; Ratsbane defaults to `<empty>` and Arsenic keeps its embedded NNUE default.
+- Prototype TACT evaluator in `tact/`: the successor foundation built on a shared dual-perspective trunk, pluggable feature groups over piece-square, piece-count, side-to-move, and activity motifs, and linear readout heads that fold into one runtime head for exact additive trace at dense NNUE inference cost. The v1 binary format has structural validation, checksum, head names, and an optional monotone calibration table, with no anchors, clamps, or handcrafted snapshot on the eval path. HCE concept breakdown belongs in training pretraining, not runtime. The library, CLI, incremental stack, C++ tests, and Python schema parity are implemented; engine integration and training export are planned.
 - Trioxide Test in `ttest/`: a Flask web application with Jinja templates, account registration and admin approval, per-user worker keys, worker approval, an admin panel, SQLite storage, SPRT, lease-based chunk scheduling, commit builds, checksummed artifact downloads, GitHub PR webhooks and automatic promotion, an admin CLI, a cross-platform Python worker, and a distributed self-play dataset with public sharded downloads and contributor uploads.
 - Check and pin aware legal move generation, inline magic and BMI2 PEXT attack lookup, precomputed leaper tables, inline Zobrist hashing, count-only perft leaf generation, and perft coverage across standard and deeper positions.
 - Iterative deepening with time and node limits, soft and hard time budgets driven by best-move stability, score change, and root move node share, cooperative stop, pondering through `go ponder` and `ponderhit`, and 50-move and insufficient-material draw awareness.
@@ -142,6 +143,7 @@ python3 build.py ratsbane       # build only ratsbane (and libtrioxide)
 python3 build.py datagen        # build the native NNUE self-play datagen tool
 python3 build.py axcp           # build the AXCP position storage tool
 python3 build.py scent          # build the SCENT evaluator CLI and library
+python3 build.py tact           # build the TACT evaluator CLI and library
 python3 build.py net            # download the public self-play dataset for NNUE training
 python3 build.py --check        # syntax and warning check only, builds nothing
 python3 build.py test           # build and run tests
@@ -202,6 +204,7 @@ engines/
   ratsbane/              experimental research engine
 axcp/                    AXCP position storage spec, library, CLI, model, and tests
 scent/                   SCENT evaluation spec, evaluator library, CLI, trainer prototype, and tests
+tact/                    TACT evaluation spec, library, CLI, format, and tests
 tools/                   match harness, native NNUE datagen, benchmarks, tactics, NNUE helper, Bullet trainer, Lichess launcher
 ttest/                   Trioxide Test web server, admin panel, worker, and CLI
 .github/workflows/       CI workflow
@@ -215,6 +218,8 @@ ROADMAP.md               milestones and current progress
 - [ROADMAP.md](ROADMAP.md): milestones, including the completed 0.2 and 0.3 targets and the current 0.4 work.
 - [STYLEGUIDE.md](STYLEGUIDE.md): naming, layout, and formatting rules.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build system rules and contribution workflow.
+- [tact/README.md](tact/README.md): TACT evaluator overview, usage, and status.
+- [tact/SPEC.md](tact/SPEC.md): TACT v1 binary format, feature groups, evaluation, trace, and calibration.
 - [tools/README.md](tools/README.md): match harness, benchmarks, tactics, NNUE tooling, and Lichess bot usage.
 - [ttest/README.md](ttest/README.md): Trioxide Test architecture, accounts, admin panel, worker setup, CLI, and deployment.
 

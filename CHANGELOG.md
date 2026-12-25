@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.6.0
+
+### Added
+
+- TACT evaluator prototype (`9898118`): a new top-level `tact/` component with a dense shared-trunk dual-perspective evaluator, four v1 feature extractors (piece-square, piece-count, side-to-move, activity motifs), linear readout heads folded into one runtime head, exact additive head trace, an incremental accumulator stack, and an optional monotone calibration table. The `TACTNET` v1 binary format has a 64-byte header, structural validation with checksum, contiguous feature group tables, named heads, and no anchors, residual clamps, or handcrafted snapshot on the eval path. The `tact` CLI implements `init`, `inspect`, `trace`, `eval`, `calibrate`, and `schema`; `python3 build.py tact` builds it, and `python3 build.py test` runs codec, evaluation, incremental, trace, calibration, and C++/Python schema parity tests. Engine integration, trainer export, and SIMD kernels remain planned.
+
 ## 0.5.13
 
 ### Added
