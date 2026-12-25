@@ -2,6 +2,12 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.6.3
+
+### Added
+
+- TACT initial experiment harness (`2311c09`): `tact/experiments/prep_tact.py` builds TACT v1/v2 feature arrays aligned with the legacy deterministic subsets; `tact_exp.py` trains dense and multi-head networks with optional straight-through quantization-aware training (QAT); `tact_export.py` writes TACTNET v1 files using the SPEC quantization contract; `eval_tactnet.py`, `check_tactnet.py`, and `quant_scale.py` evaluate exported files, verify exact C++/Python parity on sample positions, and test export weight rescaling. Initial results are recorded in `tact/experiments/TACT_RESULTS.md` with 17 selected run JSONs in `tact/experiments/tact_runs/`: QAT cut deployed integer validation MAE by about 2.7 cp at 100k and 250k labels versus naive export, TACT v1 was about 0.6 cp better than v2 at 100k and 0.3 cp better at 250k, and eight concept heads with from-start auxiliary loss cost about 5.6 cp at 100k. Exported v1, v2, and eight-head networks loaded in `tact` and matched the independent Python integer simulation exactly.
+
 ## 0.6.2
 
 ### Fixed
