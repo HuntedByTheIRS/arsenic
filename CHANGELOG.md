@@ -2,11 +2,17 @@
 
 All notable changes to Arsenic are recorded here. Entries follow the version at the top of `build.py` and include the commit that made the change.
 
+## 0.6.1
+
+### Fixed
+
+- TACT v1 review fixes (`74f278a`): fixed the seven-bucket divisor so bucket 6 is reachable, made the side-to-move row active only in the moving perspective instead of duplicating the feature bias, added a header bucket rule field, removed the redundant calibration flag, added a file size cap before loading, and expanded format and evaluation validation. Added the float-to-integer quantization contract, exact row-diff and feature extractor coverage, parser rejection tests for header, group, head, and calibration mutations, maximum-dimension round trips, capture, promotion, castling, and en-passant incremental cases, invalid-network error reporting, CLI tests, and tracked experiment scripts with run JSON evidence under `tact/experiments/`.
+
 ## 0.6.0
 
 ### Added
 
-- TACT evaluator prototype (`9898118`): a new top-level `tact/` component with a dense shared-trunk dual-perspective evaluator, four v1 feature extractors (piece-square, piece-count, side-to-move, activity motifs), linear readout heads folded into one runtime head, exact additive head trace, an incremental accumulator stack, and an optional monotone calibration table. The `TACTNET` v1 binary format has a 64-byte header, structural validation with checksum, contiguous feature group tables, named heads, and no anchors, residual clamps, or handcrafted snapshot on the eval path. The `tact` CLI implements `init`, `inspect`, `trace`, `eval`, `calibrate`, and `schema`; `python3 build.py tact` builds it, and `python3 build.py test` runs codec, evaluation, incremental, trace, calibration, and C++/Python schema parity tests. Engine integration, trainer export, and SIMD kernels remain planned.
+- TACT evaluator prototype (`9898118`): a new top-level `tact/` component with a dense shared-trunk dual-perspective evaluator, four v1 feature extractors (piece-square, piece-count, side-to-move, activity motifs), linear readout heads folded into one runtime head, exact additive head trace, an incremental accumulator stack, and an optional monotone calibration table. The `TACTNET` v1 binary format has a 64-byte header, structural validation with checksum, contiguous feature group tables, named heads, and no anchors, residual clamps, or handcrafted snapshot on the eval path. The `tact` CLI implements `init`, `inspect`, `trace`, `eval`, `calibrate`, and `schema`; `python3 build.py tact` builds it, and `python3 build.py test` runs codec, evaluation, incremental, trace, calibration, and C++/Python schema parity tests. Engine integration, trainer export, and SIMD kernels remain planned. Documentation and release version landed in `04f983d`, and contributor docs in `2444cb4`.
 
 ## 0.5.13
 
