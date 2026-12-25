@@ -24,15 +24,15 @@ The legacy float dense controls from the committed SCENT redesign runs are 101.5
 
 QAT improved deployed MAE by 2.74 cp at v1 100k, 3.20 cp at v2 100k, 2.66 cp at v1 250k, and 2.66 cp at v2 250k against naive export. The integer export grid mismatch against the snapped-grid float forward is 0.50 cp MAE; the continuous-weight drift is 8.5 to 16.2 cp MAE, showing that the deployment grid, not integer accumulation, is the dominant quantization error.
 
-TACT v2 (activity motifs) did not improve validation MAE. It was 0.63 cp worse at 100k and 0.31 cp worse at 250k across three seeds, with per-seed standard deviations around 0.3 to 0.4 cp. The eight activity rows need a stronger feature definition before they earn their cost.
+TACT v2 (activity motifs) did not improve validation MAE. It was 0.63 cp worse at 100k and 0.31 cp worse at 250k across three seeds, with per-seed spread up to 0.4 cp at 100k and about 0.3 cp at 250k. The eight activity rows need a stronger feature definition before they earn their cost.
 
 ## Concept heads
 
-A QAT v1 100k run with eight additive head weights and auxiliary HCE-head supervision `aux_weight=0.5` reached 105.58 cp deployed MAE, 5.56 cp worse than the single-head QAT mean. Per-concept validation MAE was 18.3 material, 30.5 pawns, 9.4 minors, 10.5 heavies, 15.1 king, 12.4 activity, 5.0 tempo, and 4.8 endgame. The eight exported heads fold into one runtime output head; C++ `tact trace` reports each raw term and `tact eval` matches the Python integer simulation exactly on the sampled positions. This schedule applied auxiliary loss from the first epoch; pretraining the heads before score fine-tuning remains to be tested.
+A QAT v1 100k run with eight additive head weights and auxiliary HCE-head supervision `aux_weight=0.5` reached 105.58 cp deployed MAE, 5.56 cp worse than the same-seed single-head QAT run (100.02) and 5.41 cp worse than the three-seed single-head mean. Per-concept validation MAE was 18.3 material, 30.5 pawns, 9.4 minors, 10.5 heavies, 15.1 king, 12.4 activity, 5.0 tempo, and 4.8 endgame. The eight exported heads fold into one runtime output head; C++ `tact trace` reports each raw term and `tact eval` matches the Python integer simulation exactly on the sampled positions. This schedule applied auxiliary loss from the first epoch; pretraining the heads before score fine-tuning remains to be tested.
 
 ## Export and C++ verification
 
-- Exported v1 100k QAT `.tact` is 940,204 bytes with 3 feature groups, 901 input rows, 512 hidden, one head; v2 is 1,053,284 bytes with 4 groups and 909 rows.
+- Exported v1 100k QAT `.tact` is 940,204 bytes with 3 feature groups, 901 input rows, 512 hidden, one head; v2 is 948,412 bytes with 4 groups and 909 rows; the eight-head v1 file is 1,055,284 bytes.
 - `check_tactnet.py` compared 16 v1 positions, 16 v2 positions, and 8 eight-head positions against `build/tact/tact eval`; all matched exactly.
 - `tact inspect` and `tact trace` loaded and reported the exported networks.
 - No saturation occurred in feature weights, feature bias, output weights, or output bias in these runs.
