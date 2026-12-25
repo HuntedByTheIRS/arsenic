@@ -28,8 +28,10 @@ int output_bucket(const Network& network,
                   const trioxide::position::Position& position) noexcept;
 
 // Dual-perspective evaluator. The folded output head is cached on bind; the
-// weighted score is the exact sum of the named head terms in a trace. One
-// evaluator is not thread-safe; keep one per search thread.
+// weighted score is the exact sum of the named head terms in a trace. The
+// network must pass validate() and must not be mutated while bound; call bind
+// again after changing weights. One evaluator is not thread-safe; keep one per
+// search thread.
 class IncrementalEvaluator {
  public:
   IncrementalEvaluator();
@@ -39,6 +41,9 @@ class IncrementalEvaluator {
 
   void bind(const Network& network);
   void reset();
+
+  bool valid() const noexcept;
+  const std::string& error() const noexcept;
 
   void push_root(const Network& network,
                  const trioxide::position::Position& position);

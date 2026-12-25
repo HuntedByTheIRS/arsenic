@@ -15,27 +15,28 @@ using trioxide::types::Color;
 using trioxide::types::Piece;
 using trioxide::types::PieceType;
 
+static_assert(static_cast<int>(PieceType::Pawn) == 0 &&
+              static_cast<int>(PieceType::Knight) == 1 &&
+              static_cast<int>(PieceType::Bishop) == 2 &&
+              static_cast<int>(PieceType::Rook) == 3 &&
+              static_cast<int>(PieceType::Queen) == 4 &&
+              static_cast<int>(PieceType::King) == 5,
+              "TACT feature rows depend on the PieceType order");
+
+// Block bases for own pieces; enemy pieces add 64.
+constexpr std::array<int, 6> kPieceBlockBase = {0, 128, 256, 384, 512, 640};
+
 int piece_square_local_row(Piece piece, int square, bool white_perspective) {
   const Color piece_color = trioxide::types::color_of(piece);
   const PieceType type = trioxide::types::type_of(piece);
+  const int type_index = static_cast<int>(type);
+  if (type_index < 0 || type_index >= 6) {
+    return -1;
+  }
   const bool own = (piece_color == Color::White) == white_perspective;
   const int relative_square = white_perspective ? square : (square ^ 56);
-  switch (type) {
-    case PieceType::Pawn:
-      return (own ? 0 : 64) + relative_square;
-    case PieceType::Knight:
-      return 128 + (own ? 0 : 64) + relative_square;
-    case PieceType::Bishop:
-      return 128 + (own ? 128 : 192) + relative_square;
-    case PieceType::Rook:
-      return 384 + (own ? 0 : 64) + relative_square;
-    case PieceType::Queen:
-      return 384 + (own ? 128 : 192) + relative_square;
-    case PieceType::King:
-      return 640 + (own ? 0 : 64) + relative_square;
-    default:
-      return -1;
-  }
+  return kPieceBlockBase[static_cast<std::size_t>(type_index)] +
+         (own ? 0 : 64) + relative_square;
 }
 
 bool extract_piece_square(const trioxide::position::Position& position,
@@ -156,9 +157,14 @@ bool extract_active_rows(const Network& network,
         ok = extract_piece_count(position, white_perspective, group.row_offset,
                                  active);
         break;
-      case schema::kExtractorSideToMove:
-        ok = active.push(group.row_offset);
+      case schema::kExtractorSideToMove: {
+        const bool white_to_move =
+            position.side_to_move() == trioxide::types::Color::White;
+        ok = white_perspective == white_to_move
+                 ? active.push(group.row_offset)
+                 : true;
         break;
+      }
       case schema::kExtractorActivityMotifs:
         ok = extract_activity_motifs(position, white_perspective,
                                      group.row_offset, active);

@@ -28,9 +28,6 @@ QUANT_OUTPUT = 64
 SCORE_DENOMINATOR = QUANT_ACTIVATION * QUANT_ACTIVATION * QUANT_OUTPUT * 256
 DEFAULT_EVAL_SCALE_Q8 = 400 * 256
 
-FLAG_CALIBRATION = 1 << 0
-KNOWN_FLAGS = FLAG_CALIBRATION
-
 MAX_HIDDEN = 1024
 MAX_OUTPUT_BUCKETS = 8
 MAX_INPUT_ROWS = 4096
@@ -40,12 +37,26 @@ MAX_CALIBRATION_POINTS = 1024
 MAX_EVAL_SCALE_Q8 = 1_000_000
 MAX_SCORE_CP = 32000
 
+BUCKET_RULE_PIECE_COUNT = 1
+DEFAULT_BUCKET_RULE = BUCKET_RULE_PIECE_COUNT
+
 HEADER_BYTES = 64
 FEATURE_GROUP_BYTES = 16
 HEAD_BYTES = 24
 CALIBRATION_POINT_BYTES = 8
 CHECKSUM_BYTES = 4
 MAX_HEAD_NAME = 16
+MAX_FILE_BYTES = (
+    HEADER_BYTES
+    + CHECKSUM_BYTES
+    + MAX_FEATURE_GROUPS * FEATURE_GROUP_BYTES
+    + MAX_HEADS * HEAD_BYTES
+    + MAX_CALIBRATION_POINTS * CALIBRATION_POINT_BYTES
+    + MAX_INPUT_ROWS * MAX_HIDDEN * 2
+    + MAX_HIDDEN * 2
+    + MAX_HEADS * MAX_OUTPUT_BUCKETS * 2 * MAX_HIDDEN * 2
+    + MAX_HEADS * MAX_OUTPUT_BUCKETS * 4
+)
 
 EXTRACTORS = [
     {"id": EXTRACTOR_PIECE_SQUARE, "name": "piece-square", "version": 1, "rows": 768},
@@ -84,7 +95,7 @@ ACTIVITY_FEATURE_GROUPS = BASE_FEATURE_GROUPS + [
     }
 ]
 
-BUCKET_DIVISORS = {2: 16, 3: 11, 4: 8, 5: 7, 6: 6, 7: 6, 8: 4}
+BUCKET_DIVISORS = {2: 16, 3: 11, 4: 8, 5: 7, 6: 6, 7: 5, 8: 4}
 
 
 def feature_groups(with_activity: bool = False) -> list[dict]:
@@ -96,6 +107,7 @@ def schema_json() -> dict:
     return {
         "format_version": FORMAT_VERSION,
         "magic_hex": MAGIC.hex(),
+        "bucket_rule": BUCKET_RULE_PIECE_COUNT,
         "limits": {
             "header_bytes": HEADER_BYTES,
             "feature_group_bytes": FEATURE_GROUP_BYTES,
@@ -112,6 +124,7 @@ def schema_json() -> dict:
             "max_calibration_points": MAX_CALIBRATION_POINTS,
             "max_eval_scale_q8": MAX_EVAL_SCALE_Q8,
             "max_score_cp": MAX_SCORE_CP,
+            "max_file_bytes": MAX_FILE_BYTES,
         },
         "quantization": {
             "activation": QUANT_ACTIVATION,
@@ -119,7 +132,6 @@ def schema_json() -> dict:
             "score_denominator": SCORE_DENOMINATOR,
             "default_eval_scale_q8": DEFAULT_EVAL_SCALE_Q8,
         },
-        "flags": {"calibration": FLAG_CALIBRATION},
         "extractors": EXTRACTORS,
         "layouts": {
             "v1": {

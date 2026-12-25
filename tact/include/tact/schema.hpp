@@ -33,16 +33,15 @@ inline constexpr std::uint32_t kActivityInputRows =
 inline constexpr std::uint32_t kMaxActiveRows = 64;
 inline constexpr std::uint32_t kQuantActivation = 255;
 inline constexpr std::uint32_t kQuantOutput = 64;
-// score = raw_total * eval_scale_q8 / kScoreDenominator. The denominator is
-// equivalent to (raw / 255 + bias) * eval_scale_q8 / (255 * 64 * 256) with
-// the output bias stored in raw units (255 * bias_cp).
+// score = raw_total * eval_scale_q8 / kScoreDenominator. Output bias is stored
+// in raw units; at the default scale 1 cp equals 10,404 raw units.
 inline constexpr std::uint64_t kScoreDenominator =
     static_cast<std::uint64_t>(kQuantActivation) * kQuantActivation *
     kQuantOutput * 256u;
 inline constexpr std::uint32_t kDefaultEvalScaleQ8 = 400u * 256u;
 
-inline constexpr std::uint32_t kFlagCalibration = 1u << 0;
-inline constexpr std::uint32_t kKnownFlags = kFlagCalibration;
+inline constexpr std::uint32_t kBucketRulePieceCount = 1;
+inline constexpr std::uint32_t kDefaultBucketRule = kBucketRulePieceCount;
 
 inline constexpr std::uint32_t kMaxHidden = 1024;
 inline constexpr std::uint32_t kMaxOutputBuckets = 8;
@@ -59,6 +58,19 @@ inline constexpr std::size_t kHeadBytes = 24;
 inline constexpr std::size_t kCalibrationPointBytes = 8;
 inline constexpr std::size_t kChecksumBytes = 4;
 inline constexpr std::size_t kMaxHeadName = 16;
+inline constexpr std::size_t kMaxFileBytes =
+    kHeaderBytes + kChecksumBytes +
+    static_cast<std::size_t>(kMaxFeatureGroups) * kFeatureGroupBytes +
+    static_cast<std::size_t>(kMaxHeads) * kHeadBytes +
+    static_cast<std::size_t>(kMaxCalibrationPoints) *
+        kCalibrationPointBytes +
+    static_cast<std::size_t>(kMaxInputRows) * kMaxHidden *
+        sizeof(std::int16_t) +
+    static_cast<std::size_t>(kMaxHidden) * sizeof(std::int16_t) +
+    static_cast<std::size_t>(kMaxHeads) * kMaxOutputBuckets * 2u *
+        kMaxHidden * sizeof(std::int16_t) +
+    static_cast<std::size_t>(kMaxHeads) * kMaxOutputBuckets *
+        sizeof(std::int32_t);
 
 constexpr bool is_supported_extractor(std::uint32_t extractor_id,
                                       std::uint32_t extractor_version) noexcept {
@@ -91,7 +103,7 @@ inline constexpr std::uint32_t bucket_divisor_for(std::uint32_t buckets) noexcep
     case 4: return 8;
     case 5: return 7;
     case 6: return 6;
-    case 7: return 6;
+    case 7: return 5;
     case 8: return 4;
     default: return buckets == 0 ? 1 : (32 + buckets - 1) / buckets;
   }

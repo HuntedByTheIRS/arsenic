@@ -1,7 +1,10 @@
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "tact/eval.hpp"
@@ -132,12 +135,27 @@ int main() {
       check(output_bucket(network, *six) == 1, "six-piece bucket");
       check(evaluate(network, *six) == 100, "bucket 1 score");
     }
-    for (int pieces = 2; pieces <= 32; ++pieces) {
-      const int expected =
-          (pieces - 2) / static_cast<int>(schema::bucket_divisor_for(8));
-      check(schema::bucket_for_piece_count(pieces, 8) == expected,
-            "piece-count bucket table");
+    for (std::uint32_t buckets = 2; buckets <= 8; ++buckets) {
+      const int pieces = 32;
+      check(schema::bucket_for_piece_count(pieces, buckets) ==
+                static_cast<int>(buckets) - 1,
+            "maximum piece count reaches the last bucket");
+      for (int p = 2; p <= 32; ++p) {
+        const int expected =
+            (p - 2) / static_cast<int>(schema::bucket_divisor_for(buckets));
+        check(schema::bucket_for_piece_count(p, buckets) == expected,
+              "piece-count bucket table");
+      }
     }
+    check(schema::bucket_divisor_for(7) == 5, "seven-bucket divisor is reachable");
+    Network seven = make_tiny(1, 7, 1);
+    for (std::uint32_t bucket = 0; bucket < 7; ++bucket) {
+      seven.output_bias[bucket] =
+          static_cast<std::int32_t>(bucket) * 1'040'400;
+    }
+    check(output_bucket(seven, *start) == 6,
+          "seven-bucket start position uses bucket 6");
+    check(evaluate(seven, *start) == 600, "seven-bucket bucket 6 score");
   }
 
   {
@@ -148,17 +166,92 @@ int main() {
           "extract white rows with activity");
     check(extract_active_rows(network, *start, false, black),
           "extract black rows with activity");
-    check(white.count == 47, "start position active row count");
+    check(white.count == 47, "start position white active row count");
+    check(black.count == 46, "start position black active row count");
+    check(contains_row(white, 900) && !contains_row(black, 900),
+          "side-to-move row exists only in the moving perspective");
     check(contains_row(white, 901) && contains_row(white, 904),
           "start position activity rows block both sides");
     check(!contains_row(white, 902) && !contains_row(white, 907),
           "start position has no semi-open activity rows");
     check(extract_active_rows(network, *kings, true, white),
           "extract kings rows");
-    check(white.count == 17, "kings active row count");
+    check(extract_active_rows(network, *kings, false, black),
+          "extract kings black rows");
+    check(white.count == 17 && black.count == 16,
+          "kings active row counts respect the moving perspective");
     check(contains_row(white, 903) && contains_row(white, 906),
           "open files map to the maximum activity bucket");
     check(contains_row(white, 644), "white king e1 piece-square row");
+
+    const auto black_tempo =
+        trioxide::fen::parse_fen("4k3/8/8/8/8/8/8/4K3 b - - 0 1");
+    check(black_tempo.has_value(), "parse black-to-move kings");
+    if (black_tempo.has_value()) {
+      check(extract_active_rows(network, *black_tempo, true, white),
+            "extract white rows for black to move");
+      check(extract_active_rows(network, *black_tempo, false, black),
+            "extract black rows for black to move");
+      check(!contains_row(white, 900) && contains_row(black, 900),
+            "black-to-move rows place tempo in the black perspective");
+    }
+
+    const std::array<std::tuple<const char*, int, int>, 5> piece_fens = {{
+        {"4k3/8/8/8/3P4/8/8/4K3 w - - 0 1", 0, 0},
+        {"4k3/8/8/8/3N4/8/8/4K3 w - - 0 1", 128, 1},
+        {"4k3/8/8/8/3B4/8/8/4K3 w - - 0 1", 256, 2},
+        {"4k3/8/8/8/3R4/8/8/4K3 w - - 0 1", 384, 3},
+        {"4k3/8/8/8/3Q4/8/8/4K3 w - - 0 1", 512, 4},
+    }};
+    for (const auto& [fen, base_row, type_index] : piece_fens) {
+      const auto parsed = trioxide::fen::parse_fen(fen);
+      check(parsed.has_value(), std::string("parse piece FEN: ") + fen);
+      if (!parsed.has_value()) {
+        continue;
+      }
+      check(extract_active_rows(network, *parsed, true, white) &&
+                extract_active_rows(network, *parsed, false, black),
+            "extract single piece rows");
+      const std::uint32_t own_row = static_cast<std::uint32_t>(base_row + 27);
+      const std::uint32_t enemy_row =
+          static_cast<std::uint32_t>(base_row + 64 + 35);
+      check(contains_row(white, own_row),
+            "white perspective owns the white piece block");
+      check(contains_row(black, enemy_row),
+            "black perspective maps the white piece to the enemy block");
+      check(contains_row(white, static_cast<std::uint32_t>(
+                                    768 + type_index * 11 + 1)),
+            "white perspective own piece count row");
+      check(contains_row(black, static_cast<std::uint32_t>(
+                                    768 + (type_index + 6) * 11 + 1)),
+            "black perspective enemy piece count row");
+    }
+
+    const auto rook_activity = trioxide::fen::parse_fen(
+        "4k3/8/8/8/8/8/1P6/4K2R w - - 0 1");
+    check(rook_activity.has_value(), "parse rook activity FEN");
+    if (rook_activity.has_value()) {
+      check(extract_active_rows(network, *rook_activity, true, white),
+            "extract white rook activity");
+      check(extract_active_rows(network, *rook_activity, false, black),
+            "extract black rook activity");
+      check(contains_row(white, 903) && contains_row(white, 906) &&
+                contains_row(white, 907) && !contains_row(white, 908),
+            "white perspective rook activity row");
+      check(contains_row(black, 903) && contains_row(black, 906) &&
+                contains_row(black, 908) && !contains_row(black, 907),
+            "black perspective enemy rook activity row");
+    }
+
+    const auto bucket_one = trioxide::fen::parse_fen(
+        "4k3/8/8/8/8/8/1PPPPPPP/4K3 w - - 0 1");
+    check(bucket_one.has_value(), "parse bucket-one activity FEN");
+    if (bucket_one.has_value()) {
+      check(extract_active_rows(network, *bucket_one, true, white),
+            "extract bucket-one activity");
+      check(contains_row(white, 902),
+            "one semi-open file maps to activity bucket one");
+    }
 
     Network base = make_default_network(2, false, 1);
     check(extract_active_rows(base, *start, true, white),
@@ -233,6 +326,14 @@ int main() {
         "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2",
         "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
         "4k3/8/8/8/8/8/8/5RK1 b - - 1 1",
+        "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1",
+        "4k3/8/8/3P4/8/8/8/4K3 b - - 0 1",
+        "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+        "Q3k3/8/8/8/8/8/8/4K3 b - - 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+        "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 2 1",
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "4k3/8/3P4/8/8/8/8/4K3 b - - 0 2",
     };
     std::vector<trioxide::position::Position> positions;
     for (const std::string& fen : fens) {
@@ -273,13 +374,26 @@ int main() {
           "mismatched position falls back to stateless");
     evaluator.reset();
     check(!evaluator.stack_active() && evaluator.depth() == 0, "reset clears");
+    evaluator.push_child(network, positions[1]);
+    check(evaluator.depth() == 1 &&
+              evaluator.evaluate(network, positions[1]) ==
+                  evaluate(network, positions[1]),
+          "push_child on empty stack builds a root frame");
+    evaluator.pop();
+    evaluator.push_root(network, positions[0]);
+    evaluator.push_child(network, positions[1]);
+    evaluator.pop();
+    evaluator.push_child(network, positions[2]);
+    check(evaluator.depth() == 2 &&
+              evaluator.evaluate(network, positions[2]) ==
+                  evaluate(network, positions[2]),
+          "push_child after pop extends the remaining top frame");
   }
 
   {
     Network network = make_default_network(4);
     check(!calibrate(network, 100).has_value(),
           "uncalibrated network has no probability");
-    network.flags = schema::kFlagCalibration;
     network.calibration = {
         {-1000, 100, 0},
         {0, 500, 0},
@@ -301,6 +415,30 @@ int main() {
     network.output_bias[0] = -1'500'000'000;
     check(evaluate(network, *start) == -schema::kMaxScoreCp,
           "large score saturates low");
+  }
+
+  {
+    Network bad = make_default_network();
+    bad.feature_weights.pop_back();
+    check(!validate(bad).valid, "invalid network known to validation");
+    check(evaluate(bad, *start) == 0,
+          "stateless evaluation rejects an invalid network");
+    check(evaluate_trace(bad, *start).heads.empty(),
+          "stateless trace rejects an invalid network");
+    check(format_trace(bad, evaluate_trace(bad, *start)) ==
+              "TACT trace: unavailable\n",
+          "empty trace prints an error line");
+    IncrementalEvaluator evaluator;
+    evaluator.bind(bad);
+    check(!evaluator.valid() && !evaluator.error().empty(),
+          "evaluator records the validation error");
+    evaluator.push_root(bad, *start);
+    check(evaluator.depth() == 0 && evaluator.evaluate(bad, *start) == 0,
+          "invalid bound evaluator does not build a stack or score");
+    const Network good = make_default_network(1);
+    evaluator.bind(good);
+    check(evaluator.valid() && evaluator.error().empty(),
+          "rebinding a valid network clears the error");
   }
 
   if (failures != 0) {

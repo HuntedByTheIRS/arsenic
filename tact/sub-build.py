@@ -70,13 +70,23 @@ def main() -> int:
         parity_script = tests_root / "schema_parity.py"
         if parity_script.is_file():
             print("rule tact_schema_parity")
-            print("  command = $python \"$in\"")
+            print(f'  command = $python "$in" "{binary}"')
             print("  description = RUN $in")
             print(
                 f"build run-tact-schema_parity: tact_schema_parity "
                 f"{parity_script.as_posix()} | {binary}"
             )
             test_deps.append("run-tact-schema_parity")
+        cli_script = tests_root / "cli_test.py"
+        if cli_script.is_file():
+            print("rule tact_cli_test")
+            print(f'  command = $python "$in" "{binary}"')
+            print("  description = RUN $in")
+            print(
+                f"build run-tact-cli_test: tact_cli_test "
+                f"{cli_script.as_posix()} | {binary}"
+            )
+            test_deps.append("run-tact-cli_test")
 
     if not test_deps:
         test_deps = [binary]

@@ -12,7 +12,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tact"))
 import trace_schema  # noqa: E402
 
-binary = ROOT / "build" / "tact" / ("tact.exe" if sys.platform == "win32" else "tact")
+binary = Path(sys.argv[1]) if len(sys.argv) > 1 else (
+    Path(__file__).resolve().parents[2] / "build" / "tact" / (
+        "tact.exe" if sys.platform == "win32" else "tact"
+    )
+)
 if not binary.is_file():
     raise SystemExit(f"missing tact binary: {binary}")
 data = json.loads(subprocess.check_output([str(binary), "schema"], text=True))

@@ -229,8 +229,11 @@ ValidationReport validate(const Network& network) {
   if (network.format_version != schema::kFormatVersion) {
     return invalid("unsupported format version");
   }
-  if ((network.flags & ~schema::kKnownFlags) != 0) {
-    return invalid("unknown header flags");
+  if (network.flags != 0) {
+    return invalid("header flags must be zero");
+  }
+  if (network.bucket_rule != schema::kBucketRulePieceCount) {
+    return invalid("unsupported bucket rule");
   }
   if (network.eval_scale_q8 == 0 ||
       network.eval_scale_q8 > schema::kMaxEvalScaleQ8) {
@@ -317,10 +320,7 @@ ValidationReport validate(const Network& network) {
       }
     }
   }
-  const bool has_calibration = (network.flags & schema::kFlagCalibration) != 0;
-  if (!has_calibration && !network.calibration.empty()) {
-    return invalid("calibration table present without flag");
-  }
+  const bool has_calibration = !network.calibration.empty();
   if (has_calibration && network.calibration.size() < 2) {
     return invalid("calibration table needs at least two points");
   }
@@ -385,7 +385,7 @@ std::vector<std::uint8_t> serialize(const Network& network) {
   writer.u32(static_cast<std::uint32_t>(network.feature_groups.size()));
   writer.u32(static_cast<std::uint32_t>(network.heads.size()));
   writer.u32(static_cast<std::uint32_t>(network.calibration.size()));
-  writer.u32(0);  // reserved 44
+  writer.u32(network.bucket_rule);
   for (int index = 0; index < 4; ++index) {
     writer.u32(0);  // reserved 48..63
   }
@@ -428,6 +428,10 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
     fail(error, "file is too short for a TACT header");
     return std::nullopt;
   }
+  if (bytes.size() > schema::kMaxFileBytes) {
+    fail(error, "TACT file exceeds the v1 size limit");
+    return std::nullopt;
+  }
   if (!std::equal(schema::kMagic.begin(), schema::kMagic.end(),
                   bytes.begin())) {
     fail(error, "magic bytes do not match TACT");
@@ -438,18 +442,17 @@ std::optional<Network> deserialize(std::span<const std::uint8_t> bytes,
   std::uint32_t group_count = 0;
   std::uint32_t head_count = 0;
   std::uint32_t calibration_count = 0;
-  std::uint32_t reserved = 0;
   bool ok = header.u32(network.format_version) && header.u32(network.flags) &&
             header.u32(network.eval_scale_q8) &&
             header.u32(network.output_buckets) && header.u32(network.hidden) &&
             header.u32(network.input_rows) && header.u32(group_count) &&
             header.u32(head_count) && header.u32(calibration_count) &&
-            header.u32(reserved);
+            header.u32(network.bucket_rule);
   for (int index = 0; index < 4 && ok; ++index) {
     std::uint32_t padding = 0;
     ok = header.u32(padding) && padding == 0;
   }
-  if (!ok || reserved != 0) {
+  if (!ok) {
     fail(error, "malformed TACT header");
     return std::nullopt;
   }
@@ -579,11 +582,21 @@ bool save(const Network& network, std::string_view path) {
 }
 
 std::optional<Network> load(std::string_view path, std::string* error) {
-  std::ifstream input{std::string(path), std::ios::binary};
+  std::ifstream input{std::string(path), std::ios::binary | std::ios::ate};
   if (!input) {
     fail(error, "cannot open network file");
     return std::nullopt;
   }
+  const std::streampos end = input.tellg();
+  if (end < 0) {
+    fail(error, "failed to determine network file size");
+    return std::nullopt;
+  }
+  if (static_cast<std::uint64_t>(end) > schema::kMaxFileBytes) {
+    fail(error, "TACT file exceeds the v1 size limit");
+    return std::nullopt;
+  }
+  input.seekg(0);
   const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
                                         std::istreambuf_iterator<char>());
   if (!input.good() && !input.eof()) {
@@ -595,6 +608,10 @@ std::optional<Network> load(std::string_view path, std::string* error) {
 
 Network make_default_network(std::uint32_t hidden, bool with_activity,
                              std::uint32_t head_count) {
+  if (hidden == 0 || hidden > schema::kMaxHidden || head_count == 0 ||
+      head_count > schema::kMaxHeads) {
+    return Network{};
+  }
   Network network;
   network.hidden = hidden;
   network.feature_groups = {

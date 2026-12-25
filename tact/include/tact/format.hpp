@@ -42,6 +42,7 @@ struct CalibrationPoint {
 struct Network {
   std::uint32_t format_version = schema::kFormatVersion;
   std::uint32_t flags = 0;
+  std::uint32_t bucket_rule = schema::kDefaultBucketRule;
   std::uint32_t eval_scale_q8 = schema::kDefaultEvalScaleQ8;
   std::uint32_t output_buckets = 8;
   std::uint32_t hidden = 512;

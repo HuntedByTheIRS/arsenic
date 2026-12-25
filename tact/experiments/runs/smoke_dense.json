@@ -1,0 +1,54 @@
+{
+  "args": {
+    "arch": "dense",
+    "hidden": 512,
+    "labels": 20000,
+    "val_limit": 10000,
+    "epochs": 1,
+    "batch": 4096,
+    "lr": 0.002,
+    "lr_min": 0.0001,
+    "lr_schedule": "cosine",
+    "weight_decay": 0.0,
+    "aux_weight": 0.1,
+    "sparse_weight": 0.0,
+    "anchor_mode": "none",
+    "bound_scale": 1.0,
+    "symmetrize": false,
+    "seed": 0,
+    "tag": "smoke_dense"
+  },
+  "params": 470536,
+  "train_n": 20000,
+  "val_n": 10000,
+  "best": {
+    "epoch": 1,
+    "train_loss": 0.1988833487033844,
+    "cp_mae": 489.63195,
+    "cp_rmse": 692.7417619863841,
+    "sigmoid_l1": 0.20736083388328552,
+    "endgame_mae": 724.0227003553099,
+    "elapsed_s": 1.313817024230957
+  },
+  "final": {
+    "epoch": 1,
+    "train_loss": 0.1988833487033844,
+    "cp_mae": 489.63195,
+    "cp_rmse": 692.7417619863841,
+    "sigmoid_l1": 0.20736083388328552,
+    "endgame_mae": 724.0227003553099,
+    "elapsed_s": 1.313817024230957
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.1988833487033844,
+      "cp_mae": 489.63195,
+      "cp_rmse": 692.7417619863841,
+      "sigmoid_l1": 0.20736083388328552,
+      "endgame_mae": 724.0227003553099,
+      "elapsed_s": 1.313817024230957
+    }
+  ],
+  "total_time_s": 2.347369909286499
+}

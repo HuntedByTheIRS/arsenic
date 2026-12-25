@@ -1,8 +1,8 @@
 # TACT evaluator
 
-TACT is the successor to SCENT: a dense shared-trunk chess evaluator with named additive readout heads and pluggable feature groups. The full format and evaluation rules are in [SPEC.md](SPEC.md).
+TACT is the successor to SCENT: a dense shared-trunk chess evaluator with named additive readout heads and versioned feature groups. The full format and evaluation rules are in [SPEC.md](SPEC.md).
 
-The evaluator uses a dual-perspective sparse integer accumulator, SCReLU hidden activation, material output buckets, and linear readout heads. Export folds all head output weights into one runtime head, so inference costs a dense NNUE while trace mode still reports the exact per-head raw terms. Feature groups own row ranges rather than hidden units. A handcrafted HCE breakdown is used as training-time pretraining supervision, not on the eval path. An optional monotone calibration table maps centipawn scores to win probability.
+The evaluator uses a dual-perspective sparse integer accumulator, SCReLU hidden activation, material output buckets, and linear readout heads. Export folds all head output weights into one runtime head, so the runtime output shape matches a dense NNUE while trace mode still reports the exact per-head raw terms. The current implementation is a scalar reference, not a SIMD leaf kernel. Feature groups own row ranges rather than hidden units. A handcrafted HCE breakdown is used as training-time pretraining supervision, not on the eval path. An optional monotone calibration table maps centipawn scores to win probability.
 
 ## Layout
 
@@ -37,6 +37,6 @@ A zero network evaluates to zero. Trained networks are written by the exporter p
 
 ## Status
 
-Implemented in v1: format v1 codec with structural validation and checksum, four v1 feature extractors, dual-perspective reference evaluation, exact additive head trace with folded runtime head, incremental accumulator stack, calibration table, CLI, C++ tests, and Python schema parity.
+Implemented in v1: format v1 codec with structural validation, file size cap, and checksum, four v1 feature extractors, dual-perspective reference evaluation, exact additive head trace with folded runtime head, reference row-diff incremental stack, calibration table, CLI, C++ tests, CLI tests, and Python schema parity.
 
 Planned: trainer export, SIMD kernels and leaf benchmarks, extra feature groups, truth or endgame heads, regime experts, and engine integration.

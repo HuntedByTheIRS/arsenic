@@ -161,6 +161,8 @@ int output_bucket(const Network& network,
 
 struct IncrementalEvaluator::Impl {
   const Network* network = nullptr;
+  bool valid = false;
+  std::string error;
   std::vector<std::int32_t> folded_weights;
   std::vector<std::int64_t> folded_bias;
   std::vector<std::int32_t> scratch_acc;
@@ -175,6 +177,18 @@ struct IncrementalEvaluator::Impl {
 
   void bind(const Network& net) {
     network = &net;
+    stack.clear();
+    folded_weights.clear();
+    folded_bias.clear();
+    scratch_acc.clear();
+    const ValidationReport report = validate(net);
+    if (!report.valid) {
+      valid = false;
+      error = report.error;
+      return;
+    }
+    valid = true;
+    error.clear();
     const std::size_t hidden = net.hidden;
     folded_weights.assign(
         static_cast<std::size_t>(net.output_buckets) * 2 * hidden, 0);
@@ -221,11 +235,20 @@ IncrementalEvaluator::~IncrementalEvaluator() = default;
 
 void IncrementalEvaluator::bind(const Network& network) { impl_->bind(network); }
 
+bool IncrementalEvaluator::valid() const noexcept { return impl_->valid; }
+
+const std::string& IncrementalEvaluator::error() const noexcept {
+  return impl_->error;
+}
+
 void IncrementalEvaluator::reset() { impl_->stack.clear(); }
 
 void IncrementalEvaluator::push_root(
     const Network& network, const trioxide::position::Position& position) {
   impl_->ensure_bound(network);
+  if (!impl_->valid) {
+    return;
+  }
   impl_->stack.clear();
   Impl::Frame frame;
   frame.position = position;
@@ -251,6 +274,9 @@ void IncrementalEvaluator::push_root(
 void IncrementalEvaluator::push_child(
     const Network& network, const trioxide::position::Position& position) {
   impl_->ensure_bound(network);
+  if (!impl_->valid) {
+    return;
+  }
   if (impl_->stack.empty()) {
     push_root(network, position);
     return;
@@ -304,6 +330,10 @@ int IncrementalEvaluator::depth() const noexcept {
 
 std::int32_t IncrementalEvaluator::evaluate(
     const Network& network, const trioxide::position::Position& position) {
+  impl_->ensure_bound(network);
+  if (!impl_->valid) {
+    return 0;
+  }
   const std::int32_t* accumulator = impl_->accumulator_for(network, position);
   if (accumulator == nullptr) {
     return 0;
@@ -320,6 +350,10 @@ std::int32_t IncrementalEvaluator::evaluate(
 
 EvaluationTrace IncrementalEvaluator::trace(
     const Network& network, const trioxide::position::Position& position) {
+  impl_->ensure_bound(network);
+  if (!impl_->valid) {
+    return {};
+  }
   const std::int32_t* accumulator = impl_->accumulator_for(network, position);
   if (accumulator == nullptr) {
     return {};
@@ -333,6 +367,9 @@ EvaluationTrace IncrementalEvaluator::trace(
 
 std::int32_t evaluate(const Network& network,
                       const trioxide::position::Position& position) {
+  if (!validate(network).valid) {
+    return 0;
+  }
   std::vector<std::int32_t> accumulator(2 * network.hidden, 0);
   if (!compute_accumulator(network, position, accumulator.data())) {
     return 0;
@@ -350,6 +387,9 @@ std::int32_t evaluate(const Network& network,
 
 EvaluationTrace evaluate_trace(const Network& network,
                                const trioxide::position::Position& position) {
+  if (!validate(network).valid) {
+    return {};
+  }
   std::vector<std::int32_t> accumulator(2 * network.hidden, 0);
   if (!compute_accumulator(network, position, accumulator.data())) {
     return {};
@@ -363,6 +403,9 @@ EvaluationTrace evaluate_trace(const Network& network,
 
 std::string format_trace(const Network& network, const EvaluationTrace& trace) {
   std::ostringstream out;
+  if (trace.heads.empty()) {
+    return "TACT trace: unavailable\n";
+  }
   out << "TACT trace: bucket=" << trace.bucket << '/'
       << network.output_buckets << " heads=" << trace.heads.size() << "\n";
   out << "head               raw\n";
@@ -379,8 +422,7 @@ std::string format_trace(const Network& network, const EvaluationTrace& trace) {
 
 std::optional<std::int32_t> calibrate(const Network& network,
                                       std::int32_t score_cp) noexcept {
-  if ((network.flags & schema::kFlagCalibration) == 0 ||
-      network.calibration.empty()) {
+  if (network.calibration.empty()) {
     return std::nullopt;
   }
   const auto& points = network.calibration;
@@ -390,23 +432,25 @@ std::optional<std::int32_t> calibrate(const Network& network,
   if (score_cp >= points.back().score_cp) {
     return static_cast<std::int32_t>(points.back().win_permille);
   }
-  for (std::size_t index = 0; index + 1 < points.size(); ++index) {
-    const CalibrationPoint& left = points[index];
-    const CalibrationPoint& right = points[index + 1];
-    if (score_cp >= left.score_cp && score_cp <= right.score_cp) {
-      const std::int64_t span =
-          static_cast<std::int64_t>(right.score_cp) - left.score_cp;
-      const std::int64_t offset =
-          static_cast<std::int64_t>(score_cp) - left.score_cp;
-      const std::int64_t delta =
-          static_cast<std::int64_t>(right.win_permille) - left.win_permille;
-      const std::int64_t interpolated =
-          static_cast<std::int64_t>(left.win_permille) +
-          (offset * delta + span / 2) / span;
-      return static_cast<std::int32_t>(interpolated);
-    }
+  const auto right = std::lower_bound(
+      points.begin(), points.end(), score_cp,
+      [](const CalibrationPoint& point, std::int32_t score) {
+        return point.score_cp < score;
+      });
+  if (right == points.begin() || right == points.end()) {
+    return static_cast<std::int32_t>(points.back().win_permille);
   }
-  return static_cast<std::int32_t>(points.back().win_permille);
+  const CalibrationPoint& left = *(right - 1);
+  const std::int64_t span =
+      static_cast<std::int64_t>(right->score_cp) - left.score_cp;
+  const std::int64_t offset =
+      static_cast<std::int64_t>(score_cp) - left.score_cp;
+  const std::int64_t delta =
+      static_cast<std::int64_t>(right->win_permille) - left.win_permille;
+  const std::int64_t interpolated =
+      static_cast<std::int64_t>(left.win_permille) +
+      (offset * delta + span / 2) / span;
+  return static_cast<std::int32_t>(interpolated);
 }
 
 }  // namespace tact

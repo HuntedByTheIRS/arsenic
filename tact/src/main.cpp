@@ -1,8 +1,10 @@
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -32,7 +34,71 @@ void print_usage(std::ostream& out) {
       << "  --out FILE       output path for init\n"
       << "  --hidden N       hidden width for init (default 512)\n"
       << "  --layout v1|v2   base layout or base plus activity motifs (default v1)\n"
+      << "  --calibration LIST  score:permille pairs for init\n"
       << "  --score N        score in centipawns for calibrate\n";
+}
+
+bool parse_u32(std::string_view text, std::uint32_t& value) {
+  if (text.empty()) {
+    return false;
+  }
+  std::uint64_t parsed = 0;
+  const auto result = std::from_chars(text.data(), text.data() + text.size(),
+                                      parsed);
+  if (result.ec != std::errc() || result.ptr != text.data() + text.size() ||
+      parsed > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  value = static_cast<std::uint32_t>(parsed);
+  return true;
+}
+
+bool parse_i32(std::string_view text, std::int32_t& value) {
+  if (text.empty()) {
+    return false;
+  }
+  std::int64_t parsed = 0;
+  const auto result = std::from_chars(text.data(), text.data() + text.size(),
+                                      parsed);
+  if (result.ec != std::errc() || result.ptr != text.data() + text.size() ||
+      parsed < std::numeric_limits<std::int32_t>::min() ||
+      parsed > std::numeric_limits<std::int32_t>::max()) {
+    return false;
+  }
+  value = static_cast<std::int32_t>(parsed);
+  return true;
+}
+
+bool parse_calibration(std::string_view text,
+                       std::vector<tact::CalibrationPoint>& points) {
+  points.clear();
+  std::size_t start = 0;
+  while (start <= text.size()) {
+    const std::size_t comma = text.find(',', start);
+    const std::string_view item =
+        text.substr(start, comma == std::string_view::npos
+                               ? text.size() - start
+                               : comma - start);
+    const std::size_t colon = item.find(':');
+    if (colon == std::string_view::npos) {
+      return false;
+    }
+    std::int32_t score = 0;
+    std::uint32_t permille = 0;
+    if (!parse_i32(item.substr(0, colon), score) ||
+        !parse_u32(item.substr(colon + 1), permille) || permille > 1000) {
+      return false;
+    }
+    tact::CalibrationPoint point;
+    point.score_cp = score;
+    point.win_permille = static_cast<std::uint16_t>(permille);
+    points.push_back(point);
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    start = comma + 1;
+  }
+  return points.size() >= 2;
 }
 
 std::string trim_text(std::string_view text) {
@@ -66,18 +132,32 @@ int command_init(const std::vector<std::string>& args) {
   std::string output;
   std::uint32_t hidden = 512;
   std::string layout = "v1";
+  std::vector<tact::CalibrationPoint> calibration;
   for (std::size_t index = 0; index < args.size(); ++index) {
-    if (args[index] == "--out" && index + 1 < args.size()) {
+    if (args[index] == "--out") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "init --out requires a value\n";
+        return 2;
+      }
       output = args[++index];
-    } else if (args[index] == "--hidden" && index + 1 < args.size()) {
-      try {
-        hidden = static_cast<std::uint32_t>(std::stoul(args[++index]));
-      } catch (...) {
+    } else if (args[index] == "--hidden") {
+      if (index + 1 >= args.size() || !parse_u32(args[++index], hidden) ||
+          hidden == 0 || hidden > tact::schema::kMaxHidden) {
         std::cerr << "invalid hidden width\n";
         return 2;
       }
-    } else if (args[index] == "--layout" && index + 1 < args.size()) {
+    } else if (args[index] == "--layout") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "init --layout requires a value\n";
+        return 2;
+      }
       layout = args[++index];
+    } else if (args[index] == "--calibration") {
+      if (index + 1 >= args.size() ||
+          !parse_calibration(args[++index], calibration)) {
+        std::cerr << "invalid calibration list; expected score:permille pairs\n";
+        return 2;
+      }
     } else {
       std::cerr << "unknown init argument: " << args[index] << '\n';
       return 2;
@@ -91,8 +171,9 @@ int command_init(const std::vector<std::string>& args) {
     std::cerr << "layout must be v1 or v2\n";
     return 2;
   }
-  const tact::Network network =
+  tact::Network network =
       tact::make_default_network(hidden, layout == "v2", 1);
+  network.calibration = calibration;
   const auto report = tact::validate(network);
   if (!report.valid) {
     std::cerr << "default network failed validation: " << report.error << '\n';
@@ -112,7 +193,11 @@ int command_init(const std::vector<std::string>& args) {
 int command_inspect(const std::vector<std::string>& args) {
   std::string net_path;
   for (std::size_t index = 0; index < args.size(); ++index) {
-    if (args[index] == "--net" && index + 1 < args.size()) {
+    if (args[index] == "--net") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "inspect --net requires a value\n";
+        return 2;
+      }
       net_path = args[++index];
     } else {
       std::cerr << "unknown inspect argument: " << args[index] << '\n';
@@ -132,6 +217,7 @@ int command_inspect(const std::vector<std::string>& args) {
   std::cout << "TACT network\n";
   std::cout << "format_version " << network->format_version << '\n';
   std::cout << "flags 0x" << std::hex << network->flags << std::dec << '\n';
+  std::cout << "bucket_rule " << network->bucket_rule << '\n';
   std::cout << "eval_scale_q8 " << network->eval_scale_q8 << '\n';
   std::cout << "output_buckets " << network->output_buckets << '\n';
   std::cout << "hidden " << network->hidden << '\n';
@@ -163,7 +249,11 @@ int command_trace(const std::vector<std::string>& args) {
   std::string net_path;
   std::vector<std::string> fen_parts;
   for (std::size_t index = 0; index < args.size(); ++index) {
-    if (args[index] == "--net" && index + 1 < args.size()) {
+    if (args[index] == "--net") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "trace --net requires a value\n";
+        return 2;
+      }
       net_path = args[++index];
     } else {
       fen_parts.push_back(args[index]);
@@ -198,7 +288,11 @@ int command_eval(const std::vector<std::string>& args) {
   std::string net_path;
   std::vector<std::string> fen_parts;
   for (std::size_t index = 0; index < args.size(); ++index) {
-    if (args[index] == "--net" && index + 1 < args.size()) {
+    if (args[index] == "--net") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "eval --net requires a value\n";
+        return 2;
+      }
       net_path = args[++index];
     } else {
       fen_parts.push_back(args[index]);
@@ -229,16 +323,18 @@ int command_calibrate(const std::vector<std::string>& args) {
   bool have_score = false;
   std::int32_t score = 0;
   for (std::size_t index = 0; index < args.size(); ++index) {
-    if (args[index] == "--net" && index + 1 < args.size()) {
+    if (args[index] == "--net") {
+      if (index + 1 >= args.size()) {
+        std::cerr << "calibrate --net requires a value\n";
+        return 2;
+      }
       net_path = args[++index];
-    } else if (args[index] == "--score" && index + 1 < args.size()) {
-      try {
-        score = static_cast<std::int32_t>(std::stol(args[++index]));
-        have_score = true;
-      } catch (...) {
+    } else if (args[index] == "--score") {
+      if (index + 1 >= args.size() || !parse_i32(args[++index], score)) {
         std::cerr << "invalid score\n";
         return 2;
       }
+      have_score = true;
     } else {
       std::cerr << "unknown calibrate argument: " << args[index] << '\n';
       return 2;
@@ -267,6 +363,7 @@ void print_schema_json(std::ostream& out) {
   out << "{\n";
   out << "  \"format_version\": " << tact::schema::kFormatVersion << ",\n";
   out << "  \"magic_hex\": \"544143544e455400\",\n";
+  out << "  \"bucket_rule\": " << tact::schema::kBucketRulePieceCount << ",\n";
   out << "  \"limits\": {\n";
   out << "    \"header_bytes\": " << tact::schema::kHeaderBytes << ",\n";
   out << "    \"feature_group_bytes\": " << tact::schema::kFeatureGroupBytes
@@ -287,7 +384,8 @@ void print_schema_json(std::ostream& out) {
   out << "    \"max_calibration_points\": "
       << tact::schema::kMaxCalibrationPoints << ",\n";
   out << "    \"max_eval_scale_q8\": " << tact::schema::kMaxEvalScaleQ8 << ",\n";
-  out << "    \"max_score_cp\": " << tact::schema::kMaxScoreCp << "\n";
+  out << "    \"max_score_cp\": " << tact::schema::kMaxScoreCp << ",\n";
+  out << "    \"max_file_bytes\": " << tact::schema::kMaxFileBytes << "\n";
   out << "  },\n";
   out << "  \"quantization\": {\n";
   out << "    \"activation\": " << tact::schema::kQuantActivation << ",\n";
@@ -297,8 +395,6 @@ void print_schema_json(std::ostream& out) {
   out << "    \"default_eval_scale_q8\": "
       << tact::schema::kDefaultEvalScaleQ8 << "\n";
   out << "  },\n";
-  out << "  \"flags\": {\"calibration\": " << tact::schema::kFlagCalibration
-      << "},\n";
   out << "  \"extractors\": [\n";
   out << "    {\"id\": 1, \"name\": \"piece-square\", \"version\": 1, \"rows\": "
       << tact::schema::kPieceSquareRows << "},\n";
